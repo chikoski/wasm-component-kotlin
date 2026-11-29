@@ -412,7 +412,7 @@ ART 上の `echoBytes1024` は最小値が Phase 2 で `748.4 ns`、`CHICORY` �
 | `wasi-03` Chicory | 339,633 B | 677,476 B | 727 | 3,754 | 61,903 B | 0 B | 0.361 s | 7.419 s |
 | `wasi-03` AOT | 218,026 B | 398,052 B | 462 | 2,238 | 0 B | 11,008 B | 0.522 s | 4.286 s |
 
-`AOT` の採用により、`async-pipeline` では APK サイズが `313,234 B` から `184,337 B` へ、非圧縮 DEX が `634,020 B` から `329,308 B` へ縮小しました。`wasi-03` でも APK サイズが `339,633 B` から `218,026 B` へ、非圧縮 DEX が `677,476 B` から `398,052 B` へ減っています。ただし、現在の Phase 3 非同期経路は `AotComponentBackend` 経由で `WitWriter`、`WitReader`、`ComponentBackend`、`AsyncAbi`、`CanonicalAbi` を使うため、R8 後の DEX にワイヤ層および非同期 ABI 関連クラスが残存します。このワイヤ層除去の検討は [#206](https://github.com/chikoski/wasm-component-kotlin/issues/206) で追跡しています。
+`AOT` の採用により、`async-pipeline` では APK サイズが `313,234 B` から `184,337 B` へ、非圧縮 DEX が `634,020 B` から `329,308 B` へ縮小しました。`wasi-03` でも APK サイズが `339,633 B` から `218,026 B` へ、非圧縮 DEX が `677,476 B` から `398,052 B` へ減っています。ただし、現在の Phase 3 非同期経路は `AotComponentBackend` 経由で `WitWriter`、`WitReader`、`ComponentBackend`、`AsyncAbi`、`CanonicalAbi` を使うため、R8 後の DEX にワイヤ層および非同期 ABI 関連クラスが残存します。このワイヤ層除去の実現性検討は [#206](https://github.com/chikoski/wasm-component-kotlin/issues/206) で実施し、費用対効果と保守負荷および `:runtime-wasi`・`with` 境界の制約を踏まえ、現時点では導入しない方針を [ADR-0025](../adr/0025-async-aot-wire-layer-r8-stripping.md) で決定しました。
 
 ---
 
