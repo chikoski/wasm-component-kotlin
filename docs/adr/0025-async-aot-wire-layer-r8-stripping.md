@@ -1,7 +1,7 @@
 # 0025. AOT バックエンドの非同期および WASI 0.3 コンポーネントにおけるワイヤ層 R8 除去の方針
 
-* ステータス: 提案
-* 日付: 2026-11-28
+* ステータス: 承認
+* 日付: 2026-11-28 提案、2026-11-29 承認
 * 関連: [ADR-0005](0005-async-and-wasi03-chicory-only.md)、[ADR-0007](0007-canonical-abi-validation.md)、[ADR-0008](0008-host-defined-resources.md)、[ADR-0014](0014-interface-mappings.md)、[ADR-0015](0015-binary-value-boundary.md)、[ADR-0018](0018-async-abi-on-chicory.md)、[ADR-0019](0019-suspending-async-boundary.md)、[ADR-0022](0022-wasi03-scope-and-host-configuration.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0024](0024-default-backend-and-chicory-role.md)、Issue #180、Issue #188、Issue #203、Issue #204、Issue #206
 
 ## 背景
@@ -103,7 +103,7 @@
 
 `wasi-03` のように `wasi:filesystem` を import するコンポーネントでは `WasiFilesystem` が必須となるため除去できませんが、そもそもコンポーネントが `wasi:filesystem` を import しない構成であれば、`wasi03Imports` は使わずにセッションごとに新しい `Linker` を返す `ImportsFactory` で包んだ上で `addWasiClocks` や `addWasiRandom` など必要なインタフェースだけを個別登録する方が有利です。なお、`Wasi03.Builder.includeFilesystem` に `false` を指定しても、`Wasi03.Builder.build` が `WasiFilesystemTypes` と `WasiPreopens` を無条件に生成するため、R8 は `WasiFilesystem` 関連クラスを除去できません。また、第 4 の選択肢である `AotComponentBackend` のエクスポート配列参照の解消は、将来数 MB 級の巨大非同期コンポーネントで未使用エクスポートが APK サイズを圧迫する事例が現れた際に独立した Issue として起票し検討します。
 
-この決定は前提条件が変化した場合に再検討します。具体的な再検討トリガーは、外部ライブラリを伴わない純ローカル非同期の Android アプリで Dalvik 命令バイト比または非圧縮 DEX 占有比の `20%` を超える規模のワイヤ関連クラス残存や APK 上限超過といった実害が確認された場合、または将来 [ADR-0014](0014-interface-mappings.md) のライブラリ ABI 自体を刷新する計画を立てる場合です。
+この決定は前提条件が変化した場合に再検討します。具体的な再検討トリガーは、第 1 に `:runtime-chicory` を廃止して非同期ランタイムが `AOT` 単独になった時点です。この場合、`:runtime-chicory` との二重保守や仕様乖離のリスクが解消されるため、`AsyncBackendHost` と `AotComponentBackend` の統合、第 4 の選択肢である未使用エクスポート除去、および ADR-0014 と ADR-0022 のライブラリ境界見直しを合わせて実行時構造の単純化として再評価します。第 2 に、外部ライブラリを伴わない純ローカル非同期の Android アプリで Dalvik 命令バイト比または非圧縮 DEX 占有比の `20%` を超える規模のワイヤ関連クラス残存や APK 上限超過といった実害が確認された場合です。第 3 に、将来 [ADR-0014](0014-interface-mappings.md) のライブラリ ABI 自体を刷新する計画を立てる場合も再検討の対象とします。
 
 ## 結果
 
@@ -111,4 +111,4 @@
 
 なお、本 ADR と [performance.md](../explanation/performance.md) §9 の計測によって、承認済み [ADR-0024](0024-default-backend-and-chicory-role.md) の背景節にあった「非同期 `AOT` のサイズと実行速度の実測値はまだ取得されていません」という前提はすでに解消されたものとして扱います。同様に [ADR-0005](0005-async-and-wasi03-chicory-only.md) は既に ADR-0023 と ADR-0024 により補足・更新済みです。
 
-一方で、非同期および WASI 0.3 の `AOT` コンポーネントをビルドした Android アプリでは、引き続き `WitWriter`、`WitReader`、`ComponentBackend`、`Linker`、`CanonicalAbi`、および `WitType` が Release DEX に残ります。また、`AotComponentBackend` のエクスポート配列経由で全エクスポートが参照されるため、非同期コンポーネントにおける未使用エクスポート関数の R8 除去も効かない状態を許容します。本 ADR の承認とマージに合わせて、`docs/STATUS.md` の Issue `#206` 項目および既知の制約欄へこの結論を反映します。
+一方で、非同期および WASI 0.3 の `AOT` コンポーネントをビルドした Android アプリでは、引き続き `WitWriter`、`WitReader`、`ComponentBackend`、`Linker`、`CanonicalAbi`、および `WitType` が Release DEX に残ります。また、`AotComponentBackend` のエクスポート配列経由で全エクスポートが参照されるため、非同期コンポーネントにおける未使用エクスポート関数の R8 除去も効かない状態を許容します。本 ADR の承認に合わせて、[STATUS.md](../STATUS.md) の [#206](https://github.com/chikoski/wasm-component-kotlin/issues/206) 完了記録および [performance.md](../explanation/performance.md) の記述を更新しました。
