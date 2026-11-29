@@ -59,6 +59,16 @@ wasm2kt {
                 backend.set(Wasm2KtBackend.AOT)
             }
         }
+        register("overhead-wat") {
+            source.set(rootProject.file("../../fixtures/overhead-wat.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_wat")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust") {
+            source.set(rootProject.file("../../fixtures/overhead-rust.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust")
+            backend.set(Wasm2KtBackend.AOT)
+        }
     }
 }
 
@@ -117,6 +127,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.benchmark:benchmark-junit4:1.3.4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

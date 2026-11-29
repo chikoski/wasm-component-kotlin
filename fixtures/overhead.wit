@@ -1,0 +1,9 @@
+package example:overhead@0.1.0;
+
+world overhead {
+    export add: func(a: s32, b: s32) -> s32;
+    export lcg-sum: func(seed: u32, n: u32) -> u64;
+    export checksum-bytes: func(data: list<u8>) -> u32;
+    export transform-bytes: func(data: list<u8>) -> list<u8>;
+    export uppercase-ascii: func(text: string) -> string;
+}

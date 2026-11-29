@@ -416,7 +416,82 @@ ART 上の `echoBytes1024` は最小値が Phase 2 で `748.4 ns`、`CHICORY` �
 
 ---
 
-## 10. 再計測の手順
+## 10. Android ART の AOT バックエンドにおける Kotlin・手書き WAT・Rust 製 Wasm コンポーネントの比較
+
+[#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) では、同じ処理を純 Kotlin、手書き WAT の Wasm コンポーネント、および Rust 製 Wasm コンポーネントで実装し、Android ART 上でのオーバーヘッドを計測しました。純 Kotlin と手書き WAT の差から自作 `AOT` バックエンドと Canonical ABI 境界のコストを切り出しています。さらに手書き WAT と Rust 製 Wasm コンポーネントの差から、Rust の標準ライブラリ、アロケータ、`wit-bindgen`、およびコード生成に由来する影響を切り分けています。
+
+### 10.1 計測条件とワークロード
+
+計測はローカルの ARM64 Android 16 エミュレーター `Medium_Phone_API_36.1` 上で実施しました。端末指紋は `google/sdk_gphone64_arm64/emu64a:16/BP41.250916.009.A1/14246511:user/release-keys` です。Wasm の実行には既定の `Wasm2KtBackend.AOT` のみを使用し、`CHICORY` と Wasmtime は対象外としています。
+
+ベンチマークは `samples/android/benchmark` の `OverheadBenchmark` と `OverheadColdStartProbe` で実行しました。定常状態の計測前には `cmd package compile -m speed -f` を実行し、`androidx.benchmark.profiling.mode` を `None` に固定しています。本節の数値はエミュレーター上のものであり、物理実機の絶対値とは異なる点に留意してください。
+
+比較対象として次の 5 つの関数を共通のアルゴリズムで実装しました。
+
+* 最小呼び出し `add`
+* 純粋計算 `lcg-sum`
+* バイト列集計 `checksum-bytes`
+* バイト列変換 `transform-bytes`
+* 文字列変換 `uppercase-ascii`
+
+`add` は 32 ビット符号付き整数の加算を行い、呼び出し境界そのものの固定コストを測ります。`lcg-sum` は 100 万回の線形合同法ループを実行し、メモリ確保のない純粋演算を比較します。`checksum-bytes` は FNV-1a 32 ビットハッシュを算出し、入力データの境界転送と読み取り走査を測ります。`transform-bytes` は各バイトを変換して新しいバイト列を返し、出力メモリ確保とリフティングの影響を切り出します。`uppercase-ascii` は UTF-8 文字列中の ASCII 小文字を大文字へ変換し、UTF-16 と UTF-8 の相互変換コストを比較します。
+
+手書き WAT 版の [`overhead-wat`](../../fixtures/src/overhead-wat) は 2 ページ 128 KiB の初期線形メモリを持ち、単純なバンプアロケータを採用しています。`cabi_realloc` は容量不足時の `memory.grow` や古い領域のコピーを伴いつつバンプポインタを進めるのみで、`transform-bytes` と `uppercase-ascii` は戻り値リフティング後の `cabi_post_reset` で、`checksum-bytes` は処理完了時の関数本体内でバンプポインタを `0x100` へ戻します。`add` と `lcg-sum` は線形メモリを確保しません。一方、Rust 版の [`overhead-rust`](../../fixtures/src/overhead-rust) は `wasm32-unknown-unknown`、`wit-bindgen` 0.63.0、`opt-level = 3`、`lto = true`、`strip = true`、および `codegen-units = 1` でビルドし、標準ライブラリ `std` と汎用アロケータ `dlmalloc` を含みます。なお、両者のメモリ確保戦略の違い自体も Rust 処理系がもたらす差の一部として扱います。
+
+### 10.2 定常状態の実行時間とアロケーション回数
+
+`OverheadBenchmark` で 3 者すべての全 30 項目を計測した結果を以下に示します。スカラー引数の定数畳み込みと結果の死コード削除を防ぐため、3 者すべてで非 `final` フィールドからスカラー入力を読み取り、戻り値を共通のアキュムレータへ加算しています。
+
+| ワークロード | Kotlin 中央値 | Kotlin 最小値 | Kotlin アロケーション | WAT AOT 中央値 | WAT AOT 最小値 | WAT AOT アロケーション | Rust AOT 中央値 | Rust AOT 最小値 | Rust AOT アロケーション |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 0.76 ns | 0.73 ns | 0 回 | 15.17 ns | 14.72 ns | 0 回 | 15.40 ns | 14.77 ns | 0 回 |
+| `lcg-sum` 100 万回 | 952.82 µs | 938.13 µs | 0 回 | 962.72 µs | 950.25 µs | 0 回 | 314.33 µs | 305.91 µs | 0 回 |
+| `checksum-bytes` 16 B | 5.74 ns | 5.54 ns | 0 回 | 102.68 ns | 100.69 ns | 0 回 | 165.28 ns | 163.11 ns | 0 回 |
+| `checksum-bytes` 1 KiB | 906.77 ns | 894.10 ns | 0 回 | 4,009.84 ns | 3,950.02 ns | 0 回 | 1,602.12 ns | 1,578.68 ns | 0 回 |
+| `checksum-bytes` 64 KiB | 60.89 µs | 60.21 µs | 0 回 | 255.57 µs | 251.71 µs | 0 回 | 93.49 µs | 92.55 µs | 0 回 |
+| `transform-bytes` 16 B | 10.56 ns | 10.09 ns | 1 回 | 135.49 ns | 100.47 ns | 1 回 | 339.81 ns | 332.81 ns | 1 回 |
+| `transform-bytes` 1 KiB | 568.86 ns | 530.13 ns | 1 回 | 8,283.21 ns | 8,013.41 ns | 1 回 | 8,239.38 ns | 8,094.10 ns | 1 回 |
+| `transform-bytes` 64 KiB | 36.59 µs | 33.23 µs | 1 回 | 522.54 µs | 512.32 µs | 1 回 | 522.45 µs | 509.85 µs | 1 回 |
+| `uppercase-ascii` 16 B | 25.62 ns | 22.38 ns | 2 回 | 237.35 ns | 229.66 ns | 3 回 | 410.81 ns | 398.98 ns | 3 回 |
+| `uppercase-ascii` 4 KiB | 7.23 µs | 6.87 µs | 2 回 | 40.19 µs | 38.51 µs | 3 回 | 44.91 µs | 43.49 µs | 3 回 |
+
+### 10.3 初回起動時間
+
+新規プロセスごとに `OverheadColdStartProbe` を 9 回実行し、初回呼び出しとセッション構築の経過時間の中央値を算出しました。純 Kotlin は初回関数呼び出しと 2 回目呼び出しを、Wasm コンポーネント 2 種はそれに加えて初回と 2 回目の `openSession` を計測しています。なお、各フェーズの経過時刻を先に記録してからログを出力しているため、`Log.i` の処理時間は各値に含まれません。
+
+| 対象 | 初回 `open` | 初回呼び出し | 初回合計 | 2 回目呼び出し | 2 回目 `open` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Kotlin | — | 0.034 ms | 0.034 ms | 0.004 ms | — |
+| WAT AOT | 0.178 ms | 0.046 ms | 0.224 ms | 0.006 ms | 0.006 ms |
+| Rust AOT | 0.326 ms | 0.040 ms | 0.368 ms | 0.005 ms | 0.025 ms |
+
+### 10.4 R8 リリース APK・DEX サイズとメソッド数
+
+`compileSdk 35`、`minSdk 26`、`isMinifyEnabled = true`、および `proguard-android-optimize.txt` の条件で、5 関数すべてを呼び出す最小 Android アプリを 3 構成でビルドしました。`kotlin-only` は `io.github.wasm2kt` を使わず純 Kotlin のみを含み、`wat-aot` と `rust-aot` は既定の `AOT` バックエンドで各 `.wasm` を組み込んでいます。
+
+| 構成 | `.wasm` | リリース APK | 非圧縮 DEX | DEX クラス数 | DEX メソッド ID | `.data` 資源 | 残存するワイヤ系クラス | `.meta` と `plan.json` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 0 B | 20,870 B | 2,604 B | 1 件 | 22 件 | 0 B | 0 件 | 0 件 |
+| `wat-aot` | 1,419 B | 29,987 B | 18,996 B | 16 件 | 120 件 | 0 B | 0 件 | 0 件 |
+| `rust-aot` | 12,444 B | 40,276 B | 37,268 B | 19 件 | 168 件 | 184 B | 0 件 | 0 件 |
+
+### 10.5 オーバーヘッドの内訳と考察
+
+Wasm 自作 `AOT` バックエンド自体がもたらす固定オーバーヘッドは、`add` における純 Kotlin の 0.76 ns と手書き WAT の 15.17 ns の差である約 14.41 ns に表れています。これは `enterDirect`、`exitDirect`、`guardGuest`、およびインスタンス参照の経由によるコストです。一方、メモリアロケーション回数は `add`、`lcg-sum`、`checksum-bytes`、および `transform-bytes` で純 Kotlin と同数に抑えられており、`uppercase-ascii` のみ入力文字列の UTF-8 変換用 `ByteArray` 確保により 1 回増加します。
+
+バイト列や文字列の処理では、線形メモリとの往復コピーと境界検査が実行時間差の主因です。`checksum-bytes` では 64 KiB の入力時に純 Kotlin が 60.89 µs であるのに対し、手書き WAT は 255.57 µs となりました。入力データの `LinearMemory.writeBytes` コピーに加え、1 バイト読み取りごとの `LinearMemory` 境界検査が加算されるためです。`transform-bytes` の 64 KiB では入出力両方向のコピーと 1 バイト単位の読み書きが生じるため、純 Kotlin の 36.59 µs に対して手書き WAT は 522.54 µs、Rust は 522.45 µs と両者ほぼ同じ値へ収束しました。
+
+Rust 処理系に由来するオーバーヘッドは、小サイズ呼び出しのメモリ管理、初回起動コスト、およびバイナリサイズに現れています。16 B 入力における手書き WAT と Rust の差は、`checksum-bytes` で 102.68 ns に対して 165.28 ns の約 62.6 ns、`uppercase-ascii` で 237.35 ns に対して 410.81 ns の約 173.5 ns、`transform-bytes` で 135.49 ns に対して 339.81 ns の約 204.3 ns でした。コンパイル済み `overhead-rust.wasm` を検査したところ、Rust 側では各エクスポート先頭の初回初期化ガードに加えて汎用アロケータ `dlmalloc` による `cabi_realloc` と `post-return` 解放、`Vec` の構築と破棄が実行されています。
+
+バイナリサイズと初回起動時間でも Rust 処理系の影響が確認できます。R8 縮小後の比較では、手書き WAT に対して Rust 版は `.wasm` が 1,419 B から 12,444 B へ、非圧縮 DEX が 18,996 B から 37,268 B へ、DEX メソッド ID 数が 120 件から 168 件へ増加しました。`overhead-rust.wasm` には 25 個のコア関数と 184 B の `.data` 静的データが含まれ、初期線形メモリも手書き WAT の 2 ページ 128 KiB に対し Rust 既定の 17 ページ 1,088 KiB が確保されます。この結果、初回 `openSession` は 0.178 ms から 0.326 ms へ、2 回目 `openSession` は 0.006 ms から 0.025 ms へ増加しました。
+
+一方で、最適化コンパイラとしての Rust と LLVM はループ処理で純 Kotlin と手書き WAT を上回る結果も示しました。`lcg-sum` では純 Kotlin の 952.82 µs と手書き WAT の 962.72 µs に対し、Rust は 314.33 µs となりました。`overhead-rust.wasm` の該当関数を解析すると、`opt-level = 3` により 4 回分のループアンローリングと、直列依存を解く式展開が行われています。`checksum-bytes` でも LLVM が FNV-1a ループを 8 回アンローリングしているため、1 KiB と 64 KiB では手書き WAT より Rust のほうが短時間で完了しました。
+
+以上より、自作 `AOT` バックエンドでの Wasm 利用は、スカラー計算や大きなバッファを扱う場合でも呼び出し固定費約 14 ns 程度で動作し、データ転送量が支配的な領域では線形メモリコピーと要素アクセスコストが律速となります。Rust 処理系については、小規模データの往復では汎用アロケータと `wit-bindgen` 境界が約 63 ns から 204 ns の追加コストおよび非圧縮 DEX 18,272 B 分の増加を招く一方、計算主体のホットループでは LLVM の自動最適化が加算分を上回る効果を出す場合があることを確認しました。
+
+---
+
+## 11. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可
@@ -427,4 +502,6 @@ ART 上の `echoBytes1024` は最小値が Phase 2 で `748.4 ns`、`CHICORY` �
 ./gradlew -Pwasm2kt.bench :benchmarks:profile -Pwasm2kt.bench.filter=regex
 ./gradlew :gradle-plugin:functionalTest --tests "*Wasm2KtPluginFunctionalTest*"  # R8 のワイヤ層クラス除去を含む検証
 ./gradlew -p samples/android :benchmark:assembleReleaseAndroidTest && samples/android/benchmark/run-on-device.sh
+./gradlew -p samples/android :benchmark:assembleReleaseAndroidTest && samples/android/benchmark/run-overhead-on-device.sh
+samples/android/benchmark/measure-overhead-r8-size.sh
 ```
