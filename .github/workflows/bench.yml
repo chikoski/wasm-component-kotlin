@@ -73,7 +73,9 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: true
-          script: samples/android/benchmark/run-on-device.sh "$GITHUB_WORKSPACE/bench-art"
+          script: |
+            samples/android/benchmark/run-on-device.sh "$GITHUB_WORKSPACE/bench-art"
+            samples/android/benchmark/run-overhead-on-device.sh "$GITHUB_WORKSPACE/bench-art/overhead"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-11-29。対象ブランチは `docs/206-adr-async-aot-wire-layer`。主な変更点は、非同期および WASI 0.3 `AOT` コンポーネントにおける R8 ワイヤ層除去の実現性と DEX 内訳を評価して [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) で非導入と決定し、`:runtime-chicory` 廃止時の再検討トリガーとともに [#206](https://github.com/chikoski/wasm-component-kotlin/issues/206) を完了した点です。
+> 最終更新: 2026-11-29。対象ブランチは `perf/212-art-aot-overhead`。主な変更点は、Android ART 上の既定 `AOT` バックエンドにおける純 Kotlin、手書き WAT、および Rust 製 Wasm コンポーネントのオーバーヘッド比較計測の追加と [#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) の完了です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -124,6 +124,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* Android ART 上の `AOT` バックエンドにおける Kotlin・手書き WAT・Rust 製 Wasm コンポーネントのオーバーヘッド比較計測
 * 非同期および WASI 0.3 の AOT コンポーネントにおける R8 ワイヤ層除去の検討と ADR-0025 承認
 * ARM64 ART `echoBytes1024` の原因調査と `AotComponentRuntime`・ベンチマーク手順の改善
 * Gradle プラグインの既定バックエンド `AOT` 切り替えと CI・サンプル・ドキュメント追従
@@ -148,6 +149,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) では、Android ART 上で既定の自作 `AOT` バックエンドを使った場合のオーバーヘッドを、純 Kotlin、手書き WAT コンポーネント、および Rust 製 `std` コンポーネントの 3 者で比較計測しました。5 種類の共通ワークロードを実装して出力一致を確認した上で、`Medium_Phone_API_36.1` 上での定常実行時間・アロケーション回数・初回起動時間および R8 縮小後の APK・DEX サイズとメソッド数を測定しました。結果は [performance.md](explanation/performance.md) にまとめています。
 
 [#206](https://github.com/chikoski/wasm-component-kotlin/issues/206) では、Phase 3 の非同期および WASI 0.3 `AOT` コンポーネントにおける R8 ワイヤ層除去の実現性と費用対効果を検討し、[ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) を策定しました。最小の Android Release APK による層別 DEX 解析の結果、`async-pipeline` では `kotlinx.coroutines`、`kotlin-stdlib`、および `AsyncAbi`・`Concurrency` が Dalvik 命令バイト数の `78.84%` を占める一方、純粋なバイナリワイヤ層は `2.34%` であり、`AotComponentBackend` 群を含めた上限でも `7.07%` にとどまることを確認しています。`stream` や `future` の型特化転送コードと二重実装の保守負荷、ならびに [ADR-0014](adr/0014-interface-mappings.md) と [ADR-0022](adr/0022-wasi03-scope-and-host-configuration.md) の外部ライブラリ契約を踏まえ、現時点ではワイヤ層除去を導入せず現行の共有 `AsyncAbi` を維持する方針を決定しました。なお、`:runtime-chicory` を廃止して非同期ランタイムが `AOT` 単独となった時点を主要な再検討トリガーとして記録しています。
 
