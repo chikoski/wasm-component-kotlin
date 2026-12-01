@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-11-29。対象ブランチは `perf/212-art-aot-overhead`。主な変更点は、Android ART 上の既定 `AOT` バックエンドにおける純 Kotlin、手書き WAT、および Rust 製 Wasm コンポーネントのオーバーヘッド比較計測の追加と [#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) の完了です。
+> 最終更新: 2026-12-01。対象ブランチは `feat/218-android-wasi-fs-sample`。主な変更点は、[#218](https://github.com/chikoski/wasm-component-kotlin/issues/218) に基づく `samples/android-wasi-fs` の追加と `AsyncAbi.drain` の再入防止修正です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -46,6 +46,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 | `tooling` | 分解・AOT コンパイル・コード生成のパイプライン | 21 | 稼働 |
 | `gradle-plugin` | `io.github.wasm2kt` プラグイン | 21 | 稼働 |
 | `samples/android` | Android サンプルアプリ（composite build） | 17 | ART（エミュレーター）で debug / release とも動作確認済み |
+| `samples/android-wasi-fs` | `wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ | 17 | ホスト JVM テスト、R8 release ビルド、および instrumented test を構築済み |
 
 ## 2. 現在の状態
 
@@ -124,6 +125,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* `wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ `samples/android-wasi-fs` の追加
 * Android ART 上の `AOT` バックエンドにおける Kotlin・手書き WAT・Rust 製 Wasm コンポーネントのオーバーヘッド比較計測
 * 非同期および WASI 0.3 の AOT コンポーネントにおける R8 ワイヤ層除去の検討と ADR-0025 承認
 * ARM64 ART `echoBytes1024` の原因調査と `AotComponentRuntime`・ベンチマーク手順の改善
@@ -149,6 +151,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#218](https://github.com/chikoski/wasm-component-kotlin/issues/218) では、`samples/android-wasi-fs` に `wasi:filesystem@0.3.0` の Android ストレージ統合を検証する独立プロジェクトを追加しました。アプリ内部に `AssetManager`、`res/raw`、ZIP アーカイブ、インメモリ、`ContentResolver` URI、SAF ドキュメントツリー、および `MediaStore` コレクション向けのカスタム `Descriptor` 群を配置し、`wasi03Imports` と生成済み `imports` の `base` オーバーロードで結合しています。あわせて共通の Rust 製 WASI 0.3 ゲストコンポーネント `wasi-fs-probe.wasm` を作成し、ホスト JVM ユニットテスト、`isMinifyEnabled = true` の R8 リリースビルド、および API 34 エミュレータ向け `connectedAndroidTest` と CI ワークフローへ組み込みました。この過程で判明した、ゲストから読み取り専用 `WasiPathDescriptor` へ `write-via-stream` を呼ぶ際に生じる `AsyncAbi.drain` の再入デッドロック検知も修正しています。手順は [samples/android-wasi-fs/README.md](../samples/android-wasi-fs/README.md) にまとめています。
 
 [#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) では、Android ART 上で既定の自作 `AOT` バックエンドを使った場合のオーバーヘッドを、純 Kotlin、手書き WAT コンポーネント、および Rust 製 `std` コンポーネントの 3 者で比較計測しました。5 種類の共通ワークロードを実装して出力一致を確認した上で、`Medium_Phone_API_36.1` 上での定常実行時間・アロケーション回数・初回起動時間および R8 縮小後の APK・DEX サイズとメソッド数を測定しました。結果は [performance.md](explanation/performance.md) にまとめています。
 

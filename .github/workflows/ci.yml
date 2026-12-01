@@ -151,11 +151,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       # The runner image ships the Android SDK and sets ANDROID_HOME.
       - run: ./gradlew -p samples/android -PgenerateBaselineProfileOnBuild=false :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest :benchmark:testReleaseUnitTest :benchmark:assembleReleaseAndroidTest
+      - run: ./gradlew -p samples/android-wasi-fs :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: android-reports
-          path: samples/android/app/build/reports/
+          path: |
+            samples/android/app/build/reports/
+            samples/android-wasi-fs/app/build/reports/
 
   emulator:
     name: Android sample on an emulator (ART)
@@ -175,15 +178,20 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       # Build first so the emulator only has to run the tests.
       - run: ./gradlew -p samples/android :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: ./gradlew -p samples/android-wasi-fs :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
           target: default
           disable-animations: true
-          script: ./gradlew -p samples/android :app:connectedAndroidTest
+          script: |
+            ./gradlew -p samples/android :app:connectedAndroidTest
+            ./gradlew -p samples/android-wasi-fs :app:connectedAndroidTest
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: emulator-reports
-          path: samples/android/app/build/reports/androidTests/
+          path: |
+            samples/android/app/build/reports/androidTests/
+            samples/android-wasi-fs/app/build/reports/androidTests/

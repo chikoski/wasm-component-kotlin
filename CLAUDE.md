@@ -29,6 +29,7 @@ Wasmtime（`rust-bridge` + FFM / JNI）、AOT（純 JVM 既定。自作コンパ
 * `conformance/`: Component Model の公式テストスイートの写し（`component-model/`）と既知の失敗（`skip.txt`、`skip-aot.txt`）。`ConformanceTest` が Chicory、`AotConformanceTest` が AOT で実行する（ADR-0017）
 * `fixtures/`: テスト用のコンポーネント（`.wasm` / `.wit`）。integration-tests、tooling、gradle-plugin、decomposer で共有
 * `samples/android`: composite build。ルートの wrapper で `./gradlew -p samples/android ...`
+* `samples/android-wasi-fs`: composite build。`wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ（`./gradlew -p samples/android-wasi-fs ...`）
 
 ## コマンド
 
@@ -46,6 +47,7 @@ Wasmtime（`rust-bridge` + FFM / JNI）、AOT（純 JVM 既定。自作コンパ
 conformance/update.sh <commit>                 # 公式テストスイートを更新する（そのあと skip.txt を見直す）
 ./gradlew :integration-tests:typedBridgeTest    # 型付きブリッジで同じ差分テスト（cargo で fixtures の型付きブリッジを作る。別の JVM）
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
+./gradlew -p samples/android-wasi-fs :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
 # ART での確認（ヘッドレスエミュレーター、Android CLI）は samples/android/README.md を参照
 cargo build --release --manifest-path rust-bridge/Cargo.toml  # integration-tests に必要
 decomposer/build-wasm.sh                        # decomposer を変更したら必ず実行（dist を更新。再現可能ビルド）
