@@ -289,6 +289,7 @@ internal object AotNames {
         }
 
     fun memoryFieldName(index: Int): String = "mem_$index"
+    fun memoryDataFieldName(index: Int): String = "mem_${index}_data"
     fun tableFieldName(index: Int): String = "tab_$index"
     fun globalFieldName(index: Int): String = "glob_$index"
     fun funcMethodName(index: Int): String = "func_$index"

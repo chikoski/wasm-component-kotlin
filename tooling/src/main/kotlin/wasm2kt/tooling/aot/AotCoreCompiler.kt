@@ -37,6 +37,7 @@ object AotCoreCompiler {
         baseSimpleName: String = "Core${ir.moduleIndex}",
         dataResourcePath: String? = null,
         options: AotCompileOptions = AotCompileOptions(),
+        fixedSizeMemoryOverrides: Map<Int, Int?> = emptyMap(),
     ): CompiledAotModule {
         val pkgPrefix = if (packageName.isEmpty()) "" else packageName.replace('.', '/') + "/"
         val instanceInternalName = "${pkgPrefix}${baseSimpleName}Instance"
@@ -46,6 +47,7 @@ object AotCoreCompiler {
         }
 
         val sharedGlobals = AotModuleClassEmitter.computeSharedGlobals(ir)
+        val fixedSizeMemories = AotModuleClassEmitter.computeFixedSizeMemories(ir, fixedSizeMemoryOverrides)
         val plans = ir.definedFunctions.map { fn ->
             planWithAdaptiveCheck(
                 ir = ir,
@@ -54,6 +56,7 @@ object AotCoreCompiler {
                 baseSimpleName = baseSimpleName,
                 instanceInternalName = instanceInternalName,
                 sharedGlobals = sharedGlobals,
+                fixedSizeMemories = fixedSizeMemories,
                 options = options,
                 funcTypes = funcTypes,
             )
@@ -66,6 +69,7 @@ object AotCoreCompiler {
             dataResourcePathOverride = dataResourcePath,
             plans = plans,
             options = options,
+            fixedSizeMemories = fixedSizeMemories,
         )
 
         var splitFunctions = 0
@@ -135,8 +139,9 @@ object AotCoreCompiler {
         baseSimpleName: String = "Core${ir.moduleIndex}",
         dataResourcePath: String? = null,
         options: AotCompileOptions = AotCompileOptions(),
+        fixedSizeMemoryOverrides: Map<Int, Int?> = emptyMap(),
     ): CompiledAotModule {
-        val compiled = compile(ir, packageName, baseSimpleName, dataResourcePath, options)
+        val compiled = compile(ir, packageName, baseSimpleName, dataResourcePath, options, fixedSizeMemoryOverrides)
         for ((internalName, bytes) in compiled.classes) {
             val out = classesDir.resolve("$internalName.class")
             Files.createDirectories(out.parent)
@@ -267,6 +272,7 @@ object AotCoreCompiler {
         baseSimpleName: String,
         instanceInternalName: String,
         sharedGlobals: BooleanArray,
+        fixedSizeMemories: Map<Int, Int>,
         options: AotCompileOptions,
         funcTypes: (Int) -> IrFuncType,
     ): FunctionSplitPlan {
@@ -286,7 +292,7 @@ object AotCoreCompiler {
         val rootBodyEst = bestPlan.rootBody.sumOf { if (it.entryJvmReachable) it.estBytes else 0 }
         if (fn.instructions.size > 400 || bestPlan.helpers.isNotEmpty() || rootBodyEst > (options.targetMethodBytes * 0.65).toInt()) {
             val rootMethodName = AotNames.funcMethodName(fn.index)
-            var (rootBytes, maxHelperBytes) = measureEmittedBytes(ir, bestPlan, pkgPrefix, baseSimpleName, instanceInternalName, sharedGlobals, rootMethodName)
+            var (rootBytes, maxHelperBytes) = measureEmittedBytes(ir, bestPlan, pkgPrefix, baseSimpleName, instanceInternalName, sharedGlobals, fixedSizeMemories, rootMethodName)
             var bestMax = maxOf(rootBytes, maxHelperBytes)
             if (bestMax <= options.targetMethodBytes) return bestPlan
 
@@ -311,7 +317,7 @@ object AotCoreCompiler {
                     maxChildBodyBytes = childBudget,
                     funcTypes = funcTypes,
                 )
-                val (cRoot, cHelper) = measureEmittedBytes(ir, candidatePlan, pkgPrefix, baseSimpleName, instanceInternalName, sharedGlobals, rootMethodName)
+                val (cRoot, cHelper) = measureEmittedBytes(ir, candidatePlan, pkgPrefix, baseSimpleName, instanceInternalName, sharedGlobals, fixedSizeMemories, rootMethodName)
                 val cMax = maxOf(cRoot, cHelper)
                 if (cMax < bestMax) {
                     bestPlan = candidatePlan
@@ -332,6 +338,7 @@ object AotCoreCompiler {
         baseSimpleName: String,
         instanceInternalName: String,
         sharedGlobals: BooleanArray,
+        fixedSizeMemories: Map<Int, Int>,
         rootMethodName: String,
     ): Pair<Int, Int> {
         val probeGroupName = "${pkgPrefix}${baseSimpleName}Probe_${plan.fn.index}"
@@ -367,6 +374,8 @@ object AotCoreCompiler {
                 return DispatchCallSite("${pkgPrefix}${baseSimpleName}Dispatch_0", "callIndirect_0", desc)
             }
             override fun isSharedGlobal(globalIndex: Int): Boolean = sharedGlobals.getOrElse(globalIndex) { false }
+            override fun isFixedSizeMemory(memoryIndex: Int): Boolean = memoryIndex in fixedSizeMemories
+            override fun fixedMemoryPages(memoryIndex: Int): Int? = fixedSizeMemories[memoryIndex]
             override fun multiValueReturnClass(results: List<IrValType>): String =
                 AotNames.multiValueInternalName(instanceInternalName, results)
         }

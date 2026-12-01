@@ -871,4 +871,220 @@ class RuntimeAotTest {
         assertEquals(2024, rt.invoke(rt.resolve("fused-via-host-ref"), WitWriter().apply { int(7) }.toReader()).int())
         rt.close()
     }
+
+    @Test
+    fun `32-bit bounds check catches negative, high-bit, and wrap-around addresses and matches offset-0 and nonzero paths`() {
+        // initialPages = 0 rejects every width even at addr = 0, offset = 0
+        val empty = LinearMemory(0, 2)
+        assertEquals(0L, empty.byteSize)
+        assertThrows<ComponentTrapException> { empty.loadI32_8u(0) }
+        assertThrows<ComponentTrapException> { empty.loadI32_8u(0, 0) }
+        assertThrows<ComponentTrapException> { empty.loadI32_16u(0) }
+        assertThrows<ComponentTrapException> { empty.loadI32(0) }
+        assertThrows<ComponentTrapException> { empty.loadI64(0) }
+        assertThrows<ComponentTrapException> { empty.storeI32_8(0, 1) }
+        assertThrows<ComponentTrapException> { empty.storeI32(0, 1) }
+        assertThrows<ComponentTrapException> { empty.storeI64(0, 1L) }
+
+        val mem = LinearMemory(1, 2)
+        val size = LinearMemory.PAGE_SIZE
+
+        // Unsigned 32-bit addresses >= 2 GiB (negative signed Int) and wrap-around sums must trap
+        assertThrows<ComponentTrapException> { mem.loadI32(-1) }
+        assertThrows<ComponentTrapException> { mem.loadI32(Int.MIN_VALUE) }
+        assertThrows<ComponentTrapException> { mem.loadI32(-1, 0) }
+        assertThrows<ComponentTrapException> { mem.loadI32(0, -1) }
+        assertThrows<ComponentTrapException> { mem.loadI32(Int.MIN_VALUE, 4) }
+        assertThrows<ComponentTrapException> { mem.loadI32(0x7000_0000, 0x7000_0000) }
+        assertThrows<ComponentTrapException> { mem.storeI64(0x7FFF_FFF8, 8, 1L) }
+
+        // Exact boundary succeeds for width = 1, 2, 4, 8 and traps at +1 (both offset-0 and explicit-offset)
+        mem.storeI32_8(size - 1, 0xAB)
+        assertEquals(0xAB, mem.loadI32_8u(size - 1))
+        assertEquals(-85, mem.loadI32_8s(size - 1))
+        assertThrows<ComponentTrapException> { mem.loadI32_8u(size) }
+
+        mem.storeI32_16(size - 2, 0xBEEF)
+        assertEquals(0xBEEF, mem.loadI32_16u(size - 2))
+        assertEquals(0xBEEF.toShort().toInt(), mem.loadI32_16s(size - 2))
+        assertThrows<ComponentTrapException> { mem.loadI32_16u(size - 1) }
+
+        mem.storeI32(size - 4, 0xDEAD_BEEF.toInt())
+        assertEquals(0xDEAD_BEEF.toInt(), mem.loadI32(size - 4))
+        assertEquals(0xDEAD_BEEF.toInt(), mem.loadI32(size - 8, 4))
+        assertThrows<ComponentTrapException> { mem.loadI32(size - 3) }
+        assertThrows<ComponentTrapException> { mem.loadI32(size - 8, 5) }
+
+        mem.storeI64(size - 8, 0x0123_4567_89AB_CDEFL)
+        assertEquals(0x0123_4567_89AB_CDEFL, mem.loadI64(size - 8))
+        assertThrows<ComponentTrapException> { mem.loadI64(size - 7) }
+
+        // Verify all 14 load and 9 store overloads agree between offset-0 and explicit-offset paths
+        mem.storeI32_8(90, 10, 0xFE)
+        assertEquals(mem.loadI32_8s(100), mem.loadI32_8s(90, 10))
+        assertEquals(mem.loadI32_8u(100), mem.loadI32_8u(90, 10))
+        assertEquals(mem.loadI64_8s(100), mem.loadI64_8s(90, 10))
+        assertEquals(mem.loadI64_8u(100), mem.loadI64_8u(90, 10))
+
+        mem.storeI32_16(100, 4, 0x8002)
+        assertEquals(mem.loadI32_16s(104), mem.loadI32_16s(100, 4))
+        assertEquals(mem.loadI32_16u(104), mem.loadI32_16u(100, 4))
+        assertEquals(mem.loadI64_16s(104), mem.loadI64_16s(100, 4))
+        assertEquals(mem.loadI64_16u(104), mem.loadI64_16u(100, 4))
+
+        mem.storeI32(100, 12, -123456)
+        assertEquals(mem.loadI32(112), mem.loadI32(100, 12))
+        assertEquals(mem.loadI64_32s(112), mem.loadI64_32s(100, 12))
+        assertEquals(mem.loadI64_32u(112), mem.loadI64_32u(100, 12))
+
+        mem.storeI64_8(116, 4, 0x7FL)
+        assertEquals(0x7FL, mem.loadI64_8u(120))
+        mem.storeI64_16(118, 4, 0x1234L)
+        assertEquals(0x1234L, mem.loadI64_16u(122))
+        mem.storeI64_32(120, 4, 0x89AB_CDEFL)
+        assertEquals(0x89AB_CDEFL, mem.loadI64_32u(124))
+
+        val f32NaN = java.lang.Float.intBitsToFloat(0x7fc0_4321)
+        mem.storeF32(120, 8, f32NaN)
+        assertEquals(0x7fc0_4321, java.lang.Float.floatToRawIntBits(mem.loadF32(128)))
+        assertEquals(0x7fc0_4321, java.lang.Float.floatToRawIntBits(mem.loadF32(120, 8)))
+
+        val f64NaN = java.lang.Double.longBitsToDouble(0x7ff8_1122_3344_5566L)
+        mem.storeF64(128, 8, f64NaN)
+        assertEquals(0x7ff8_1122_3344_5566L, java.lang.Double.doubleToRawLongBits(mem.loadF64(136)))
+        assertEquals(0x7ff8_1122_3344_5566L, java.lang.Double.doubleToRawLongBits(mem.loadF64(128, 8)))
+    }
+
+    @Test
+    fun `AotOps ByteArray direct overloads match LinearMemory semantics and bounds traps`() {
+        val emptyArr = ByteArray(0)
+        assertThrows<ComponentTrapException> { AotOps.loadI32(0, emptyArr) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32(0, emptyArr, 0) }
+        assertThrows<ComponentTrapException> { AotOps.storeI32_8(0, 1, emptyArr) }
+
+        val arr = ByteArray(LinearMemory.PAGE_SIZE)
+        AotOps.storeI32_8(0, 0x80, arr)
+        assertEquals(-128, AotOps.loadI32_8s(0, arr))
+        assertEquals(0x80, AotOps.loadI32_8u(0, arr))
+        assertEquals(-128L, AotOps.loadI64_8s(0, arr))
+        assertEquals(0x80L, AotOps.loadI64_8u(0, arr))
+
+        AotOps.storeI32_16(2, 0x8005, arr)
+        assertEquals(-32763, AotOps.loadI32_16s(2, arr))
+        assertEquals(0x8005, AotOps.loadI32_16u(2, arr))
+        assertEquals(-32763L, AotOps.loadI64_16s(2, arr))
+        assertEquals(0x8005L, AotOps.loadI64_16u(2, arr))
+
+        AotOps.storeI32(8, -1, arr)
+        assertEquals(-1, AotOps.loadI32(8, arr))
+        assertEquals(-1L, AotOps.loadI64_32s(8, arr))
+        assertEquals(0xFFFF_FFFFL, AotOps.loadI64_32u(8, arr))
+
+        val f32NaN = java.lang.Float.intBitsToFloat(0x7fc0_9999)
+        AotOps.storeF32(12, f32NaN, arr, 4)
+        assertEquals(0x7fc0_9999, java.lang.Float.floatToRawIntBits(AotOps.loadF32(16, arr)))
+
+        val f64NaN = java.lang.Double.longBitsToDouble(0x7ff8_0011_2233_4455L)
+        AotOps.storeF64(24, f64NaN, arr)
+        assertEquals(0x7ff8_0011_2233_4455L, java.lang.Double.doubleToRawLongBits(AotOps.loadF64(20, arr, 4)))
+
+        // Exact-end access succeeds on fixed array for both offset-0 and nonzero offset
+        AotOps.storeI32(arr.size - 4, 0x1122_3344, arr)
+        assertEquals(0x1122_3344, AotOps.loadI32(arr.size - 4, arr))
+        assertEquals(0x1122_3344, AotOps.loadI32(arr.size - 8, arr, 4))
+
+        assertThrows<ComponentTrapException> { AotOps.loadI32(-1, arr) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32(Int.MIN_VALUE, arr) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32(0x7000_0000, arr, 0x7000_0000) }
+        assertThrows<ComponentTrapException> { AotOps.storeI32(0x7000_0000, 1, arr, 0x7000_0000) }
+        assertThrows<ComponentTrapException> { AotOps.storeI64(arr.size - 7, 1L, arr) }
+    }
+
+    @Test
+    fun `LinearMemory geometric growth minimizes reallocations and enforces logical byteLength bounds`() {
+        // Target computation boundary checks (including MAX_GEOMETRIC_EXTRA_PAGES cap)
+        assertEquals(1, LinearMemory.computeGrowthTargetPages(0, 1, 100))
+        assertEquals(4, LinearMemory.computeGrowthTargetPages(2, 3, 100))
+        assertEquals(10, LinearMemory.computeGrowthTargetPages(8, 9, 10))
+        assertEquals(15, LinearMemory.computeGrowthTargetPages(2, 15, 100))
+        assertEquals(80, LinearMemory.computeGrowthTargetPages(64, 65, 80))
+        assertEquals(
+            20_000 + LinearMemory.MAX_GEOMETRIC_EXTRA_PAGES,
+            LinearMemory.computeGrowthTargetPages(20_000, 20_001, LinearMemory.MAX_PAGES),
+        )
+        assertEquals(LinearMemory.MAX_PAGES, LinearMemory.computeGrowthTargetPages(32_000, 32_001, LinearMemory.MAX_PAGES))
+
+        // Start from 0 pages and grow 1 page at a time up to 64 pages
+        val mem = LinearMemory(0, 80, arrayOf(byteArrayOf(1, 2, 3, 4)))
+        val other = LinearMemory(1, 1)
+        var reallocCount = 0
+        var prevArr = mem.backingArray()
+        for (p in 0 until 64) {
+            assertEquals(p, mem.grow(1))
+            val curArr = mem.backingArray()
+            if (curArr !== prevArr) {
+                reallocCount++
+                prevArr = curArr
+            }
+            val expectedLogicalSize = (p + 1) * LinearMemory.PAGE_SIZE
+            assertEquals(expectedLogicalSize.toLong(), mem.byteSize)
+            assertTrue(mem.capacityBytes >= expectedLogicalSize)
+
+            // Newly exposed logical page is zero-initialized
+            assertEquals(0, mem.loadI32(p * LinearMemory.PAGE_SIZE))
+            mem.storeI32(p * LinearMemory.PAGE_SIZE, p + 1234)
+
+            // Logical bounds trap across all bulk and direct operations when physical capacityBytes > byteLength
+            if (mem.capacityBytes > expectedLogicalSize) {
+                assertThrows<ComponentTrapException> { mem.loadI32(expectedLogicalSize) }
+                assertThrows<ComponentTrapException> { mem.storeI32_8(expectedLogicalSize, 1) }
+                assertThrows<ComponentTrapException> { mem.readBytes(expectedLogicalSize, 1) }
+                assertThrows<ComponentTrapException> { mem.readBytesInto(expectedLogicalSize, ByteArray(1), 0, 1) }
+                assertThrows<ComponentTrapException> { mem.writeBytes(expectedLogicalSize, byteArrayOf(1)) }
+                assertThrows<ComponentTrapException> { mem.fill(expectedLogicalSize, 0, 1) }
+                assertThrows<ComponentTrapException> { mem.copy(expectedLogicalSize, 0, 1) }
+                assertThrows<ComponentTrapException> { mem.copy(0, expectedLogicalSize, 1) }
+                assertThrows<ComponentTrapException> { mem.copyFrom(other, expectedLogicalSize, 0, 1) }
+                assertThrows<ComponentTrapException> { other.copyFrom(mem, 0, expectedLogicalSize, 1) }
+                assertThrows<ComponentTrapException> { mem.init(0, expectedLogicalSize, 0, 1) }
+                assertThrows<ComponentTrapException> { mem.initFrom(byteArrayOf(1), expectedLogicalSize, 0, 1) }
+                assertThrows<ComponentTrapException> { mem.initBytes(expectedLogicalSize, byteArrayOf(1)) }
+                assertThrows<IllegalStateException> { mem.fixedBackingArray() }
+            }
+        }
+        // Geometric doubling across 64 pages needs exactly 7 reallocations (1, 2, 4, 8, 16, 32, 64)
+        assertEquals(7, reallocCount, "Expected exactly 7 reallocations, got $reallocCount")
+        // Verify earlier writes survived reallocations
+        for (p in 0 until 64) {
+            assertEquals(p + 1234, mem.loadI32(p * LinearMemory.PAGE_SIZE))
+        }
+        // Grow from 64 -> 65 clamps physical capacity to maxPages (80), not 128
+        assertEquals(64, mem.grow(1))
+        assertEquals(80 * LinearMemory.PAGE_SIZE, mem.capacityBytes)
+        // Growing to exact maxPages (65 + 15 = 80) succeeds; 80 + 1 fails cleanly
+        assertEquals(-1, mem.grow(16))
+        assertEquals(65, mem.grow(15))
+        assertEquals(80, mem.pages())
+        assertEquals(-1, mem.grow(1))
+        assertEquals(80, mem.pages())
+
+        // OutOfMemoryError during geometric over-allocation falls back to exact requested pages
+        val oomFallbackMem = LinearMemory(1, 10)
+        val exactFallbackBytes = 2 * LinearMemory.PAGE_SIZE
+        val fallbackRes = oomFallbackMem.growWith(1) { cap ->
+            if (cap > exactFallbackBytes) throw OutOfMemoryError("simulated OOM on headroom")
+            ByteArray(cap)
+        }
+        assertEquals(1, fallbackRes)
+        assertEquals(2, oomFallbackMem.pages())
+        assertEquals(exactFallbackBytes, oomFallbackMem.capacityBytes)
+
+        // OutOfMemoryError even on exact allocation returns -1 without changing memory state
+        val oomFailRes = oomFallbackMem.growWith(1) { _ ->
+            throw OutOfMemoryError("simulated hard OOM")
+        }
+        assertEquals(-1, oomFailRes)
+        assertEquals(2, oomFallbackMem.pages())
+        assertEquals(exactFallbackBytes.toLong(), oomFallbackMem.byteSize)
+    }
 }

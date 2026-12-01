@@ -4,6 +4,8 @@ import com.dylibso.chicory.runtime.Instance
 import com.dylibso.chicory.runtime.Machine
 import com.dylibso.chicory.wasm.Parser
 import wasm2kt.runtime.WitWriter
+import wasm2kt.runtime.aot.LinearMemory
+import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Files
 import kotlin.random.Random
@@ -128,6 +130,18 @@ fun main(@Suppress("UNUSED_PARAMETER") args: Array<String>) {
             h.run("compute", "sort-bytes(64 KiB)", "$b/dsl") { bench.heavy.sortBytes(sortInput) }
         }
         s.close()
+    }
+
+    // ---- linear-memory: 1-page sequential grow (1 -> 256 pages, 255 growths)
+    run {
+        @OptIn(InternalWasm2KtApi::class)
+        h.run("memory", "grow(1->256,1px255)", "aot/linear-memory") {
+            val mem = LinearMemory(1, 256)
+            for (i in 0 until 255) {
+                mem.grow(1)
+            }
+            mem.pages()
+        }
     }
 
     h.write(System.getProperty("wasm2kt.bench.outFile") ?: "calls.tsv")

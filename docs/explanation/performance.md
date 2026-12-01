@@ -491,7 +491,75 @@ Rust 処理系に由来するオーバーヘッドは、小サイズ呼び出し
 
 ---
 
-## 11. 再計測の手順
+## 11. LinearMemory 境界検査と AOT 最適化の実測結果
+
+[#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) では、`LinearMemory` の境界検査と拡張方式、および `AOT` コンパイラのロード・ストア命令出力を見直しました。主な変更点は以下の 4 項目です。
+
+* 32 ビット整数演算による境界検査の簡素化
+* オフセット 0 命令の専用オーバーロード追加と直接配線
+* 論理サイズと物理配列容量の分離による幾何級数的 `grow` 拡張
+* `memory.grow` を伴わないメモリのビルド時固定サイズ配列特化
+
+境界検査では、論理メモリ上限を 32,767 ページまでに制限する仕様を前提として、有効アドレス計算と範囲判定を `Long` ではなく 32 ビット `Int` 演算へ置き換えました。負値や加算オーバーフローによる折り返しはトラップ条件へ自然に含まれるため、1 回のロードやストアごとの 64 ビット変換を省けます。あわせて、Wasm 命令の `offset` が 0 の場合は `offset` を加算しない専用オーバーロードを `LinearMemory` と `AotOps` に用意し、`WasmBytecodeEmitter` から直接呼び出す構成にしました。
+
+`LinearMemory.grow` では、論理サイズ `byteLength` と物理配列長 `data.size` を分離しました。物理容量を超える成長時のみ配列を再確保し、1 回の拡張における余剰容量は最大 1,024 ページ、すなわち 64 MiB に制限しています。また、`OutOfMemoryError` が発生した場合は要求ページ数どおりの確保へフォールバックし、仕様どおり `-1` 応答と安定動作を両立させます。さらに、`AotComponentCompiler` と `AotCoreCompiler` がコンポーネント全体で拡張不能と判定したメモリについては、インスタンスクラスに配列フィールド `mem_N_data` を保持し、`AotOps` の `ByteArray` 直接オーバーロードと定数 `memory.size` を生成します。
+
+### 11.1 Host JVM の前後比較と `memory.grow` 計測
+
+Apple Silicon macOS 環境の OpenJDK 21.0.13 上で、実装前後の `:benchmarks:bench` 定常値および `memory.grow` 連続拡張を比較しました。定常呼び出しベンチマークの対象コンポーネントである `arithmetic` と `types` は拡張を行わない固定サイズメモリを持ち、`heavy` は `memory.grow` を含むため固定サイズ特化の対象外です。
+
+| ワークロード `aot/dsl` | 実装前 | 実装後 |
+| :--- | ---: | ---: |
+| `add(s32, s32)` | 14 ns | 15 ns |
+| `echo-name` 5 文字 | 78 ns | 75 ns |
+| `echo-bytes` 16 B | 42 ns | 42 ns |
+| `echo-bytes` 1 KiB | 72 ns | 72 ns |
+| `echo-bytes` 64 KiB | 2.54 µs | 2.77 µs |
+| `echo-blob` 1 KiB record | 210 ns | 213 ns |
+| `lcg-sum` 100 万回 | 300.15 µs | 306.35 µs |
+| `regex-count` 16 B | 41.98 µs | 41.94 µs |
+| `regex-count` 14 KiB | 173.56 µs | 169.46 µs |
+| `json-roundtrip` 13 KiB | 372.67 µs | 358.86 µs |
+| `sort-bytes` 64 KiB | 569.26 µs | 618.68 µs |
+
+Host JVM の定常実行時間は、HotSpot C2 による最適化がもともと効くため、`json-roundtrip` が `372.67 µs` から `358.86 µs` へ、`regex-count` 14 KiB が `173.56 µs` から `169.46 µs` へ短縮した一方、計測揺らぎの範囲内で前後に推移しました。一方、1 ページから 256 ページまで 1 ページずつ 255 回連続で `grow` を呼ぶ比較計測では、毎回厳密サイズを複製する従来方式の `54,256.36 µs` に対し、実装後の同一ハーネス比較で `606.84 µs`、`:benchmarks:bench` 内の `memory / grow` 計測で `595.03 µs` となりました。
+
+### 11.2 Android ART の前後比較と R8 APK・DEX サイズ
+
+ARM64 Android 16 エミュレーター `Medium_Phone_API_36.1` 上で、`OverheadBenchmark`、`OverheadColdStartProbe`、および R8 リリースサイズを実装前後で計測しました。`overhead-wat` と `overhead-rust` はいずれも内部で `memory.grow` を呼ぶため、ここでの差は主に 32 ビット整数境界検査とオフセット 0 専用経路に由来します。なお、実装後の `OverheadBenchmark` 30 件のうち `transformBytes65536_rust_aot`、`checksumBytes16_kotlin`、`add_kotlin`、`uppercaseAscii16_wat_aot`、`transformBytes65536_kotlin` の 5 件は、初回一括計測時に Perfetto トレース出力が端末ストレージ容量の上限へ達したため、領域を整理した上で追加実行して取得しています。
+
+| ART `OverheadBenchmark` 項目 | Kotlin 前 | Kotlin 後 | WAT AOT 前 | WAT AOT 後 | Rust AOT 前 | Rust AOT 後 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 0.74 ns | 0.74 ns | 12.70 ns | 17.36 ns | 13.10 ns | 17.04 ns |
+| `lcg-sum` 100 万回 | 948.17 µs | 947.60 µs | 960.39 µs | 955.81 µs | 308.03 µs | 309.51 µs |
+| `checksum-bytes` 16 B | 5.92 ns | 5.83 ns | 52.57 ns | 47.02 ns | 90.21 ns | 73.55 ns |
+| `checksum-bytes` 1 KiB | 903.08 ns | 901.58 ns | 2,059.90 ns | 1,775.43 ns | 1,487.75 ns | 1,098.51 ns |
+| `checksum-bytes` 64 KiB | 60.79 µs | 60.65 µs | 129.61 µs | 113.71 µs | 92.71 µs | 68.03 µs |
+| `transform-bytes` 16 B | 10.91 ns | 10.49 ns | 104.68 ns | 104.10 ns | 154.17 ns | 122.78 ns |
+| `transform-bytes` 1 KiB | 481.62 ns | 540.54 ns | 3,224.31 ns | 2,231.24 ns | 3,135.10 ns | 1,610.40 ns |
+| `transform-bytes` 64 KiB | 34.46 µs | 34.95 µs | 200.99 µs | 140.48 µs | 205.83 µs | 102.90 µs |
+| `uppercase-ascii` 16 B | 36.10 ns | 35.95 ns | 166.49 ns | 160.80 ns | 225.01 ns | 191.40 ns |
+| `uppercase-ascii` 4 KiB | 7.57 µs | 7.29 µs | 23.78 µs | 21.75 µs | 26.14 µs | 20.21 µs |
+
+メモリアクセスを伴う ART ワークロード全体で実行時間が短縮しました。`transform-bytes` では Rust 版が 1 KiB で `3,135.10 ns` から `1,610.40 ns` へ、64 KiB で `205.83 µs` から `102.90 µs` へ、WAT 版も 1 KiB で `3,224.31 ns` から `2,231.24 ns` へ、64 KiB で `200.99 µs` から `140.48 µs` へ短縮しています。`checksum-bytes` 64 KiB でも Rust 版が `92.71 µs` から `68.03 µs` へ、WAT 版が `129.61 µs` から `113.71 µs` へ改善しました。他方、`add` のような十数ナノ秒の呼び出しはエミュレーター上の計測揺らぎの影響を受けやすく、再計測前の途中ログでは WAT 版が `12.71 ns`、Rust 版が `13.05 ns` でした。
+
+| 対象 | 初回 `open` 前 | 初回 `open` 後 | 初回合計 前 | 初回合計 後 |
+| :--- | ---: | ---: | ---: | ---: |
+| Kotlin | — | — | 0.028 ms | 0.028 ms |
+| WAT AOT | 0.204 ms | 0.179 ms | 0.251 ms | 0.223 ms |
+| Rust AOT | 0.298 ms | 0.310 ms | 0.339 ms | 0.355 ms |
+
+| 構成 | APK 前 | APK 後 | DEX 前 | DEX 後 | メソッド 前 | メソッド 後 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 20,870 B | 20,870 B | 2,604 B | 2,604 B | 22 件 | 22 件 |
+| `wat-aot` | 29,987 B | 30,411 B | 18,996 B | 19,264 B | 120 件 | 122 件 |
+| `rust-aot` | 40,276 B | 41,120 B | 37,268 B | 38,624 B | 168 件 | 170 件 |
+
+R8 縮小後のサイズは、`wat-aot` で APK が 424 B、非圧縮 DEX が 268 B、`rust-aot` で APK が 844 B、非圧縮 DEX が 1,356 B、メソッド数が各 2 件増加しました。これは `LinearMemory` のオフセット 0 専用オーバーロード保持に伴う増加であり、既存コードとの互換性を保った範囲に収まっています。
+
+---
+
+## 12. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可
