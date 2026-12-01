@@ -612,6 +612,15 @@ class Wasi03E2ETest {
                   (call ${'$'}stream.drop-readable (local.get ${'$'}stream_r))
                   (call ${'$'}await-future (local.get ${'$'}fut) (i32.const 1152))
                   (if (i32.load8_u (i32.const 1152)) (then (unreachable)))
+
+                  ;; 3b. write-via-stream on read-only in_fd must return err(bad-descriptor=2) without deadlock trap
+                  (local.set ${'$'}ends (call ${'$'}stream.new))
+                  (local.set ${'$'}stream_r (i32.wrap_i64 (local.get ${'$'}ends)))
+                  (local.set ${'$'}fut (call ${'$'}write-via-stream (local.get ${'$'}in_fd) (local.get ${'$'}stream_r) (i64.const 0)))
+                  (call ${'$'}stream.drop-writable (i32.wrap_i64 (i64.shr_u (local.get ${'$'}ends) (i64.const 32))))
+                  (call ${'$'}await-future (local.get ${'$'}fut) (i32.const 1248))
+                  (if (i32.ne (i32.load8_u (i32.const 1248)) (i32.const 1)) (then (unreachable)))
+                  (if (i32.ne (i32.load8_u (i32.const 1252)) (i32.const 2)) (then (unreachable)))
                   (call ${'$'}drop-descriptor (local.get ${'$'}in_fd))
 
                   ;; append "!" to read content
