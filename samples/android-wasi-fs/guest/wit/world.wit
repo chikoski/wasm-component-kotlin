@@ -1,0 +1,71 @@
+package example:wasi-fs-probe@0.1.0;
+
+interface probe {
+    use wasi:filesystem/types@0.3.0.{descriptor-type, error-code};
+
+    record mount-info {
+        guest-path: string,
+        entry-count: u32,
+        error: option<error-code>,
+    }
+
+    record dir-entry-info {
+        name: string,
+        entry-type: descriptor-type,
+    }
+
+    record entry-stat-info {
+        entry-type: descriptor-type,
+        size: u64,
+        link-count: u64,
+    }
+
+    enum mount-capability {
+        full-read-write,
+        virtual-writable,
+        read-only,
+        denied-or-revoked,
+    }
+
+    enum check-category {
+        traversal,
+        stream-io,
+        mutation,
+        sandbox-and-readonly,
+    }
+
+    enum check-outcome {
+        passed,
+        failed,
+        expected-error,
+    }
+
+    record check-result {
+        id: string,
+        category: check-category,
+        title: string,
+        outcome: check-outcome,
+        error: option<error-code>,
+        detail: string,
+    }
+
+    record mount-suite-report {
+        guest-path: string,
+        capability: mount-capability,
+        checks: list<check-result>,
+    }
+
+    list-mounts: async func() -> list<mount-info>;
+    list-entries: async func(guest-path: string, subpath: string) -> result<list<dir-entry-info>, error-code>;
+    stat-entry: async func(guest-path: string, subpath: string) -> result<entry-stat-info, error-code>;
+    read-bytes: async func(guest-path: string, subpath: string, offset: u64, max-len: u32) -> result<list<u8>, error-code>;
+    write-bytes: async func(guest-path: string, subpath: string, offset: u64, data: list<u8>, create: bool, truncate: bool) -> result<u64, error-code>;
+    probe-mount: async func(guest-path: string, capability: mount-capability, probe-file: option<string>) -> mount-suite-report;
+}
+
+world wasi-fs-probe {
+    import wasi:filesystem/types@0.3.0;
+    import wasi:filesystem/preopens@0.3.0;
+
+    export probe;
+}

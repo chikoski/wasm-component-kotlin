@@ -274,7 +274,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
      * the session's thread.
      */
     private fun drain() {
-        if (syncLoops > 0) return
+        if (syncLoops > 0 || StackSwitching.currentHandler() != null) return
         // Guest threads resumed from here see the session's host resources (ADR-0008) and backend.
         val previous = HostResourceTable.currentOrNull()
         val previousBackend = ComponentBackend.currentOrNull()
