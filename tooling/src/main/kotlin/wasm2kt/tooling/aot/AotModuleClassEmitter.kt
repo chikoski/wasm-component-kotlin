@@ -54,6 +54,7 @@ internal object AotModuleClassEmitter {
         dataResourcePathOverride: String?,
         plans: List<FunctionSplitPlan>,
         options: AotCompileOptions,
+        fixedSizeMemories: Map<Int, Int> = computeFixedSizeMemories(ir),
     ): ModuleEmissionResult {
         val pkgPrefix = if (packageName.isEmpty()) "" else packageName.replace('.', '/') + "/"
         val instanceInternalName = "${pkgPrefix}${baseSimpleName}Instance"
@@ -175,6 +176,8 @@ internal object AotModuleClassEmitter {
             override fun callIndirectDispatcher(funcType: IrFuncType): DispatchCallSite =
                 dispatchAllocation.callSite(funcType)
             override fun isSharedGlobal(globalIndex: Int): Boolean = sharedGlobals[globalIndex]
+            override fun isFixedSizeMemory(memoryIndex: Int): Boolean = memoryIndex in fixedSizeMemories
+            override fun fixedMemoryPages(memoryIndex: Int): Int? = fixedSizeMemories[memoryIndex]
             override fun multiValueReturnClass(results: List<IrValType>): String = registerMultiValue(results)
         }
 
@@ -245,6 +248,7 @@ internal object AotModuleClassEmitter {
             multiValueTupleTypes = multiValueTupleTypes,
             funcTargets = funcTargets,
             options = options,
+            fixedSizeMemories = fixedSizeMemories,
         )
 
         // Write ClassNodes to raw bytecode using AotClassWriter(COMPUTE_FRAMES).
@@ -1025,6 +1029,7 @@ internal object AotModuleClassEmitter {
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
         options: AotCompileOptions,
+        fixedSizeMemories: Map<Int, Int>,
     ): ClassNode {
         val cn = ClassNode().apply {
             version = Opcodes.V17
@@ -1061,6 +1066,9 @@ internal object AotModuleClassEmitter {
         // Instance fields.
         for (m in 0 until ir.totalMemoryCount) {
             cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, AotNames.memoryFieldName(m), AotNames.LINEAR_MEMORY_DESC, null, null)
+            if (m in fixedSizeMemories) {
+                cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, AotNames.memoryDataFieldName(m), "[B", null, null)
+            }
         }
         for (t in 0 until ir.totalTableCount) {
             cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, AotNames.tableFieldName(t), AotNames.WASM_TABLE_DESC, null, null)
@@ -1125,6 +1133,7 @@ internal object AotModuleClassEmitter {
             maxSpill = maxSpill,
             multiValueTupleTypes = multiValueTupleTypes,
             funcTargets = funcTargets,
+            fixedSizeMemories = fixedSizeMemories,
         )
 
         // CoreModuleInstance.invokeIndirect(int funcIndex, Object[] args): Object[]
@@ -1204,6 +1213,7 @@ internal object AotModuleClassEmitter {
         maxSpill: SpillCounts,
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
+        fixedSizeMemories: Map<Int, Int>,
     ) {
         // Compute base constructor parameter descriptors (memories, tables, globals, imports).
         val ctorParams = mutableListOf<String>()
@@ -1249,14 +1259,14 @@ internal object AotModuleClassEmitter {
                 cn, ir, instanceInternalName, importsIfaceInternal, resolvedDataPath,
                 sharedGlobals, indirectlyCallableFuncs, hasElemSegments, hasDataSegments,
                 hasFuncRefs, needsSpillField, maxSpill, multiValueTupleTypes, funcTargets,
-                ctorParams, fullDesc, hasImportedFuncRefsParam = true,
+                ctorParams, fullDesc, hasImportedFuncRefsParam = true, fixedSizeMemories = fixedSizeMemories,
             )
         } else {
             emitMainConstructor(
                 cn, ir, instanceInternalName, importsIfaceInternal, resolvedDataPath,
                 sharedGlobals, indirectlyCallableFuncs, hasElemSegments, hasDataSegments,
                 hasFuncRefs, needsSpillField, maxSpill, multiValueTupleTypes, funcTargets,
-                ctorParams, primaryDesc, hasImportedFuncRefsParam = false,
+                ctorParams, primaryDesc, hasImportedFuncRefsParam = false, fixedSizeMemories = fixedSizeMemories,
             )
         }
     }
@@ -1279,6 +1289,7 @@ internal object AotModuleClassEmitter {
         baseCtorParams: List<String>,
         ctorDesc: String,
         hasImportedFuncRefsParam: Boolean,
+        fixedSizeMemories: Map<Int, Int>,
     ) {
         val init = MethodNode(Opcodes.ACC_PUBLIC, "<init>", ctorDesc, null, null)
         val insns = init.instructions
@@ -1290,8 +1301,15 @@ internal object AotModuleClassEmitter {
         // 1. Imported memories
         for (m in ir.importedMemories) {
             insns.add(VarInsnNode(Opcodes.ALOAD, 0))
-            insns.add(VarInsnNode(Opcodes.ALOAD, slot++))
+            insns.add(VarInsnNode(Opcodes.ALOAD, slot))
             insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.memoryFieldName(m.memoryIndex), AotNames.LINEAR_MEMORY_DESC))
+            if (m.memoryIndex in fixedSizeMemories) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.ALOAD, slot))
+                insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "fixedBackingArray", "()[B", false))
+                insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.memoryDataFieldName(m.memoryIndex), "[B"))
+            }
+            slot++
         }
         // Defined memories
         for (m in ir.definedMemories) {
@@ -1310,6 +1328,13 @@ internal object AotModuleClassEmitter {
             insns.add(TypeInsnNode(Opcodes.ANEWARRAY, "[B"))
             insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.LINEAR_MEMORY_INTERNAL, "<init>", "(ILjava/lang/Integer;[[B)V", false))
             insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.memoryFieldName(m.index), AotNames.LINEAR_MEMORY_DESC))
+            if (m.index in fixedSizeMemories) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, AotNames.memoryFieldName(m.index), AotNames.LINEAR_MEMORY_DESC))
+                insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "fixedBackingArray", "()[B", false))
+                insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.memoryDataFieldName(m.index), "[B"))
+            }
         }
 
         // 2. Imported tables
@@ -2217,6 +2242,50 @@ internal object AotModuleClassEmitter {
                 "java/lang/Object"
             }
         }
+    }
+
+    internal fun computeFixedSizeMemories(
+        ir: IrModule,
+        componentOverrides: Map<Int, Int?> = emptyMap(),
+    ): Map<Int, Int> {
+        val growTargetMemories = HashSet<Int>()
+        for (fn in ir.definedFunctions) {
+            for (insn in fn.instructions) {
+                val op = insn.op
+                if (op is WasmOp.MemoryGrow) {
+                    growTargetMemories.add(op.memoryIndex)
+                }
+            }
+        }
+        val exportedMemories = HashSet<Int>()
+        for (exp in ir.exports) {
+            if (exp.kind == IrExportKind.MEMORY) {
+                exportedMemories.add(exp.index)
+            }
+        }
+
+        val fixed = LinkedHashMap<Int, Int>()
+        for (m in ir.importedMemories) {
+            val overridePages = componentOverrides[m.memoryIndex]
+            if (overridePages != null) {
+                fixed[m.memoryIndex] = overridePages
+            }
+        }
+        for (m in ir.definedMemories) {
+            if (componentOverrides.containsKey(m.index)) {
+                val overridePages = componentOverrides[m.index]
+                if (overridePages != null) {
+                    fixed[m.index] = overridePages
+                }
+            } else {
+                val fixedByLimit = m.type.maxPages == m.type.initialPages
+                val fixedByLocalUse = m.index !in exportedMemories && m.index !in growTargetMemories
+                if (fixedByLimit || fixedByLocalUse) {
+                    fixed[m.index] = m.type.initialPages
+                }
+            }
+        }
+        return fixed
     }
 
     internal data class MethodKey(val name: String, val desc: String)

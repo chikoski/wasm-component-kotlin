@@ -849,4 +849,398 @@ class AotCoreCompilerTest {
         // Out of bounds index traps
         assertThrows<ComponentTrapException> { rawCallable.invokeRaw(99, LongArray(0)) }
     }
+
+    @Test
+    fun `specializes fixed-size memories in bytecode and keeps growable memories on LinearMemory`() {
+        // Helper: check if Core0Instance contains mem_0_data and FuncGroup_0 calls AotOps with [B.
+        fun inspectMemoryLowering(compiled: CompiledAotModule): Pair<Boolean, Set<String>> {
+            val instNode = ClassNode()
+            ClassReader(compiled.classes.getValue(compiled.instanceInternalName)).accept(instNode, 0)
+            val hasDataField = instNode.fields.any { it.name == "mem_0_data" && it.desc == "[B" }
+
+            val descs = LinkedHashSet<String>()
+            for ((name, bytes) in compiled.classes) {
+                if (!name.contains("FuncGroup_")) continue
+                val cn = ClassNode()
+                ClassReader(bytes).accept(cn, 0)
+                for (mn in cn.methods) {
+                    var insn = mn.instructions.first
+                    while (insn != null) {
+                        if (insn is org.objectweb.asm.tree.MethodInsnNode && insn.owner == AotNames.OPS_INTERNAL) {
+                            descs += "${insn.name}${insn.desc}"
+                        }
+                        insn = insn.next
+                    }
+                }
+            }
+            return hasDataField to descs
+        }
+
+        // 1. Non-exported memory without memory.grow -> specialized to mem_0_data ([B) + constant memory.size
+        val fixedPrivateMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32, I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            7 to exportSection("rw" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    emptyList(),
+                    // store(0, x); load(0) + memory.size()
+                    listOf(0x41, 0x00, 0x20, 0x00, 0x36, 0x02, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x3F, 0x00, 0x6A),
+                ),
+            ),
+        )
+        val compiledPrivate = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedPrivateMod, 0), "wasm2kt.test.memfixedpriv", "Core0")
+        AotCoreCompiler.verifyAll(compiledPrivate)
+        val (privHasField, privOps) = inspectMemoryLowering(compiledPrivate)
+        assertTrue(privHasField, "Expected mem_0_data field for non-exported non-growing memory")
+        assertTrue(privOps.contains("storeI32(II[B)V"), "Expected ByteArray storeI32, got $privOps")
+        assertTrue(privOps.contains("loadI32(I[B)I"), "Expected ByteArray loadI32, got $privOps")
+        val privLoader = CompiledModuleLoader(compiledPrivate)
+        val privInst = privLoader.instantiate()
+        assertEquals(42 + 1, privLoader.invoke(privInst, "rw", 42, 0))
+
+        // 2. Exported memory with maxPages == initialPages (even with memory.grow insn) -> specialized
+        val fixedMaxMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 2, 0x00 to 2),
+            7 to exportSection("tryGrow" to (0x00 to 0), "memory" to (0x02 to 0)),
+            10 to codeSection(
+                codeBody(
+                    emptyList(),
+                    // store(0, 77); r = memory.grow(arg0); return load(0) + r
+                    listOf(0x41, 0x00, 0x41) + sleb(77L) + listOf(0x36, 0x02, 0x00, 0x20, 0x00, 0x40, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x6A),
+                ),
+            ),
+        )
+        val compiledFixedMax = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedMaxMod, 0), "wasm2kt.test.memfixedmax", "Core0")
+        AotCoreCompiler.verifyAll(compiledFixedMax)
+        val (maxHasField, maxOps) = inspectMemoryLowering(compiledFixedMax)
+        assertTrue(maxHasField, "Expected mem_0_data when maxPages == initialPages")
+        assertTrue(maxOps.contains("loadI32(I[B)I"))
+        val maxLoader = CompiledModuleLoader(compiledFixedMax)
+        val maxInst = maxLoader.instantiate()
+        assertEquals(77 + 2, maxLoader.invoke(maxInst, "tryGrow", 0))
+        assertEquals(77 - 1, maxLoader.invoke(maxInst, "tryGrow", 1))
+
+        // 3. Exported growable memory (maxPages != initialPages) -> stays on LinearMemory
+        val exportedGrowableMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("readAt" to (0x00 to 0), "memory" to (0x02 to 0)),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x02, 0x00))),
+        )
+        val compiledExpGrowable = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(exportedGrowableMod, 0), "wasm2kt.test.memexpgrow", "Core0")
+        AotCoreCompiler.verifyAll(compiledExpGrowable)
+        val (expHasField, expOps) = inspectMemoryLowering(compiledExpGrowable)
+        assertFalse(expHasField, "Exported growable memory must not specialize without component-wide proof")
+        assertTrue(expOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"))
+
+        // 4. Module with memory.grow -> stays on LinearMemory and sees post-grow backing array
+        val growableMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("growWriteRead" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    emptyList(),
+                    // old = memory.grow(arg0); store(65536, 99); return load(65536) + old
+                    listOf(
+                        0x20, 0x00, 0x40, 0x00,
+                        0x41, 0x80, 0x80, 0x04, 0x41) + sleb(99L) + listOf(0x36, 0x02, 0x00,
+                        0x41, 0x80, 0x80, 0x04, 0x28, 0x02, 0x00,
+                        0x6A,
+                    ),
+                ),
+            ),
+        )
+        val compiledGrowable = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(growableMod, 0), "wasm2kt.test.memgrow", "Core0")
+        AotCoreCompiler.verifyAll(compiledGrowable)
+        val (growHasField, growOps) = inspectMemoryLowering(compiledGrowable)
+        assertFalse(growHasField, "Growable memory must not emit mem_0_data")
+        assertTrue(growOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"))
+        val growLoader = CompiledModuleLoader(compiledGrowable)
+        val growInst = growLoader.instantiate()
+        assertEquals(99 + 1, growLoader.invoke(growInst, "growWriteRead", 1))
+    }
+
+    @Test
+    fun `AotComponentCompiler resolves component-wide fixed-size and growable shared memories`(@TempDir tempDir: Path) {
+        fun hasDataField(compiled: CompiledAotModule): Boolean {
+            val cn = ClassNode()
+            ClassReader(compiled.classes.getValue(compiled.instanceInternalName)).accept(cn, 0)
+            return cn.fields.any { it.name == "mem_0_data" && it.desc == "[B" }
+        }
+
+        fun defMemMod(initialPages: Int, maxPages: Int?, withGrowOp: Boolean = false): ByteArray {
+            val bodies = mutableListOf(
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x02, 0x00)),
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00)),
+                codeBody(emptyList(), listOf(0x3F, 0x00)),
+            )
+            val funcTypes = mutableListOf(0, 1, 2)
+            val exports = mutableListOf("load0" to (0x00 to 0), "store0" to (0x00 to 1), "size0" to (0x00 to 2), "memory" to (0x02 to 0))
+            if (withGrowOp) {
+                funcTypes += 0
+                bodies += codeBody(emptyList(), listOf(0x20, 0x00, 0x40, 0x00))
+                exports += "grow0" to (0x00 to 3)
+            }
+            val memSpec = if (maxPages != null) listOf(0x01 to initialPages, 0x00 to maxPages) else listOf(0x00 to initialPages)
+            return wasmModule(
+                1 to typeSection(
+                    funcType(listOf(I32), listOf(I32)),
+                    funcType(listOf(I32, I32), emptyList()),
+                    funcType(emptyList(), listOf(I32)),
+                ),
+                3 to funcSection(*funcTypes.toIntArray()),
+                5 to memorySection(*memSpec.toTypedArray()),
+                7 to exportSection(*exports.toTypedArray()),
+                10 to codeSection(*bodies.toTypedArray()),
+            )
+        }
+
+        fun impMemMod(reexportMemory: Boolean = false, withGrowOp: Boolean = false): ByteArray {
+            val funcTypes = mutableListOf(0, 1, 2)
+            val bodies = mutableListOf(
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x02, 0x00)),
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00)),
+                codeBody(emptyList(), listOf(0x3F, 0x00)),
+            )
+            val exports = mutableListOf("load1" to (0x00 to 0), "store1" to (0x00 to 1), "size1" to (0x00 to 2))
+            if (reexportMemory) exports += "memory" to (0x02 to 0)
+            if (withGrowOp) {
+                funcTypes += 0
+                bodies += codeBody(emptyList(), listOf(0x20, 0x00, 0x40, 0x00))
+                exports += "grow1" to (0x00 to 3)
+            }
+            return wasmModule(
+                1 to typeSection(
+                    funcType(listOf(I32), listOf(I32)),
+                    funcType(listOf(I32, I32), emptyList()),
+                    funcType(emptyList(), listOf(I32)),
+                ),
+                2 to importSection(strBytes("m") + strBytes("memory") + listOf(0x02, 0x00, 0x01)),
+                3 to funcSection(*funcTypes.toIntArray()),
+                7 to exportSection(*exports.toTypedArray()),
+                10 to codeSection(*bodies.toTypedArray()),
+            )
+        }
+
+        fun writePlan(dir: Path, modules: List<Pair<String, ByteArray>>, modulesJson: String, initsJson: String) {
+            Files.createDirectories(dir)
+            for ((name, bytes) in modules) Files.write(dir.resolve(name), bytes)
+            Files.writeString(
+                dir.resolve("plan.json"),
+                """
+                {
+                  "version": 5,
+                  "modules": $modulesJson,
+                  "initializers": $initsJson,
+                  "trampolines": [],
+                  "options": [],
+                  "imports": [],
+                  "resourceTables": [],
+                  "streamTables": [],
+                  "futureTables": [],
+                  "errorContextTables": [],
+                  "exports": []
+                }
+                """.trimIndent(),
+            )
+        }
+
+        // 1. Shared fixed memory across exporter & importer: compiles with mem_0_data AND aliases at runtime
+        val fixedDir = tempDir.resolve("comp-fixed")
+        writePlan(
+            fixedDir,
+            listOf("core0.wasm" to defMemMod(1, 4), "core1.wasm" to impMemMod()),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val fixedComp = AotComponentCompiler.compileInMemory(fixedDir, "wasm2kt.test.compfixed")
+        AotCoreCompiler.verifyAll(fixedComp.modules.getValue(0))
+        AotCoreCompiler.verifyAll(fixedComp.modules.getValue(1))
+        assertTrue(hasDataField(fixedComp.modules.getValue(0)), "core0 exported memory never grown in component must specialize")
+        assertTrue(hasDataField(fixedComp.modules.getValue(1)), "core1 imported fixed memory must specialize")
+
+        // Execute both compiled instances with shared LinearMemory to verify bidirectional visibility & memory.size
+        val l0 = CompiledModuleLoader(fixedComp.modules.getValue(0))
+        val l1 = CompiledModuleLoader(fixedComp.modules.getValue(1))
+        val i0 = l0.instantiate()
+        val sharedMem = i0.javaClass.getField(AotNames.memoryFieldName(0)).get(i0)
+        val i1 = l1.instantiate(sharedMem)
+        l0.invoke(i0, "store0", 16, 0x12345678)
+        assertEquals(0x12345678, l1.invoke(i1, "load1", 16))
+        l1.invoke(i1, "store1", 32, -987654)
+        assertEquals(-987654, l0.invoke(i0, "load0", 32))
+        assertEquals(1, l0.invoke(i0, "size0"))
+        assertEquals(1, l1.invoke(i1, "size1"))
+
+        // 2. Shared memory grown by importer disables specialization in both modules
+        val growDir = tempDir.resolve("comp-grow")
+        writePlan(
+            growDir,
+            listOf("core0.wasm" to defMemMod(1, 4), "core1.wasm" to impMemMod(withGrowOp = true)),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val growComp = AotComponentCompiler.compileInMemory(growDir, "wasm2kt.test.compgrow")
+        AotCoreCompiler.verifyAll(growComp.modules.getValue(0))
+        AotCoreCompiler.verifyAll(growComp.modules.getValue(1))
+        assertFalse(hasDataField(growComp.modules.getValue(0)), "core0 memory grown by core1 must not specialize")
+        assertFalse(hasDataField(growComp.modules.getValue(1)), "core1 memory grown by core1 must not specialize")
+
+        // 3. Same importer module bound to two instances with DIFFERENT page counts disables specialization on importer
+        val diffPagesDir = tempDir.resolve("comp-diff-pages")
+        writePlan(
+            diffPagesDir,
+            listOf("core0.wasm" to defMemMod(1, 1), "core1.wasm" to defMemMod(2, 2), "core2.wasm" to impMemMod()),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": []},
+              {"index": 2, "file": "core2.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": []},
+              {"op": "instantiate", "instance": 2, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]},
+              {"op": "instantiate", "instance": 3, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 1, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val diffPagesComp = AotComponentCompiler.compileInMemory(diffPagesDir, "wasm2kt.test.compdiff")
+        assertTrue(hasDataField(diffPagesComp.modules.getValue(0)))
+        assertTrue(hasDataField(diffPagesComp.modules.getValue(1)))
+        assertFalse(hasDataField(diffPagesComp.modules.getValue(2)), "distinctPages.size > 1 must disable importer specialization")
+
+        // 4. Same importer slot bound to one fixed and one growable memory disables specialization on importer
+        val mixedDir = tempDir.resolve("comp-mixed")
+        writePlan(
+            mixedDir,
+            listOf("core0.wasm" to defMemMod(1, 1), "core1.wasm" to defMemMod(1, 4, withGrowOp = true), "core2.wasm" to impMemMod()),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": []},
+              {"index": 2, "file": "core2.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": []},
+              {"op": "instantiate", "instance": 2, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]},
+              {"op": "instantiate", "instance": 3, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 1, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val mixedComp = AotComponentCompiler.compileInMemory(mixedDir, "wasm2kt.test.compmixed")
+        assertTrue(hasDataField(mixedComp.modules.getValue(0)))
+        assertFalse(hasDataField(mixedComp.modules.getValue(1)))
+        assertFalse(hasDataField(mixedComp.modules.getValue(2)), "mixed fixed+growable import bindings must disable importer specialization")
+
+        // 5. Re-exported memory chain (core0 -> core1 -> core2) + two consumers importing same memory
+        val reexportGrowDir = tempDir.resolve("comp-reexport-grow")
+        writePlan(
+            reexportGrowDir,
+            listOf(
+                "core0.wasm" to defMemMod(1, 4),
+                "core1.wasm" to impMemMod(reexportMemory = true),
+                "core2.wasm" to impMemMod(withGrowOp = true),
+            ),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]},
+              {"index": 2, "file": "core2.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]},
+              {"op": "instantiate", "instance": 2, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 1, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val reexportGrowComp = AotComponentCompiler.compileInMemory(reexportGrowDir, "wasm2kt.test.compreexportgrow")
+        assertFalse(hasDataField(reexportGrowComp.modules.getValue(0)), "growth downstream through re-export must disable exporter")
+        assertFalse(hasDataField(reexportGrowComp.modules.getValue(1)), "growth downstream must disable middle re-exporter")
+        assertFalse(hasDataField(reexportGrowComp.modules.getValue(2)))
+
+        // 6. Memory with max == initial containing memory.grow + two fixed consumers stays specialized
+        val fixedWithGrowOpDir = tempDir.resolve("comp-maxeq-growop")
+        writePlan(
+            fixedWithGrowOpDir,
+            listOf(
+                "core0.wasm" to defMemMod(1, 1),
+                "core1.wasm" to impMemMod(),
+                "core2.wasm" to impMemMod(withGrowOp = true),
+            ),
+            """
+            [
+              {"index": 0, "file": "core0.wasm", "imports": []},
+              {"index": 1, "file": "core1.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]},
+              {"index": 2, "file": "core2.wasm", "imports": [{"module": "m", "name": "memory", "kind": "memory"}]}
+            ]
+            """,
+            """
+            [
+              {"op": "instantiate", "instance": 0, "module": 0, "args": []},
+              {"op": "instantiate", "instance": 1, "module": 1, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]},
+              {"op": "instantiate", "instance": 2, "module": 2, "args": [
+                {"module": "m", "name": "memory", "def": {"kind": "export", "instance": 0, "name": "memory"}}
+              ]}
+            ]
+            """,
+        )
+        val maxEqComp = AotComponentCompiler.compileInMemory(fixedWithGrowOpDir, "wasm2kt.test.compmaxeq")
+        assertTrue(hasDataField(maxEqComp.modules.getValue(0)), "max == initial remains fixed despite memory.grow op")
+        assertTrue(hasDataField(maxEqComp.modules.getValue(1)), "peer importer specializes")
+        assertTrue(hasDataField(maxEqComp.modules.getValue(2)), "importer with failing memory.grow op stays specialized when max == initial")
+    }
 }

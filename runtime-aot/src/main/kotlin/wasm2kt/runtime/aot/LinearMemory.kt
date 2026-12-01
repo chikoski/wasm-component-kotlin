@@ -13,16 +13,20 @@ import java.util.Arrays
  * Concrete `final` linear memory backed directly by a [ByteArray] without `VarHandle` (compatible
  * with JVM 17 and Android API 26).
  *
- * Effective addresses are computed as unsigned 32-bit `addr + offset` in 64-bit arithmetic and
- * explicitly bounds-checked, raising [wasm2kt.runtime.ComponentTrapException] on out-of-bounds
- * access. [grow] supports up to [MAX_PAGES] (32,767) pages and returns `-1` without trapping or
- * poisoning when the limit is exceeded or an [OutOfMemoryError] occurs.
+ * Logical size [byteLength] is tracked separately from the backing array capacity so [grow] can
+ * expand capacity geometrically and avoid copying on every 1-page growth. Effective addresses are
+ * bounds-checked in 32-bit signed integer arithmetic against [byteLength] (safe because [MAX_PAGES]
+ * is 32,767, keeping [byteLength] <= `0x7FFF_0000`), raising
+ * [wasm2kt.runtime.ComponentTrapException] on out-of-bounds access. [grow] supports up to
+ * [MAX_PAGES] (32,767) pages and returns `-1` without trapping or poisoning when the limit is
+ * exceeded or an [OutOfMemoryError] occurs.
  *
  * Code generated for Core Wasm must read [data] via this object's methods (or reload the backing
- * array after calls and `memory.grow`) rather than caching a local array reference across [grow].
- * Under Component Model async execution, all accesses and `memory.grow` resizes are serialized
- * across threads through `SessionLoop` and `StackSwitching` handoff barriers, so [data] and [pages]
- * are always visible across guest continuation threads without per-load volatile reads.
+ * array after calls and `memory.grow`) rather than caching a local array reference across [grow];
+ * [fixedBackingArray] (`mem_N_data`) caching is valid only for memories proven at build time
+ * never to grow. Under Component Model async execution, all accesses and `memory.grow` resizes are
+ * serialized across threads through `SessionLoop` and `StackSwitching` handoff barriers, so [data]
+ * and [pages] are always visible across guest continuation threads without per-load volatile reads.
  */
 @InternalWasm2KtApi
 class LinearMemory(
@@ -43,11 +47,33 @@ class LinearMemory(
     var pages: Int = initialPages
         private set
 
-    private var data: ByteArray = ByteArray(initialPages * PAGE_SIZE)
+    private var byteLength: Int = initialPages * PAGE_SIZE
+    private var data: ByteArray = ByteArray(byteLength)
     private val segments: Array<ByteArray> = dataSegments.copyOf()
 
     override val byteSize: Long
-        get() = data.size.toLong()
+        get() = byteLength.toLong()
+
+    val capacityBytes: Int
+        get() = data.size
+
+    /**
+     * Returns the current backing byte array. Note that after [grow], `backingArray().size` may
+     * exceed the logical [byteSize]; callers must validate offsets against [byteSize] rather than
+     * the array's `.size`.
+     */
+    fun backingArray(): ByteArray = data
+
+    /**
+     * Returns the backing byte array for a memory proven at build time never to grow, after
+     * verifying that its physical length matches [byteSize].
+     */
+    fun fixedBackingArray(): ByteArray {
+        check(data.size == byteLength) {
+            "Fixed-size backing array length ${data.size} != logical byteLength $byteLength"
+        }
+        return data
+    }
 
     fun pages(): Int = pages
 
@@ -55,171 +81,202 @@ class LinearMemory(
      * Grows linear memory by [delta] (unsigned 32-bit) pages. Returns the previous page count on
      * success, or `-1` if the growth exceeds [maxPages] or throws [OutOfMemoryError]. Never traps.
      */
-    fun grow(delta: Int): Int {
+    fun grow(delta: Int): Int = growWith(delta) { newCapacity -> data.copyOf(newCapacity) }
+
+    internal inline fun growWith(
+        delta: Int,
+        allocateCopy: (newByteCapacity: Int) -> ByteArray,
+    ): Int {
         val d = delta.toLong() and 0xFFFF_FFFFL
         val oldPages = pages
         if (d == 0L) return oldPages
         val newPagesLong = oldPages.toLong() + d
         if (newPagesLong > maxPages.toLong()) return -1
         val newPages = newPagesLong.toInt()
-        val newData = try {
-            data.copyOf(newPages * PAGE_SIZE)
-        } catch (_: OutOfMemoryError) {
-            return -1
+        val newByteLength = newPages * PAGE_SIZE
+        if (newByteLength > data.size) {
+            val oldCapPages = data.size / PAGE_SIZE
+            val targetPages = computeGrowthTargetPages(oldCapPages, newPages, maxPages)
+            val newData = try {
+                allocateCopy(targetPages * PAGE_SIZE)
+            } catch (_: OutOfMemoryError) {
+                if (targetPages == newPages) return -1
+                try {
+                    allocateCopy(newByteLength)
+                } catch (_: OutOfMemoryError) {
+                    return -1
+                }
+            }
+            data = newData
         }
-        data = newData
         pages = newPages
+        byteLength = newByteLength
         return oldPages
-    }
-
-    private fun effectiveAddress(addr: Int, offset: Int, width: Int): Int {
-        val ea = (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL)
-        val size = data.size
-        if (ea + width > size.toLong()) {
-            trapOutOfBounds(ea, width.toLong(), size)
-        }
-        return ea.toInt()
     }
 
     private fun checkDirectRange(addr: Int, len: Int) {
         if (len < 0) trap("Negative memory access length $len")
-        val a = addr.toLong() and 0xFFFF_FFFFL
-        val size = data.size
-        if (a + len.toLong() > size.toLong()) {
-            trapOutOfBounds(a, len.toLong(), size)
+        val size = byteLength
+        if (addr < 0 || addr > size - len) {
+            trapLinearOutOfBounds(addr.toLong() and 0xFFFF_FFFFL, len.toLong(), size)
         }
     }
 
-    private fun trapOutOfBounds(ea: Long, len: Long, size: Int): Nothing {
-        trap("out of bounds memory access: [$ea, ${ea + len}) exceeds linear memory of $size bytes")
-    }
+    // ---------------------------------------------------------------- Core Wasm loads (offset == 0)
 
-    // ---------------------------------------------------------------- Core Wasm loads (little-endian)
+    fun loadI32(addr: Int): Int =
+        readI32LE(data, checkBounds0(addr, 4, byteLength))
 
-    fun loadI32(addr: Int, offset: Int = 0): Int {
-        val ea = effectiveAddress(addr, offset, 4)
-        val b = data
-        return (b[ea].toInt() and 0xFF) or
-            ((b[ea + 1].toInt() and 0xFF) shl 8) or
-            ((b[ea + 2].toInt() and 0xFF) shl 16) or
-            (b[ea + 3].toInt() shl 24)
-    }
+    fun loadI64(addr: Int): Long =
+        readI64LE(data, checkBounds0(addr, 8, byteLength))
 
-    fun loadI64(addr: Int, offset: Int = 0): Long {
-        val ea = effectiveAddress(addr, offset, 8)
-        val b = data
-        val lo = (b[ea].toInt() and 0xFF) or
-            ((b[ea + 1].toInt() and 0xFF) shl 8) or
-            ((b[ea + 2].toInt() and 0xFF) shl 16) or
-            (b[ea + 3].toInt() shl 24)
-        val hi = (b[ea + 4].toInt() and 0xFF) or
-            ((b[ea + 5].toInt() and 0xFF) shl 8) or
-            ((b[ea + 6].toInt() and 0xFF) shl 16) or
-            (b[ea + 7].toInt() shl 24)
-        return (lo.toLong() and 0xFFFF_FFFFL) or (hi.toLong() shl 32)
-    }
+    fun loadF32(addr: Int): Float =
+        java.lang.Float.intBitsToFloat(loadI32(addr))
 
-    fun loadF32(addr: Int, offset: Int = 0): Float =
+    fun loadF64(addr: Int): Double =
+        java.lang.Double.longBitsToDouble(loadI64(addr))
+
+    fun loadI32_8s(addr: Int): Int =
+        data[checkBounds0(addr, 1, byteLength)].toInt()
+
+    fun loadI32_8u(addr: Int): Int =
+        data[checkBounds0(addr, 1, byteLength)].toInt() and 0xFF
+
+    fun loadI32_16s(addr: Int): Int =
+        readI16S(data, checkBounds0(addr, 2, byteLength))
+
+    fun loadI32_16u(addr: Int): Int =
+        readI16U(data, checkBounds0(addr, 2, byteLength))
+
+    fun loadI64_8s(addr: Int): Long =
+        data[checkBounds0(addr, 1, byteLength)].toLong()
+
+    fun loadI64_8u(addr: Int): Long =
+        data[checkBounds0(addr, 1, byteLength)].toLong() and 0xFFL
+
+    fun loadI64_16s(addr: Int): Long = loadI32_16s(addr).toLong()
+
+    fun loadI64_16u(addr: Int): Long = loadI32_16u(addr).toLong()
+
+    fun loadI64_32s(addr: Int): Long = loadI32(addr).toLong()
+
+    fun loadI64_32u(addr: Int): Long = loadI32(addr).toLong() and 0xFFFF_FFFFL
+
+    // ---------------------------------------------------------------- Core Wasm loads (explicit offset)
+
+    fun loadI32(addr: Int, offset: Int): Int =
+        readI32LE(data, checkBoundsOffset(addr, offset, 4, byteLength))
+
+    fun loadI64(addr: Int, offset: Int): Long =
+        readI64LE(data, checkBoundsOffset(addr, offset, 8, byteLength))
+
+    fun loadF32(addr: Int, offset: Int): Float =
         java.lang.Float.intBitsToFloat(loadI32(addr, offset))
 
-    fun loadF64(addr: Int, offset: Int = 0): Double =
+    fun loadF64(addr: Int, offset: Int): Double =
         java.lang.Double.longBitsToDouble(loadI64(addr, offset))
 
-    fun loadI32_8s(addr: Int, offset: Int = 0): Int {
-        val ea = effectiveAddress(addr, offset, 1)
-        return data[ea].toInt()
-    }
+    fun loadI32_8s(addr: Int, offset: Int): Int =
+        data[checkBoundsOffset(addr, offset, 1, byteLength)].toInt()
 
-    fun loadI32_8u(addr: Int, offset: Int = 0): Int {
-        val ea = effectiveAddress(addr, offset, 1)
-        return data[ea].toInt() and 0xFF
-    }
+    fun loadI32_8u(addr: Int, offset: Int): Int =
+        data[checkBoundsOffset(addr, offset, 1, byteLength)].toInt() and 0xFF
 
-    fun loadI32_16s(addr: Int, offset: Int = 0): Int {
-        val ea = effectiveAddress(addr, offset, 2)
-        val b = data
-        return (b[ea].toInt() and 0xFF) or (b[ea + 1].toInt() shl 8)
-    }
+    fun loadI32_16s(addr: Int, offset: Int): Int =
+        readI16S(data, checkBoundsOffset(addr, offset, 2, byteLength))
 
-    fun loadI32_16u(addr: Int, offset: Int = 0): Int {
-        val ea = effectiveAddress(addr, offset, 2)
-        val b = data
-        return (b[ea].toInt() and 0xFF) or ((b[ea + 1].toInt() and 0xFF) shl 8)
-    }
+    fun loadI32_16u(addr: Int, offset: Int): Int =
+        readI16U(data, checkBoundsOffset(addr, offset, 2, byteLength))
 
-    fun loadI64_8s(addr: Int, offset: Int = 0): Long {
-        val ea = effectiveAddress(addr, offset, 1)
-        return data[ea].toLong()
-    }
+    fun loadI64_8s(addr: Int, offset: Int): Long =
+        data[checkBoundsOffset(addr, offset, 1, byteLength)].toLong()
 
-    fun loadI64_8u(addr: Int, offset: Int = 0): Long {
-        val ea = effectiveAddress(addr, offset, 1)
-        return data[ea].toLong() and 0xFFL
-    }
+    fun loadI64_8u(addr: Int, offset: Int): Long =
+        data[checkBoundsOffset(addr, offset, 1, byteLength)].toLong() and 0xFFL
 
-    fun loadI64_16s(addr: Int, offset: Int = 0): Long = loadI32_16s(addr, offset).toLong()
+    fun loadI64_16s(addr: Int, offset: Int): Long = loadI32_16s(addr, offset).toLong()
 
-    fun loadI64_16u(addr: Int, offset: Int = 0): Long = loadI32_16u(addr, offset).toLong()
+    fun loadI64_16u(addr: Int, offset: Int): Long = loadI32_16u(addr, offset).toLong()
 
-    fun loadI64_32s(addr: Int, offset: Int = 0): Long = loadI32(addr, offset).toLong()
+    fun loadI64_32s(addr: Int, offset: Int): Long = loadI32(addr, offset).toLong()
 
-    fun loadI64_32u(addr: Int, offset: Int = 0): Long = loadI32(addr, offset).toLong() and 0xFFFF_FFFFL
+    fun loadI64_32u(addr: Int, offset: Int): Long = loadI32(addr, offset).toLong() and 0xFFFF_FFFFL
 
-    // ---------------------------------------------------------------- Core Wasm stores (little-endian)
+    // ---------------------------------------------------------------- Core Wasm stores (offset == 0)
 
-    fun storeI32_8(addr: Int, offset: Int = 0, value: Int) {
-        val ea = effectiveAddress(addr, offset, 1)
+    fun storeI32_8(addr: Int, value: Int) {
+        val ea = checkBounds0(addr, 1, byteLength)
         data[ea] = value.toByte()
     }
 
-    fun storeI32_16(addr: Int, offset: Int = 0, value: Int) {
-        val ea = effectiveAddress(addr, offset, 2)
-        val b = data
-        b[ea] = value.toByte()
-        b[ea + 1] = (value ushr 8).toByte()
+    fun storeI32_16(addr: Int, value: Int) {
+        writeI16LE(data, checkBounds0(addr, 2, byteLength), value)
     }
 
-    fun storeI32(addr: Int, offset: Int = 0, value: Int) {
-        val ea = effectiveAddress(addr, offset, 4)
-        val b = data
-        b[ea] = value.toByte()
-        b[ea + 1] = (value ushr 8).toByte()
-        b[ea + 2] = (value ushr 16).toByte()
-        b[ea + 3] = (value ushr 24).toByte()
+    fun storeI32(addr: Int, value: Int) {
+        writeI32LE(data, checkBounds0(addr, 4, byteLength), value)
     }
 
-    fun storeI64_8(addr: Int, offset: Int = 0, value: Long) {
+    fun storeI64_8(addr: Int, value: Long) {
+        storeI32_8(addr, value.toInt())
+    }
+
+    fun storeI64_16(addr: Int, value: Long) {
+        storeI32_16(addr, value.toInt())
+    }
+
+    fun storeI64_32(addr: Int, value: Long) {
+        storeI32(addr, value.toInt())
+    }
+
+    fun storeI64(addr: Int, value: Long) {
+        writeI64LE(data, checkBounds0(addr, 8, byteLength), value)
+    }
+
+    fun storeF32(addr: Int, value: Float) {
+        storeI32(addr, java.lang.Float.floatToRawIntBits(value))
+    }
+
+    fun storeF64(addr: Int, value: Double) {
+        storeI64(addr, java.lang.Double.doubleToRawLongBits(value))
+    }
+
+    // ---------------------------------------------------------------- Core Wasm stores (explicit offset)
+
+    fun storeI32_8(addr: Int, offset: Int, value: Int) {
+        val ea = checkBoundsOffset(addr, offset, 1, byteLength)
+        data[ea] = value.toByte()
+    }
+
+    fun storeI32_16(addr: Int, offset: Int, value: Int) {
+        writeI16LE(data, checkBoundsOffset(addr, offset, 2, byteLength), value)
+    }
+
+    fun storeI32(addr: Int, offset: Int, value: Int) {
+        writeI32LE(data, checkBoundsOffset(addr, offset, 4, byteLength), value)
+    }
+
+    fun storeI64_8(addr: Int, offset: Int, value: Long) {
         storeI32_8(addr, offset, value.toInt())
     }
 
-    fun storeI64_16(addr: Int, offset: Int = 0, value: Long) {
+    fun storeI64_16(addr: Int, offset: Int, value: Long) {
         storeI32_16(addr, offset, value.toInt())
     }
 
-    fun storeI64_32(addr: Int, offset: Int = 0, value: Long) {
+    fun storeI64_32(addr: Int, offset: Int, value: Long) {
         storeI32(addr, offset, value.toInt())
     }
 
-    fun storeI64(addr: Int, offset: Int = 0, value: Long) {
-        val ea = effectiveAddress(addr, offset, 8)
-        val b = data
-        val lo = value.toInt()
-        val hi = (value ushr 32).toInt()
-        b[ea] = lo.toByte()
-        b[ea + 1] = (lo ushr 8).toByte()
-        b[ea + 2] = (lo ushr 16).toByte()
-        b[ea + 3] = (lo ushr 24).toByte()
-        b[ea + 4] = hi.toByte()
-        b[ea + 5] = (hi ushr 8).toByte()
-        b[ea + 6] = (hi ushr 16).toByte()
-        b[ea + 7] = (hi ushr 24).toByte()
+    fun storeI64(addr: Int, offset: Int, value: Long) {
+        writeI64LE(data, checkBoundsOffset(addr, offset, 8, byteLength), value)
     }
 
-    fun storeF32(addr: Int, offset: Int = 0, value: Float) {
+    fun storeF32(addr: Int, offset: Int, value: Float) {
         storeI32(addr, offset, java.lang.Float.floatToRawIntBits(value))
     }
 
-    fun storeF64(addr: Int, offset: Int = 0, value: Double) {
+    fun storeF64(addr: Int, offset: Int, value: Double) {
         storeI64(addr, offset, java.lang.Double.doubleToRawLongBits(value))
     }
 
@@ -230,9 +287,10 @@ class LinearMemory(
         val d = dst.toLong() and 0xFFFF_FFFFL
         val s = src.toLong() and 0xFFFF_FFFFL
         val n = len.toLong() and 0xFFFF_FFFFL
-        val size = data.size.toLong()
-        if (s + n > size) trapOutOfBounds(s, n, data.size)
-        if (d + n > size) trapOutOfBounds(d, n, data.size)
+        val size = byteLength
+        val sizeLong = size.toLong()
+        if (s + n > sizeLong) trapLinearOutOfBounds(s, n, size)
+        if (d + n > sizeLong) trapLinearOutOfBounds(d, n, size)
         if (n > 0L) System.arraycopy(data, s.toInt(), data, d.toInt(), n.toInt())
     }
 
@@ -241,20 +299,20 @@ class LinearMemory(
         val d = dst.toLong() and 0xFFFF_FFFFL
         val s = src.toLong() and 0xFFFF_FFFFL
         val n = len.toLong() and 0xFFFF_FFFFL
-        val srcArr = srcMemory.data
-        val dstArr = data
-        if (s + n > srcArr.size.toLong()) trapOutOfBounds(s, n, srcArr.size)
-        if (d + n > dstArr.size.toLong()) trapOutOfBounds(d, n, dstArr.size)
-        if (n > 0L) System.arraycopy(srcArr, s.toInt(), dstArr, d.toInt(), n.toInt())
+        val srcSize = srcMemory.byteLength
+        val dstSize = byteLength
+        if (s + n > srcSize.toLong()) trapLinearOutOfBounds(s, n, srcSize)
+        if (d + n > dstSize.toLong()) trapLinearOutOfBounds(d, n, dstSize)
+        if (n > 0L) System.arraycopy(srcMemory.data, s.toInt(), data, d.toInt(), n.toInt())
     }
 
     /** Wasm `memory.fill`. */
     fun fill(dst: Int, value: Int, len: Int) {
         val d = dst.toLong() and 0xFFFF_FFFFL
         val n = len.toLong() and 0xFFFF_FFFFL
-        val b = data
-        if (d + n > b.size.toLong()) trapOutOfBounds(d, n, b.size)
-        if (n > 0L) Arrays.fill(b, d.toInt(), (d + n).toInt(), value.toByte())
+        val size = byteLength
+        if (d + n > size.toLong()) trapLinearOutOfBounds(d, n, size)
+        if (n > 0L) Arrays.fill(data, d.toInt(), (d + n).toInt(), value.toByte())
     }
 
     /** Wasm `memory.init`: copies [len] bytes from segment [segmentIndex] at [src] into memory at [dst]. */
@@ -270,9 +328,9 @@ class LinearMemory(
         if (s + n > segment.size.toLong()) {
             trap("out of bounds memory access: segment $segmentIndex [$s, ${s + n}) exceeds segment size ${segment.size}")
         }
-        val b = data
-        if (d + n > b.size.toLong()) trapOutOfBounds(d, n, b.size)
-        if (n > 0L) System.arraycopy(segment, s.toInt(), b, d.toInt(), n.toInt())
+        val size = byteLength
+        if (d + n > size.toLong()) trapLinearOutOfBounds(d, n, size)
+        if (n > 0L) System.arraycopy(segment, s.toInt(), data, d.toInt(), n.toInt())
     }
 
     /** Wasm `data.drop`: clears segment [segmentIndex] to empty bytes (idempotent). */
@@ -293,9 +351,9 @@ class LinearMemory(
     /** Copies raw [bytes] into linear memory at unsigned 32-bit [dstOffset]. */
     fun initBytes(dstOffset: Int, bytes: ByteArray) {
         val d = dstOffset.toLong() and 0xFFFF_FFFFL
-        val b = data
-        if (d + bytes.size.toLong() > b.size.toLong()) trapOutOfBounds(d, bytes.size.toLong(), b.size)
-        if (bytes.isNotEmpty()) System.arraycopy(bytes, 0, b, d.toInt(), bytes.size)
+        val size = byteLength
+        if (d + bytes.size.toLong() > size.toLong()) trapLinearOutOfBounds(d, bytes.size.toLong(), size)
+        if (bytes.isNotEmpty()) System.arraycopy(bytes, 0, data, d.toInt(), bytes.size)
     }
 
     private fun segmentAt(index: Int): ByteArray {
@@ -305,13 +363,13 @@ class LinearMemory(
 
     // ---------------------------------------------------------------- CanonicalMemory
 
-    override fun readByte(addr: Int): Byte = loadI32_8s(addr, 0).toByte()
+    override fun readByte(addr: Int): Byte = loadI32_8s(addr).toByte()
 
-    override fun readShort(addr: Int): Short = loadI32_16s(addr, 0).toShort()
+    override fun readShort(addr: Int): Short = loadI32_16s(addr).toShort()
 
-    override fun readInt(addr: Int): Int = loadI32(addr, 0)
+    override fun readInt(addr: Int): Int = loadI32(addr)
 
-    override fun readLong(addr: Int): Long = loadI64(addr, 0)
+    override fun readLong(addr: Int): Long = loadI64(addr)
 
     override fun readBytes(addr: Int, len: Int): ByteArray {
         checkDirectRange(addr, len)
@@ -324,19 +382,19 @@ class LinearMemory(
     }
 
     override fun writeByte(addr: Int, value: Byte) {
-        storeI32_8(addr, 0, value.toInt())
+        storeI32_8(addr, value.toInt())
     }
 
     override fun writeShort(addr: Int, value: Short) {
-        storeI32_16(addr, 0, value.toInt())
+        storeI32_16(addr, value.toInt())
     }
 
     override fun writeInt(addr: Int, value: Int) {
-        storeI32(addr, 0, value)
+        storeI32(addr, value)
     }
 
     override fun writeLong(addr: Int, value: Long) {
-        storeI64(addr, 0, value)
+        storeI64(addr, value)
     }
 
     override fun writeBytes(addr: Int, src: ByteArray, srcOffset: Int, len: Int) {
@@ -349,6 +407,21 @@ class LinearMemory(
         const val MAX_PAGES = 32_767
         private val EMPTY_BYTES = ByteArray(0)
         private val EMPTY_SEGMENTS = emptyArray<ByteArray>()
+
+        internal const val MAX_GEOMETRIC_EXTRA_PAGES = 1024
+
+        /**
+         * Computes the geometric physical page allocation target clamped to [maxPages] and capped
+         * to at most [MAX_GEOMETRIC_EXTRA_PAGES] (64 MiB) extra headroom per expansion.
+         */
+        internal fun computeGrowthTargetPages(oldCapPages: Int, newPages: Int, maxPages: Int): Int {
+            val grown = if (oldCapPages <= 0) {
+                newPages.toLong()
+            } else {
+                minOf(oldCapPages.toLong() * 2L, oldCapPages.toLong() + MAX_GEOMETRIC_EXTRA_PAGES)
+            }
+            return minOf(maxOf(newPages.toLong(), grown), maxPages.toLong()).toInt()
+        }
 
         /**
          * Reads a raw binary resource from a fixed classpath [resourcePath] without reflection or
@@ -465,4 +538,78 @@ class DataSegmentStore(segments: Array<ByteArray>) {
             return DataSegmentStore(LinearMemory.loadDataSegments(effective, resourcePath))
         }
     }
+}
+
+internal fun trapLinearOutOfBounds(ea: Long, len: Long, size: Int): Nothing {
+    trap("out of bounds memory access: [$ea, ${ea + len}) exceeds linear memory of $size bytes")
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun checkBounds0(addr: Int, width: Int, byteLength: Int): Int {
+    if (addr < 0 || addr > byteLength - width) {
+        trapLinearOutOfBounds(addr.toLong() and 0xFFFF_FFFFL, width.toLong(), byteLength)
+    }
+    return addr
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun checkBoundsOffset(addr: Int, offset: Int, width: Int, byteLength: Int): Int {
+    if ((addr or offset) < 0) {
+        trapLinearOutOfBounds(
+            (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL),
+            width.toLong(),
+            byteLength,
+        )
+    }
+    val ea = addr + offset
+    if (ea < 0 || ea > byteLength - width) {
+        trapLinearOutOfBounds(
+            (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL),
+            width.toLong(),
+            byteLength,
+        )
+    }
+    return ea
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readI16S(b: ByteArray, ea: Int): Int =
+    (b[ea].toInt() and 0xFF) or (b[ea + 1].toInt() shl 8)
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readI16U(b: ByteArray, ea: Int): Int =
+    (b[ea].toInt() and 0xFF) or ((b[ea + 1].toInt() and 0xFF) shl 8)
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readI32LE(b: ByteArray, ea: Int): Int =
+    (b[ea].toInt() and 0xFF) or
+        ((b[ea + 1].toInt() and 0xFF) shl 8) or
+        ((b[ea + 2].toInt() and 0xFF) shl 16) or
+        (b[ea + 3].toInt() shl 24)
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readI64LE(b: ByteArray, ea: Int): Long {
+    val lo = readI32LE(b, ea)
+    val hi = readI32LE(b, ea + 4)
+    return (lo.toLong() and 0xFFFF_FFFFL) or (hi.toLong() shl 32)
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun writeI16LE(b: ByteArray, ea: Int, value: Int) {
+    b[ea] = value.toByte()
+    b[ea + 1] = (value ushr 8).toByte()
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun writeI32LE(b: ByteArray, ea: Int, value: Int) {
+    b[ea] = value.toByte()
+    b[ea + 1] = (value ushr 8).toByte()
+    b[ea + 2] = (value ushr 16).toByte()
+    b[ea + 3] = (value ushr 24).toByte()
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun writeI64LE(b: ByteArray, ea: Int, value: Long) {
+    writeI32LE(b, ea, value.toInt())
+    writeI32LE(b, ea + 4, (value ushr 32).toInt())
 }

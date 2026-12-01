@@ -1,7 +1,9 @@
 package wasm2kt.tooling.aot
 
 import wasm2kt.tooling.ir.ChicoryWasmAdapter
+import wasm2kt.tooling.ir.IrExportKind
 import wasm2kt.tooling.ir.IrModule
+import wasm2kt.tooling.ir.WasmOp
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -31,7 +33,7 @@ object AotComponentCompiler {
     ): CompiledAotComponent {
         Files.createDirectories(classesDir)
         Files.createDirectories(resourcesDir)
-        return compileModules(decomposedDir) { ir, baseSimpleName, rawCallable ->
+        return compileModules(decomposedDir) { ir, baseSimpleName, rawCallable, fixedOverrides ->
             AotCoreCompiler.compileToDirectory(
                 ir = ir,
                 classesDir = classesDir,
@@ -40,6 +42,7 @@ object AotComponentCompiler {
                 baseSimpleName = baseSimpleName,
                 dataResourcePath = null,
                 options = if (rawCallable) options.copy(emitRawCallDispatch = true) else options,
+                fixedSizeMemoryOverrides = fixedOverrides,
             )
         }
     }
@@ -54,19 +57,20 @@ object AotComponentCompiler {
         decomposedDir: Path,
         packageName: String,
         options: AotCompileOptions = AotCompileOptions(),
-    ): CompiledAotComponent = compileModules(decomposedDir) { ir, baseSimpleName, rawCallable ->
+    ): CompiledAotComponent = compileModules(decomposedDir) { ir, baseSimpleName, rawCallable, fixedOverrides ->
         AotCoreCompiler.compile(
             ir = ir,
             packageName = packageName,
             baseSimpleName = baseSimpleName,
             dataResourcePath = null,
             options = if (rawCallable) options.copy(emitRawCallDispatch = true) else options,
+            fixedSizeMemoryOverrides = fixedOverrides,
         )
     }
 
     private inline fun compileModules(
         decomposedDir: Path,
-        compileModule: (IrModule, String, Boolean) -> CompiledAotModule,
+        compileModule: (IrModule, String, Boolean, Map<Int, Int?>) -> CompiledAotModule,
     ): CompiledAotComponent {
         val plan = BuildPlan.fromDirectory(decomposedDir)
         val rawCallableModules = HashSet<Int>()
@@ -80,15 +84,102 @@ object AotComponentCompiler {
                 }
             }
         }
-        val compiledModules = LinkedHashMap<Int, CompiledAotModule>(plan.modules.size)
         val irModules = LinkedHashMap<Int, IrModule>(plan.modules.size)
         for (mod in plan.modules) {
             val wasmBytes = Files.readAllBytes(decomposedDir.resolve(mod.file))
-            val ir = ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = mod.index)
-            irModules[mod.index] = ir
-            compiledModules[mod.index] = compileModule(ir, "Core${mod.index}", mod.index in rawCallableModules)
+            irModules[mod.index] = ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = mod.index)
+        }
+        val fixedOverridesByModule = computeComponentFixedSizeMemories(plan, irModules)
+        val compiledModules = LinkedHashMap<Int, CompiledAotModule>(plan.modules.size)
+        for (mod in plan.modules) {
+            val ir = irModules.getValue(mod.index)
+            compiledModules[mod.index] = compileModule(
+                ir,
+                "Core${mod.index}",
+                mod.index in rawCallableModules,
+                fixedOverridesByModule[mod.index] ?: emptyMap(),
+            )
         }
         return CompiledAotComponent(plan, compiledModules, irModules)
+    }
+
+    private class ActualMemoryInfo(val initialPages: Int, val maxPages: Int?) {
+        var canGrow: Boolean = false
+    }
+
+    /**
+     * Resolves component-wide memory sharing across module instantiations so exported or imported
+     * memories that never undergo `memory.grow` anywhere in the component can still use the
+     * fixed-size `ByteArray` fast path.
+     */
+    private fun computeComponentFixedSizeMemories(
+        plan: BuildPlan,
+        irModules: Map<Int, IrModule>,
+    ): Map<Int, Map<Int, Int?>> {
+        val planModsByIndex = plan.modules.associateBy { it.index }
+        val instanceToModule = HashMap<Int, Int>()
+        val actualMemories = ArrayList<ActualMemoryInfo>()
+        val instanceSlotToActual = HashMap<Pair<Int, Int>, Int>()
+        val moduleSlotBindings = HashMap<Int, HashMap<Int, MutableSet<Int>>>()
+        val moduleGrowTargets = irModules.mapValues { (_, ir) ->
+            HashSet<Int>().apply {
+                for (fn in ir.definedFunctions) {
+                    for (insn in fn.instructions) {
+                        val op = insn.op
+                        if (op is WasmOp.MemoryGrow) add(op.memoryIndex)
+                    }
+                }
+            }
+        }
+
+        for (init in plan.initializers) {
+            if (init !is BuildInitializer.Instantiate) continue
+            val ir = irModules.getValue(init.module)
+            val planMod = planModsByIndex.getValue(init.module)
+            instanceToModule[init.instance] = init.module
+            val slotBindings = moduleSlotBindings.getOrPut(init.module) { HashMap() }
+
+            val queues = buildInstantiateArgQueues(planMod, init)
+
+            for (m in ir.importedMemories) {
+                val arg = popInstantiateArg(queues, "memory", m.module, m.name, init)
+                val exportRef = (arg.def as? BuildCoreDef.Export)?.ref
+                    ?: error("Core module ${init.module} memory import ${m.module}::${m.name} expects Export")
+                val exporterIr = irModules.getValue(instanceToModule.getValue(exportRef.instance))
+                val exportedMemIdx = exporterIr.exports.first {
+                    it.kind == IrExportKind.MEMORY && it.name == exportRef.name
+                }.index
+                val actualId = instanceSlotToActual.getValue(exportRef.instance to exportedMemIdx)
+                instanceSlotToActual[init.instance to m.memoryIndex] = actualId
+                slotBindings.getOrPut(m.memoryIndex) { LinkedHashSet() }.add(actualId)
+            }
+            for (m in ir.definedMemories) {
+                val actualId = actualMemories.size
+                actualMemories += ActualMemoryInfo(m.type.initialPages, m.type.maxPages)
+                instanceSlotToActual[init.instance to m.index] = actualId
+                slotBindings.getOrPut(m.index) { LinkedHashSet() }.add(actualId)
+            }
+            for (growTargetSlot in moduleGrowTargets.getValue(init.module)) {
+                val actualId = instanceSlotToActual.getValue(init.instance to growTargetSlot)
+                val info = actualMemories[actualId]
+                if (info.maxPages != info.initialPages) {
+                    info.canGrow = true
+                }
+            }
+        }
+
+        val result = HashMap<Int, Map<Int, Int?>>()
+        for ((modIdx, slotBindings) in moduleSlotBindings) {
+            val overrides = HashMap<Int, Int?>()
+            for ((slot, actualIds) in slotBindings) {
+                if (actualIds.isEmpty()) continue
+                val allFixed = actualIds.all { !actualMemories[it].canGrow }
+                val distinctPages = actualIds.map { actualMemories[it].initialPages }.distinct()
+                overrides[slot] = if (allFixed && distinctPages.size == 1) distinctPages[0] else null
+            }
+            result[modIdx] = overrides
+        }
+        return result
     }
 
     fun warningsFor(compiled: CompiledAotComponent): List<String> = buildList {

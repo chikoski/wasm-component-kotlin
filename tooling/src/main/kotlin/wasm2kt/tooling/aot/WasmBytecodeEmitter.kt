@@ -43,6 +43,8 @@ internal interface ModuleEmitContext {
     fun funcTarget(funcIndex: Int): CompiledFunctionTarget
     fun callIndirectDispatcher(funcType: IrFuncType): DispatchCallSite
     fun isSharedGlobal(globalIndex: Int): Boolean
+    fun isFixedSizeMemory(memoryIndex: Int): Boolean = false
+    fun fixedMemoryPages(memoryIndex: Int): Int? = null
     fun multiValueReturnClass(results: List<IrValType>): String
 }
 
@@ -1177,8 +1179,13 @@ internal object WasmBytecodeEmitter {
                 is WasmOp.Load -> emitLoad(op)
                 is WasmOp.Store -> emitStore(op)
                 is WasmOp.MemorySize -> {
-                    pushMemory(op.memoryIndex)
-                    insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "pages", "()I", false))
+                    val fixedPages = ctx.fixedMemoryPages(op.memoryIndex)
+                    if (fixedPages != null) {
+                        pushInt(insns, fixedPages)
+                    } else {
+                        pushMemory(op.memoryIndex)
+                        insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "pages", "()I", false))
+                    }
                 }
                 is WasmOp.MemoryGrow -> {
                     pushMemory(op.memoryIndex)
@@ -1218,6 +1225,11 @@ internal object WasmBytecodeEmitter {
         private fun pushMemory(memoryIndex: Int) {
             insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
             insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, AotNames.memoryFieldName(memoryIndex), AotNames.LINEAR_MEMORY_DESC))
+        }
+
+        private fun pushMemoryData(memoryIndex: Int) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, AotNames.memoryDataFieldName(memoryIndex), "[B"))
         }
 
         private fun pushTable(tableIndex: Int) {
@@ -1377,7 +1389,14 @@ internal object WasmBytecodeEmitter {
         }
 
         private fun emitLoad(op: WasmOp.Load) {
-            pushMemory(op.memoryIndex)
+            val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
+            val memDesc = if (fixed) {
+                pushMemoryData(op.memoryIndex)
+                "[B"
+            } else {
+                pushMemory(op.memoryIndex)
+                AotNames.LINEAR_MEMORY_DESC
+            }
             val methodName = when (op.kind) {
                 LoadKind.I32 -> "loadI32"
                 LoadKind.I64 -> "loadI64"
@@ -1396,15 +1415,22 @@ internal object WasmBytecodeEmitter {
             }
             val retDesc = AotNames.jvmDesc(op.kind.resultType)
             if (op.offset == 0L) {
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I${AotNames.LINEAR_MEMORY_DESC})$retDesc", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$memDesc)$retDesc", false))
             } else {
                 pushInt(insns, op.offset.toInt())
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I${AotNames.LINEAR_MEMORY_DESC}I)$retDesc", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I${memDesc}I)$retDesc", false))
             }
         }
 
         private fun emitStore(op: WasmOp.Store) {
-            pushMemory(op.memoryIndex)
+            val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
+            val memDesc = if (fixed) {
+                pushMemoryData(op.memoryIndex)
+                "[B"
+            } else {
+                pushMemory(op.memoryIndex)
+                AotNames.LINEAR_MEMORY_DESC
+            }
             val methodName = when (op.kind) {
                 StoreKind.I32 -> "storeI32"
                 StoreKind.I64 -> "storeI64"
@@ -1418,10 +1444,10 @@ internal object WasmBytecodeEmitter {
             }
             val valDesc = AotNames.jvmDesc(op.kind.valueType)
             if (op.offset == 0L) {
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc${AotNames.LINEAR_MEMORY_DESC})V", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc$memDesc)V", false))
             } else {
                 pushInt(insns, op.offset.toInt())
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc${AotNames.LINEAR_MEMORY_DESC}I)V", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc${memDesc}I)V", false))
             }
         }
 
