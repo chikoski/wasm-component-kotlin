@@ -1243,4 +1243,295 @@ class AotCoreCompilerTest {
         assertTrue(hasDataField(maxEqComp.modules.getValue(1)), "peer importer specializes")
         assertTrue(hasDataField(maxEqComp.modules.getValue(2)), "importer with failing memory.grow op stays specialized when max == initial")
     }
+
+    @Test
+    fun `loop backing-array and byteLength hoisting optimizes pure loops while preserving grow and call visibility`() {
+        fun collectOpsAndMemCalls(compiled: CompiledAotModule): Pair<Set<String>, Set<String>> {
+            val ops = LinkedHashSet<String>()
+            val memCalls = LinkedHashSet<String>()
+            for ((name, bytes) in compiled.classes) {
+                if (!name.contains("FuncGroup_")) continue
+                val cn = ClassNode()
+                ClassReader(bytes).accept(cn, 0)
+                for (mn in cn.methods) {
+                    var insn = mn.instructions.first
+                    while (insn != null) {
+                        if (insn is org.objectweb.asm.tree.MethodInsnNode) {
+                            when (insn.owner) {
+                                AotNames.OPS_INTERNAL -> ops += "${insn.name}${insn.desc}"
+                                AotNames.LINEAR_MEMORY_INTERNAL -> memCalls += "${insn.name}${insn.desc}"
+                            }
+                        }
+                        insn = insn.next
+                    }
+                }
+            }
+            return ops to memCalls
+        }
+
+        // 1. Function grows memory BEFORE entering pure loop with block param (param i32) -> result i32:
+        //    loop must hoist post-grow backingArray + byteLength, avoid LinearMemory.pages() inside loop,
+        //    use Bounded ops, and trap beyond post-grow byteLength!
+        val growThenLoopMod = wasmModule(
+            1 to typeSection(
+                funcType(listOf(I32), listOf(I32)),
+            ),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("growAndSum" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    listOf(2 to I32),
+                    listOf(
+                        // grow by 1 page -> logical size becomes 131072, discard prev
+                        0x41, 0x01, 0x40, 0x00, 0x1A,
+                        // store(65536, 11), store(65540, 22) in second page
+                        0x41, 0x80, 0x80, 0x04, 0x41, 0x0B, 0x36, 0x02, 0x00,
+                        0x41, 0x84, 0x80, 0x04, 0x41, 0x16, 0x36, 0x02, 0x00,
+                        // loop with initial param 0 on stack (type 0: (i32) -> i32)
+                        0x41, 0x00,
+                        0x03) + sleb(0L) + listOf(
+                        0x22, 0x01, // tee local 1 (idx)
+                        0x41, 0x04, 0x6C, // idx * 4
+                        0x41, 0x80, 0x80, 0x04, 0x6A, // + 65536
+                        0x28, 0x02, 0x00, // i32.load
+                        0x3F, 0x00, // memory.size (uses hoisted lengthSlot >>> 16)
+                        0x6A, // + pages
+                        0x20, 0x02, 0x6A, // + sum
+                        0x21, 0x02, // set sum
+                        0x20, 0x01, 0x41, 0x01, 0x6A, // idx + 1
+                        0x22, 0x01, // tee idx+1
+                        0x20, 0x00, 0x49, // (idx+1) < count
+                        0x04, 0x7F, // if (result i32)
+                        0x20, 0x01, 0x0C, 0x01, // br 1 (loop start with param idx+1)
+                        0x05,
+                        0x20, 0x02, // else sum
+                        0x0B,
+                        0x0B, // end loop
+                    ),
+                ),
+            ),
+        )
+        val compiledPureLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(growThenLoopMod, 0), "wasm2kt.test.hoistpure", "Core0")
+        AotCoreCompiler.verifyAll(compiledPureLoop)
+        val (pureOps, pureMemCalls) = collectOpsAndMemCalls(compiledPureLoop)
+        assertTrue(pureOps.contains("loadI32Bounded(I[BI)I"), "Expected hoisted loop to use loadI32Bounded, got $pureOps")
+        assertTrue(
+            pureOps.contains("storeI32(II${AotNames.LINEAR_MEMORY_DESC})V"),
+            "Function body containing memory.grow must keep pre-loop stores on LinearMemory, got $pureOps",
+        )
+        assertFalse(pureMemCalls.contains("pages()I"), "Hoisted pure loop must compute memory.size via lengthSlot without calling pages(), got $pureMemCalls")
+        val pureLoader = CompiledModuleLoader(compiledPureLoop)
+        val pureInst = pureLoader.instantiate()
+        // 2 iterations on fresh 2-page memory: (11 + 2) + (22 + 2) = 37
+        assertEquals(37, pureLoader.invoke(pureInst, "growAndSum", 2))
+        // Exceeding post-grow byteLength inside the hoisted loop must still trap cleanly (new inst grows 1->2 pages = 131072 bytes; count 16385 reads offset 131072)
+        val trapInst = pureLoader.instantiate()
+        assertThrows<ComponentTrapException> { pureLoader.invoke(trapInst, "growAndSum", 16385) }
+
+        // 1b. Pure growable function (no memory.grow or calls, >= 2 accesses) hoists at function level
+        val pureFnMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32, I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("writeTwiceSum" to (0x00 to 0), "memory" to (0x02 to 0)),
+            10 to codeSection(
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0x41, 0x07, 0x36, 0x02, 0x00,
+                        0x20, 0x01, 0x41, 0x09, 0x36, 0x02, 0x00,
+                        0x20, 0x00, 0x28, 0x02, 0x00,
+                        0x20, 0x01, 0x28, 0x02, 0x00,
+                        0x6A,
+                    ),
+                ),
+            ),
+        )
+        val compiledPureFn = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(pureFnMod, 0), "wasm2kt.test.hoistfn", "Core0")
+        AotCoreCompiler.verifyAll(compiledPureFn)
+        val (pureFnOps, _) = collectOpsAndMemCalls(compiledPureFn)
+        assertTrue(pureFnOps.contains("storeI32Bounded(II[BI)V"), "Expected function-level storeI32Bounded, got $pureFnOps")
+        assertTrue(pureFnOps.contains("loadI32Bounded(I[BI)I"), "Expected function-level loadI32Bounded, got $pureFnOps")
+        val pureFnLoader = CompiledModuleLoader(compiledPureFn)
+        assertEquals(16, pureFnLoader.invoke(pureFnLoader.instantiate(), "writeTwiceSum", 0, 8))
+
+        // 1c. Fixed-size pure loop uses non-Bounded ByteArray overload
+        val fixedLoopMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 1),
+            7 to exportSection("sumFixedLoop" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x41, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00,
+                        0x03, 0x40,
+                        0x41, 0x00, 0x28, 0x02, 0x00, 0x20, 0x01, 0x6A, 0x21, 0x01,
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        0x20, 0x01,
+                    ),
+                ),
+            ),
+        )
+        val compiledFixedLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedLoopMod, 0), "wasm2kt.test.hoistfixedloop", "Core0")
+        AotCoreCompiler.verifyAll(compiledFixedLoop)
+        val (fixedOps, _) = collectOpsAndMemCalls(compiledFixedLoop)
+        assertTrue(fixedOps.contains("loadI32(I[B)I"), "Fixed-size pure loop must use ByteArray loadI32, got $fixedOps")
+        assertFalse(fixedOps.contains("loadI32Bounded(I[BI)I"))
+        val fixedLoader = CompiledModuleLoader(compiledFixedLoop)
+        assertEquals(84, fixedLoader.invoke(fixedLoader.instantiate(), "sumFixedLoop", 2))
+
+        // 1d. Nested loops (outer hoists -> inner reuses; outer has call -> pure inner hoists independently)
+        val cleanNestedLoopMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32)), funcType(emptyList(), emptyList())),
+            3 to funcSection(0, 1),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("outerCallInnerHoist" to (0x00 to 0), "memory" to (0x02 to 0)),
+            10 to codeSection(
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x41, 0x00, 0x41, 0x05, 0x36, 0x02, 0x00, // store(0, 5)
+                        0x03, 0x40, // outer loop with call
+                        0x10, 0x01, // call noop
+                        0x41, 0x02, 0x21, 0x01, // i = 2
+                        0x03, 0x40, // inner pure loop
+                        0x41, 0x00, // addr 0
+                        0x41, 0x00, 0x28, 0x02, 0x00, 0x41, 0x01, 0x6A, // load(0) + 1
+                        0x36, 0x02, 0x00, // store(0, load(0)+1)
+                        0x20, 0x01, 0x41, 0x01, 0x6B, 0x22, 0x01, 0x0D, 0x00,
+                        0x0B, // end inner
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B, // end outer
+                        0x41, 0x00, 0x28, 0x02, 0x00,
+                    ),
+                ),
+                codeBody(emptyList(), emptyList()),
+            ),
+        )
+        val compiledNested = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(cleanNestedLoopMod, 0), "wasm2kt.test.hoistnested", "Core0")
+        AotCoreCompiler.verifyAll(compiledNested)
+        val (nestedOps, _) = collectOpsAndMemCalls(compiledNested)
+        assertTrue(nestedOps.contains("loadI32Bounded(I[BI)I"), "Pure inner loop inside calling outer loop must hoist, got $nestedOps")
+        assertTrue(nestedOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"), "Trailing load after call must stay on LinearMemory, got $nestedOps")
+        val nestedLoader = CompiledModuleLoader(compiledNested)
+        // initial 5 + 2*(inner 2 increments) = 9
+        assertEquals(9, nestedLoader.invoke(nestedLoader.instantiate(), "outerCallInnerHoist", 2))
+
+        // 2. Loop containing memory.grow directly must NOT hoist that memory; multi-memory keeps non-growing mem1 hoisted
+        val cleanMultiMemGrowLoopMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4, 0x01 to 1, 0x00 to 4),
+            7 to exportSection("growInsideLoop" to (0x00 to 0), "mem1" to (0x02 to 1)),
+            10 to codeSection(
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x03, 0x40,
+                        0x41, 0x01, 0x40, 0x00,
+                        0x41, 0x80, 0x80, 0x04, 0x6C, // * 65536
+                        0x22, 0x01,
+                        0x41, 0x2A, 0x36, 0x02, 0x00, // store mem 0
+                        0x20, 0x01, 0x28, 0x02, 0x00, 0x1A, // load mem 0, drop
+                        0x41, 0x00, 0x28, 0x42, 0x01, 0x00, 0x1A, // load mem 1 (fixed=false -> Bounded!)
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        0x3F, 0x00,
+                    ),
+                ),
+            ),
+        )
+        val compiledGrowInLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(cleanMultiMemGrowLoopMod, 0), "wasm2kt.test.hoistgrow", "Core0")
+        AotCoreCompiler.verifyAll(compiledGrowInLoop)
+        val (growInLoopOps, _) = collectOpsAndMemCalls(compiledGrowInLoop)
+        assertTrue(growInLoopOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"), "Grown mem0 inside loop must not hoist")
+        assertTrue(growInLoopOps.contains("loadI32Bounded(I[BI)I"), "Non-growing mem1 inside same loop must hoist")
+        val growInLoopLoader = CompiledModuleLoader(compiledGrowInLoop)
+        assertEquals(3, growInLoopLoader.invoke(growInLoopLoader.instantiate(), "growInsideLoop", 2))
+
+        // 3. Loop containing call, call_indirect, or OutlinedCallNode must NOT hoist
+        val callInLoopMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), listOf(I32)), funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0, 1, 1),
+            4 to tableSection(funcrefTable(1)),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("callInLoop" to (0x00 to 1), "callIndirectInLoop" to (0x00 to 2)),
+            9 to elementSection(listOf(0x00, 0x41, 0x00, 0x0B, 0x01, 0x00)),
+            10 to codeSection(
+                // func 0: old = memory.grow(1); return old * 65536
+                codeBody(emptyList(), listOf(0x41, 0x01, 0x40, 0x00, 0x41, 0x80, 0x80, 0x04, 0x6C)),
+                // func 1: loop calling func 0 via direct call
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x03, 0x40,
+                        0x10, 0x00, 0x22, 0x01,
+                        0x41) + sleb(85L) + listOf(0x36, 0x02, 0x00,
+                        0x20, 0x01, 0x28, 0x02, 0x00, 0x1A,
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        0x20, 0x01, 0x28, 0x02, 0x00,
+                    ),
+                ),
+                // func 2: loop calling func 0 via call_indirect (must NOT hoist!)
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x03, 0x40,
+                        0x41, 0x00, 0x11, 0x00, 0x00, 0x22, 0x01, // call_indirect type 0, table 0
+                        0x41) + sleb(91L) + listOf(0x36, 0x02, 0x00,
+                        0x20, 0x01, 0x28, 0x02, 0x00, 0x1A,
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        0x20, 0x01, 0x28, 0x02, 0x00,
+                    ),
+                ),
+            ),
+        )
+        val compiledCallInLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(callInLoopMod, 0), "wasm2kt.test.hoistcall", "Core0")
+        AotCoreCompiler.verifyAll(compiledCallInLoop)
+        val (callInLoopOps, _) = collectOpsAndMemCalls(compiledCallInLoop)
+        assertTrue(callInLoopOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"), "Loop with call / call_indirect must not hoist")
+        assertFalse(callInLoopOps.contains("loadI32Bounded(I[BI)I"))
+        val callLoader = CompiledModuleLoader(compiledCallInLoop)
+        assertEquals(85, callLoader.invoke(callLoader.instantiate(), "callInLoop", 2))
+        assertEquals(91, callLoader.invoke(callLoader.instantiate(), "callIndirectInLoop", 2))
+
+        // 4. OutlinedCallNode (method splitting) preserves hoisting inside outlined helpers while preventing
+        //    hoisting across OutlinedCallNode boundaries in the parent body.
+        val outlinedMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 4),
+            7 to exportSection("splitSum" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    listOf(1 to I32),
+                    // Grow at top so mem 0 stays growable, then a pure loop (gets outlined at tiny split threshold)
+                    listOf(
+                        0x41, 0x01, 0x40, 0x00, 0x1A,
+                        0x41, 0x80, 0x80, 0x04, 0x41, 0x1E, 0x36, 0x02, 0x00,
+                        0x03, 0x40,
+                        0x41, 0x80, 0x80, 0x04, 0x28, 0x02, 0x00, 0x20, 0x01, 0x6A, 0x21, 0x01,
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        0x20, 0x01,
+                    ),
+                ),
+            ),
+        )
+        val compiledOutlined = AotCoreCompiler.compile(
+            ChicoryWasmAdapter.convert(outlinedMod, 0),
+            "wasm2kt.test.hoistoutlined",
+            "Core0",
+            options = AotCompileOptions(targetMethodBytes = 20),
+        )
+        AotCoreCompiler.verifyAll(compiledOutlined)
+        val outlinedLoader = CompiledModuleLoader(compiledOutlined)
+        assertEquals(60, outlinedLoader.invoke(outlinedLoader.instantiate(), "splitSum", 2))
+    }
 }

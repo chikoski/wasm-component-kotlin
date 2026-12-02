@@ -65,6 +65,7 @@
 
 ### 主な追加・改善
 
+* [#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) に伴う Canonical ABI 境界の直接文字列・バイト列読み書きと純粋ループ向け配列参照巻き上げ
 * [#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) に伴う `LinearMemory` の 32 ビット境界検査、オフセット 0 専用経路、幾何級数的拡張、および固定サイズメモリ特化
 * [#208](https://github.com/chikoski/wasm-component-kotlin/issues/208) に伴う CI・サンプル・ドキュメントの既定 `AOT` バックエンド追従
 * 自作 AOT バックエンドの Component Model Async および WASI 0.3 対応

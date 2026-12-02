@@ -126,7 +126,7 @@ internal object WasmBytecodeEmitter {
                 elseReachable = false,
             )
             builder.pushBlock(rootFrame)
-            builder.emitNodeList(plan.rootBody)
+            builder.emitRootBody(plan.rootBody)
             builder.finishRoot(rootFrame)
             mn.maxStack = 256
             mn.maxLocals = builder.maxLocalUsed.coerceAtLeast(nextSlot)
@@ -192,7 +192,7 @@ internal object WasmBytecodeEmitter {
             elseReachable = false,
         )
         builder.pushBlock(rootFrame)
-        builder.emitNodeList(plan.rootBody)
+        builder.emitRootBody(plan.rootBody)
         builder.finishRoot(rootFrame)
         mn.maxStack = 256
         mn.maxLocals = builder.maxLocalUsed.coerceAtLeast(nextSlot)
@@ -323,6 +323,11 @@ internal object WasmBytecodeEmitter {
         var elseReachable: Boolean,
     )
 
+    private data class HoistedMemorySlots(
+        val dataSlot: Int,
+        val lengthSlot: Int,
+    )
+
     private class BodyEmitter(
         private val fn: IrFunction,
         private val ctx: ModuleEmitContext,
@@ -339,6 +344,7 @@ internal object WasmBytecodeEmitter {
         private val blockStack = ArrayDeque<ControlBlockState>()
         private val blockMap = HashMap<Int, ControlBlockState>()
         private val externalExitLabels = HashMap<Int, LabelNode>()
+        private val hoistedMemories = HashMap<Int, HoistedMemorySlots>()
         private var helperEntryHeight: Int = 0
         private var jvmReachable: Boolean = true
         private var lastEmittedLine = -1
@@ -622,6 +628,12 @@ internal object WasmBytecodeEmitter {
             }
         }
 
+        fun emitRootBody(nodes: List<IrNode>) {
+            withHoistedMemories(nodes, minAccesses = 2) {
+                emitNodeList(nodes)
+            }
+        }
+
         fun finishRoot(rootFrame: ControlBlockState) {
             if (jvmReachable) {
                 emitMethodReturnFromTop(fn.type.results)
@@ -635,7 +647,9 @@ internal object WasmBytecodeEmitter {
 
         fun emitHelperBodyAndExit(helper: HelperMethodSpec, exitCodeSlot: Int) {
             helperEntryHeight = helper.body.firstOrNull()?.entryStackHeight ?: 0
-            emitNodeList(helper.body)
+            withHoistedMemories(helper.body, minAccesses = 2) {
+                emitNodeList(helper.body)
+            }
 
             val commonEpilogueLabel = LabelNode()
             val commonReached = jvmReachable ||
@@ -755,9 +769,96 @@ internal object WasmBytecodeEmitter {
                 elseReachable = false,
             )
             pushBlock(state)
-            insns.add(loopStart)
-            emitNodeList(node.body)
+            withHoistedMemories(node.body, minAccesses = 1) {
+                insns.add(loopStart)
+                emitNodeList(node.body)
+            }
             popBlock(state)
+        }
+
+        private inline fun withHoistedMemories(
+            nodes: List<IrNode>,
+            minAccesses: Int,
+            block: () -> Unit,
+        ) {
+            val targets = findHoistableMemories(nodes, minAccesses)
+            if (targets.isEmpty()) {
+                block()
+                return
+            }
+            withScratchScope {
+                for (m in targets) {
+                    val dataSlot = allocSingleScratch(IrValType.EXTERNREF)
+                    if (ctx.isFixedSizeMemory(m)) {
+                        pushMemoryData(m)
+                        insns.add(VarInsnNode(Opcodes.ASTORE, dataSlot))
+                        hoistedMemories[m] = HoistedMemorySlots(dataSlot, -1)
+                    } else {
+                        val lengthSlot = allocSingleScratch(IrValType.I32)
+                        pushMemory(m)
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "backingArray", "()[B", false))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, dataSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "byteLength", "()I", false))
+                        insns.add(VarInsnNode(Opcodes.ISTORE, lengthSlot))
+                        hoistedMemories[m] = HoistedMemorySlots(dataSlot, lengthSlot)
+                    }
+                }
+                try {
+                    block()
+                } finally {
+                    for (m in targets) {
+                        hoistedMemories.remove(m)
+                    }
+                }
+            }
+        }
+
+        private fun findHoistableMemories(nodes: List<IrNode>, minAccesses: Int): List<Int> {
+            val counts = HashMap<Int, Int>()
+            val grown = HashSet<Int>()
+
+            fun scan(list: List<IrNode>): Boolean {
+                for (n in list) {
+                    when (n) {
+                        is IrNode.InsnNode -> {
+                            when (val op = n.insn.op) {
+                                is WasmOp.Load -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
+                                is WasmOp.Store -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
+                                is WasmOp.MemoryGrow -> {
+                                    if (!ctx.isFixedSizeMemory(op.memoryIndex)) {
+                                        grown.add(op.memoryIndex)
+                                    }
+                                }
+                                is WasmOp.Call, is WasmOp.CallIndirect -> return false
+                                else -> {}
+                            }
+                        }
+                        is IrNode.BlockNode -> if (!scan(n.body)) return false
+                        is IrNode.LoopNode -> if (!scan(n.body)) return false
+                        is IrNode.IfNode -> {
+                            if (!scan(n.thenBody)) return false
+                            if (!scan(n.elseBody)) return false
+                        }
+                        is IrNode.OutlinedCallNode -> return false
+                    }
+                }
+                return true
+            }
+
+            if (!scan(nodes) || counts.isEmpty()) return emptyList()
+            val result = ArrayList<Int>(counts.size)
+            for ((memIndex, count) in counts) {
+                if (count >= minAccesses && memIndex !in grown && memIndex !in hoistedMemories) {
+                    result += memIndex
+                }
+            }
+            result.sort()
+            return result
         }
 
         private fun emitIfNode(node: IrNode.IfNode) {
@@ -1180,11 +1281,18 @@ internal object WasmBytecodeEmitter {
                 is WasmOp.Store -> emitStore(op)
                 is WasmOp.MemorySize -> {
                     val fixedPages = ctx.fixedMemoryPages(op.memoryIndex)
-                    if (fixedPages != null) {
-                        pushInt(insns, fixedPages)
-                    } else {
-                        pushMemory(op.memoryIndex)
-                        insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "pages", "()I", false))
+                    val hoisted = hoistedMemories[op.memoryIndex]
+                    when {
+                        fixedPages != null -> pushInt(insns, fixedPages)
+                        hoisted != null && hoisted.lengthSlot >= 0 -> {
+                            insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                            pushInt(insns, 16)
+                            insns.add(InsnNode(Opcodes.IUSHR))
+                        }
+                        else -> {
+                            pushMemory(op.memoryIndex)
+                            insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "pages", "()I", false))
+                        }
                     }
                 }
                 is WasmOp.MemoryGrow -> {
@@ -1389,15 +1497,7 @@ internal object WasmBytecodeEmitter {
         }
 
         private fun emitLoad(op: WasmOp.Load) {
-            val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
-            val memDesc = if (fixed) {
-                pushMemoryData(op.memoryIndex)
-                "[B"
-            } else {
-                pushMemory(op.memoryIndex)
-                AotNames.LINEAR_MEMORY_DESC
-            }
-            val methodName = when (op.kind) {
+            val baseName = when (op.kind) {
                 LoadKind.I32 -> "loadI32"
                 LoadKind.I64 -> "loadI64"
                 LoadKind.F32 -> "loadF32"
@@ -1414,15 +1514,29 @@ internal object WasmBytecodeEmitter {
                 LoadKind.I64_32U -> "loadI64_32u"
             }
             val retDesc = AotNames.jvmDesc(op.kind.resultType)
-            if (op.offset == 0L) {
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$memDesc)$retDesc", false))
-            } else {
-                pushInt(insns, op.offset.toInt())
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I${memDesc}I)$retDesc", false))
+            val hoisted = hoistedMemories[op.memoryIndex]
+            if (hoisted != null) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, hoisted.dataSlot))
+                if (hoisted.lengthSlot < 0) {
+                    if (op.offset == 0L) {
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I[B)$retDesc", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I[BI)$retDesc", false))
+                    }
+                } else {
+                    val boundedName = "${baseName}Bounded"
+                    if (op.offset == 0L) {
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, boundedName, "(I[BI)$retDesc", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, boundedName, "(I[BII)$retDesc", false))
+                    }
+                }
+                return
             }
-        }
-
-        private fun emitStore(op: WasmOp.Store) {
             val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
             val memDesc = if (fixed) {
                 pushMemoryData(op.memoryIndex)
@@ -1431,7 +1545,16 @@ internal object WasmBytecodeEmitter {
                 pushMemory(op.memoryIndex)
                 AotNames.LINEAR_MEMORY_DESC
             }
-            val methodName = when (op.kind) {
+            if (op.offset == 0L) {
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I$memDesc)$retDesc", false))
+            } else {
+                pushInt(insns, op.offset.toInt())
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I${memDesc}I)$retDesc", false))
+            }
+        }
+
+        private fun emitStore(op: WasmOp.Store) {
+            val baseName = when (op.kind) {
                 StoreKind.I32 -> "storeI32"
                 StoreKind.I64 -> "storeI64"
                 StoreKind.F32 -> "storeF32"
@@ -1443,11 +1566,42 @@ internal object WasmBytecodeEmitter {
                 StoreKind.I64_32 -> "storeI64_32"
             }
             val valDesc = AotNames.jvmDesc(op.kind.valueType)
+            val hoisted = hoistedMemories[op.memoryIndex]
+            if (hoisted != null) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, hoisted.dataSlot))
+                if (hoisted.lengthSlot < 0) {
+                    if (op.offset == 0L) {
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I$valDesc[B)V", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I$valDesc[BI)V", false))
+                    }
+                } else {
+                    val boundedName = "${baseName}Bounded"
+                    if (op.offset == 0L) {
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, boundedName, "(I$valDesc[BI)V", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, boundedName, "(I$valDesc[BII)V", false))
+                    }
+                }
+                return
+            }
+            val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
+            val memDesc = if (fixed) {
+                pushMemoryData(op.memoryIndex)
+                "[B"
+            } else {
+                pushMemory(op.memoryIndex)
+                AotNames.LINEAR_MEMORY_DESC
+            }
             if (op.offset == 0L) {
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc$memDesc)V", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I$valDesc$memDesc)V", false))
             } else {
                 pushInt(insns, op.offset.toInt())
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, methodName, "(I$valDesc${memDesc}I)V", false))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, baseName, "(I$valDesc${memDesc}I)V", false))
             }
         }
 

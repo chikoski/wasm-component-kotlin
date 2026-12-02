@@ -3,6 +3,7 @@
 package wasm2kt.runtime.aot
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import wasm2kt.runtime.ComponentTrapException
@@ -14,6 +15,7 @@ import wasm2kt.runtime.canonical.AsyncTrampolineSpec
 import wasm2kt.runtime.canonical.CanonicalAbi
 import wasm2kt.runtime.canonical.CanonicalMemory
 import wasm2kt.runtime.canonical.ComponentGuard
+import wasm2kt.runtime.canonical.DirectCanonicalAbi
 import wasm2kt.runtime.canonical.FuncType
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.Lifter
@@ -1086,5 +1088,129 @@ class RuntimeAotTest {
         assertEquals(-1, oomFailRes)
         assertEquals(2, oomFallbackMem.pages())
         assertEquals(exactFallbackBytes.toLong(), oomFallbackMem.byteSize)
+    }
+
+    @Test
+    fun `AotComponentRuntime direct lowerString and lowerByteArray observe post-realloc memory growth and preserve error order`() {
+        val rt = AotComponentRuntime(emptyArray())
+        val mem = LinearMemory(0, 4)
+
+        // Lone surrogates must throw IllegalArgumentException BEFORE invoking cabi_realloc
+        var reallocCalls = 0
+        val countingRealloc = AotRealloc { _, _, _, _ ->
+            reallocCalls++
+            0
+        }
+        val dummyMem = LinearMemory(1, 2)
+        for (enc in listOf(StringEncoding.UTF8, StringEncoding.UTF16, StringEncoding.LATIN1_UTF16)) {
+            for (bad in listOf("\uD800", "\uDC00", "a\uD800b", "abc\uD800")) {
+                assertThrows<IllegalArgumentException> { rt.lowerString(dummyMem, countingRealloc, enc, bad) }
+            }
+        }
+        assertEquals(0, reallocCalls)
+
+        // Each path must re-read mem.backingArray() AFTER alloc(), tested by growing 1 -> 2 pages
+        // inside every realloc call and returning ptr = PAGE_SIZE (unallocated in pre-realloc array).
+        fun verifySwapOnRealloc(block: (LinearMemory, AotRealloc) -> Unit) {
+            val mem = LinearMemory(1, 4)
+            val preArr = mem.backingArray()
+            val swapRealloc = AotRealloc { _, _, align, size ->
+                assertEquals(0, mem.grow(1).let { prev -> if (prev == 1) 0 else -1 })
+                val postArr = mem.backingArray()
+                assertNotSame(preArr, postArr)
+                assertTrue(size <= LinearMemory.PAGE_SIZE)
+                val ptr = LinearMemory.PAGE_SIZE
+                assertEquals(0, ptr and (align - 1))
+                ptr
+            }
+            block(mem, swapRealloc)
+        }
+
+        val sample = "direct-\u00e9-\uD83D\uDE80"
+        verifySwapOnRealloc { mem, swapRealloc ->
+            val p = rt.lowerString(mem, swapRealloc, StringEncoding.UTF8, sample)
+            assertEquals(sample, DirectCanonicalAbi.liftString(mem, DirectCanonicalAbi.unpackPtr(p), DirectCanonicalAbi.unpackLen(p), StringEncoding.UTF8))
+        }
+        verifySwapOnRealloc { mem, swapRealloc ->
+            val p = rt.lowerString(mem, swapRealloc, StringEncoding.UTF16, sample)
+            assertEquals(sample, DirectCanonicalAbi.liftString(mem, DirectCanonicalAbi.unpackPtr(p), DirectCanonicalAbi.unpackLen(p), StringEncoding.UTF16))
+        }
+        val latinOnly = "ascii-\u00ff"
+        verifySwapOnRealloc { mem, swapRealloc ->
+            val p = rt.lowerString(mem, swapRealloc, StringEncoding.LATIN1_UTF16, latinOnly)
+            assertEquals(latinOnly, DirectCanonicalAbi.liftString(mem, DirectCanonicalAbi.unpackPtr(p), DirectCanonicalAbi.unpackLen(p), StringEncoding.LATIN1_UTF16))
+        }
+        verifySwapOnRealloc { mem, swapRealloc ->
+            val p = rt.lowerString(mem, swapRealloc, StringEncoding.LATIN1_UTF16, sample)
+            assertEquals(sample, DirectCanonicalAbi.liftString(mem, DirectCanonicalAbi.unpackPtr(p), DirectCanonicalAbi.unpackLen(p), StringEncoding.LATIN1_UTF16))
+        }
+        val rawBytes = byteArrayOf(0x01, 0x7F, 0x80.toByte(), 0xFF.toByte())
+        verifySwapOnRealloc { mem, swapRealloc ->
+            val p = rt.lowerByteArray(mem, swapRealloc, rawBytes)
+            assertArrayEquals(rawBytes, DirectCanonicalAbi.liftByteArray(mem, DirectCanonicalAbi.unpackPtr(p), DirectCanonicalAbi.unpackLen(p)))
+        }
+
+        // Empty string & bytes
+        val emptyMem = LinearMemory(1, 2)
+        val noopRealloc = AotRealloc { _, _, _, _ -> 0 }
+        val emptyUtf8 = rt.lowerString(emptyMem, noopRealloc, StringEncoding.UTF8, "")
+        assertEquals("", DirectCanonicalAbi.liftString(emptyMem, DirectCanonicalAbi.unpackPtr(emptyUtf8), DirectCanonicalAbi.unpackLen(emptyUtf8), StringEncoding.UTF8))
+        val emptyBytes = rt.lowerByteArray(emptyMem, noopRealloc, ByteArray(0))
+        assertArrayEquals(ByteArray(0), DirectCanonicalAbi.liftByteArray(emptyMem, DirectCanonicalAbi.unpackPtr(emptyBytes), DirectCanonicalAbi.unpackLen(emptyBytes)))
+    }
+
+    @Test
+    fun `AotOps Bounded overloads enforce logical byteLength below physical array length`() {
+        val physical = ByteArray(2 * LinearMemory.PAGE_SIZE)
+        val logicalLen = 64
+        // Poison bytes beyond logical length to confirm they cannot be accessed
+        for (i in logicalLen until physical.size) physical[i] = 0x5A
+
+        AotOps.storeI32_8Bounded(0, 0x81, physical, logicalLen)
+        assertEquals(-127, AotOps.loadI32_8sBounded(0, physical, logicalLen))
+        assertEquals(0x81, AotOps.loadI32_8uBounded(0, physical, logicalLen))
+        AotOps.storeI32_8Bounded(1, 0x7E, physical, 1, logicalLen)
+        assertEquals(0x7E, AotOps.loadI32_8uBounded(1, physical, 1, logicalLen))
+
+        AotOps.storeI32_16Bounded(4, 0x8002, physical, logicalLen)
+        assertEquals(-32766, AotOps.loadI32_16sBounded(4, physical, logicalLen))
+        assertEquals(0x8002, AotOps.loadI32_16uBounded(4, physical, logicalLen))
+        AotOps.storeI32_16Bounded(4, 0x1234, physical, 2, logicalLen)
+        assertEquals(0x1234, AotOps.loadI32_16uBounded(4, physical, 2, logicalLen))
+
+        AotOps.storeI32Bounded(8, -0x123456, physical, logicalLen)
+        assertEquals(-0x123456, AotOps.loadI32Bounded(8, physical, logicalLen))
+        AotOps.storeI32Bounded(8, 0xCAFE_BABE.toInt(), physical, 4, logicalLen)
+        assertEquals(0xCAFE_BABE.toInt(), AotOps.loadI32Bounded(8, physical, 4, logicalLen))
+
+        AotOps.storeI64_8Bounded(16, 0xFE, physical, logicalLen)
+        assertEquals(-2L, AotOps.loadI64_8sBounded(16, physical, logicalLen))
+        assertEquals(0xFEL, AotOps.loadI64_8uBounded(16, physical, logicalLen))
+        AotOps.storeI64_16Bounded(18, 0x9001, physical, logicalLen)
+        assertEquals(-28671L, AotOps.loadI64_16sBounded(18, physical, logicalLen))
+        assertEquals(0x9001L, AotOps.loadI64_16uBounded(18, physical, logicalLen))
+        AotOps.storeI64_32Bounded(24, 0x89AB_CDEFL, physical, logicalLen)
+        assertEquals(0xFFFF_FFFF_89AB_CDEFuL.toLong(), AotOps.loadI64_32sBounded(24, physical, logicalLen))
+        assertEquals(0x89AB_CDEFL, AotOps.loadI64_32uBounded(24, physical, logicalLen))
+
+        val f32NaN = java.lang.Float.intBitsToFloat(0x7fc0_1111)
+        AotOps.storeF32Bounded(32, f32NaN, physical, logicalLen)
+        assertEquals(0x7fc0_1111, java.lang.Float.floatToRawIntBits(AotOps.loadF32Bounded(28, physical, 4, logicalLen)))
+
+        val f64NaN = java.lang.Double.longBitsToDouble(0x7ff8_2222_3333_4444L)
+        AotOps.storeF64Bounded(logicalLen - 8, f64NaN, physical, logicalLen)
+        assertEquals(0x7ff8_2222_3333_4444L, java.lang.Double.doubleToRawLongBits(AotOps.loadF64Bounded(logicalLen - 16, physical, 8, logicalLen)))
+
+        AotOps.storeI64Bounded(logicalLen - 16, 0x1122_3344_5566_7788L, physical, 8, logicalLen)
+        assertEquals(0x1122_3344_5566_7788L, AotOps.loadI64Bounded(logicalLen - 8, physical, logicalLen))
+
+        // Out-of-bounds right at logicalLen must trap despite physical array having 128 KiB
+        assertThrows<ComponentTrapException> { AotOps.loadI32_8uBounded(logicalLen, physical, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32Bounded(logicalLen - 3, physical, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32Bounded(logicalLen - 8, physical, 5, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.storeI64Bounded(logicalLen - 7, 1L, physical, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32Bounded(-1, physical, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.loadI32Bounded(Int.MIN_VALUE, physical, logicalLen) }
+        assertThrows<ComponentTrapException> { AotOps.storeI32Bounded(0x7000_0000, 1, physical, 0x7000_0000, logicalLen) }
     }
 }

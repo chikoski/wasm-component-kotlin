@@ -141,27 +141,27 @@ open class AotComponentRuntime(
     fun lowerString(mem: LinearMemory, realloc: AotRealloc, encoding: StringEncoding, s: String): Long =
         when (encoding) {
             StringEncoding.UTF8 -> {
-                val bytes = DirectCanonicalAbi.encodeUtf8(s)
-                val ptr = alloc(mem, realloc, 1, bytes.size)
-                if (bytes.isNotEmpty()) mem.writeBytes(ptr, bytes, 0, bytes.size)
-                DirectCanonicalAbi.packPtrLen(ptr, bytes.size)
+                val len = DirectCanonicalAbi.measureUtf8(s)
+                val ptr = alloc(mem, realloc, 1, len)
+                if (len > 0) DirectCanonicalAbi.encodeUtf8Into(s, mem.backingArray(), ptr)
+                DirectCanonicalAbi.packPtrLen(ptr, len)
             }
             StringEncoding.UTF16 -> {
-                val bytes = DirectCanonicalAbi.encodeUtf16Le(s)
-                val ptr = alloc(mem, realloc, 2, bytes.size)
-                if (bytes.isNotEmpty()) mem.writeBytes(ptr, bytes, 0, bytes.size)
+                val byteLen = DirectCanonicalAbi.measureUtf16(s)
+                val ptr = alloc(mem, realloc, 2, byteLen)
+                if (byteLen > 0) DirectCanonicalAbi.encodeUtf16LeInto(s, mem.backingArray(), ptr)
                 DirectCanonicalAbi.packPtrLen(ptr, s.length)
             }
             StringEncoding.LATIN1_UTF16 -> {
-                val latin1 = DirectCanonicalAbi.encodeLatin1OrNull(s)
-                if (latin1 != null) {
-                    val ptr = alloc(mem, realloc, 2, latin1.size)
-                    if (latin1.isNotEmpty()) mem.writeBytes(ptr, latin1, 0, latin1.size)
-                    DirectCanonicalAbi.packPtrLen(ptr, latin1.size)
+                if (DirectCanonicalAbi.isLatin1AndValidate(s)) {
+                    val len = s.length
+                    val ptr = alloc(mem, realloc, 2, len)
+                    if (len > 0) DirectCanonicalAbi.encodeLatin1Into(s, mem.backingArray(), ptr)
+                    DirectCanonicalAbi.packPtrLen(ptr, len)
                 } else {
-                    val bytes = DirectCanonicalAbi.encodeUtf16Le(s)
-                    val ptr = alloc(mem, realloc, 2, bytes.size)
-                    if (bytes.isNotEmpty()) mem.writeBytes(ptr, bytes, 0, bytes.size)
+                    val byteLen = 2 * s.length
+                    val ptr = alloc(mem, realloc, 2, byteLen)
+                    if (byteLen > 0) DirectCanonicalAbi.encodeUtf16LeInto(s, mem.backingArray(), ptr)
                     DirectCanonicalAbi.packPtrLen(ptr, s.length or DirectCanonicalAbi.UTF16_TAG)
                 }
             }
@@ -170,7 +170,7 @@ open class AotComponentRuntime(
     fun lowerByteArray(mem: LinearMemory, realloc: AotRealloc, bytes: ByteArray): Long {
         val byteLen = DirectCanonicalAbi.checkLowerListLength(bytes.size, 1)
         val ptr = alloc(mem, realloc, 1, byteLen)
-        if (byteLen > 0) mem.writeBytes(ptr, bytes, 0, byteLen)
+        mem.writeBytesVerified(ptr, bytes, 0, byteLen)
         return DirectCanonicalAbi.packPtrLen(ptr, bytes.size)
     }
 

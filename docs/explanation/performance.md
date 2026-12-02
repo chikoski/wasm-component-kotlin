@@ -559,7 +559,90 @@ R8 縮小後のサイズは、`wat-aot` で APK が 424 B、非圧縮 DEX が 26
 
 ---
 
-## 12. 再計測の手順
+## 12. 境界コピー削減とループ配列巻き上げの実測結果
+
+[#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) では、[#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) の構造を基盤として、Canonical ABI 境界のデータコピー削減と実行ループ内における配列参照の巻き上げを実装しました。あわせて 4 バイトと 8 バイトのリトルエンディアン読み書きの代替実装もベンチマークで評価し、採否を判断しました。
+
+採用した改善項目は以下のとおりです。
+
+* `lowerString` と `liftString` における線形メモリ配列への直接符号化および直接検証
+* `lowerByteArray` と `liftByteArray` における重複範囲検査と中間配列複製の除去
+* 1 バイト境界検査への `Integer.compareUnsigned` 適用とコールドなエラー整形の切り出し
+* `memory.grow` および関数呼び出しを含まない関数・ループへの配列参照と `byteLength` の巻き上げ
+
+文字列境界では、`AotComponentRuntime.lowerString` が `DirectCanonicalAbi` の `measureUtf8` や `measureUtf16`、`isLatin1AndValidate` で事前に長さ検証と孤立サロゲート拒否を行います。続いて `cabi_realloc` を呼び出した後に `mem.backingArray()` を取得し、`encodeUtf8Into` や `encodeUtf16LeInto`、`encodeLatin1Into` で線形メモリの配列へ直接書き込みます。同様に `DirectCanonicalAbi.liftString` と `liftByteArray` も `CanonicalMemory.backingByteArrayOrNull` を通じて `memory.byteSize` 基準の範囲検証の後に配列スライスを直接検証および複製します。`AotComponentRuntime.lowerByteArray` も `writeBytesVerified` によって重複範囲検査を省きました。
+
+ループ最適化では、`WasmBytecodeEmitter` が内部に `Call`、`CallIndirect`、`OutlinedCallNode`、および対象メモリの非固定 `MemoryGrow` を含まない純粋なループと関数を検出します。固定サイズメモリでは `mem_N_data` を、拡張可能メモリでは `backingArray` と `byteLength` の組をループ突入前または関数入口で JVM ローカル変数へ読み込み、`AotOps` の固定配列向けメソッドおよび `Bounded` 系メソッドを呼び出します。ループ内の `memory.size` もローカルの `byteLength` から右シフトで算出するため、反復ごとのフィールド参照とメソッド呼び出しが不要です。
+
+### 12.1 4 バイトおよび 8 バイト読み書きの比較評価
+
+Java 17 および Android API 26 互換を保ちつつ 4 バイトと 8 バイトのリトルエンディアンアクセスを高速化できるか調べるため、従来のバイト単位シフトと `ByteBuffer.wrap` に `ByteOrder.LITTLE_ENDIAN` を指定する方式を Host JVM のマイクロベンチマークで比較しました。64 KiB 配列全体に対する 32 ビットおよび 64 ビットの書き込みと読み取り合計の実測値は以下のとおりです。
+
+| アクセス幅と方式 | 64 KiB あたり実行時間 |
+| :--- | ---: |
+| 32 ビット 手動シフト | 18.85 µs |
+| 32 ビット 都度 `ByteBuffer.wrap` | 3.81 µs |
+| 32 ビット 事前保持 `ByteBuffer` | 3.72 µs |
+| 64 ビット 手動シフト | 10.97 µs |
+| 64 ビット 事前保持 `ByteBuffer` | 2.35 µs |
+
+Host JVM のマイクロベンチマークでは `ByteBuffer` 方式が短い時間で完了しましたが、今回は不採用として従来のバイト単位シフトを維持しました。理由の第 1 は、固定サイズメモリ特化および今回のループ配列巻き上げが純粋な `ByteArray` を前提としており、各アクセスでの `ByteBuffer.wrap` は Android ART 上でオブジェクト確保または仮想メソッド呼び出しと `Buffer` 側の境界検査を招く点です。理由の第 2 は、`VarHandle` や `MethodHandles.byteArrayViewVarHandle` の利用には Android API 33 以降が必要であり、API 26 互換要件を満たさないためです。
+
+### 12.2 `#225` からの Host JVM と Android ART 前後比較
+
+Apple Silicon macOS 上の OpenJDK 21.0.13 における `:benchmarks:bench` の `#225` 完了時点と `#216` 実装後の比較は以下のとおりです。
+
+| ワークロード `aot/dsl` | `#225` | `#216` |
+| :--- | ---: | ---: |
+| `add(s32, s32)` | 15 ns | 14 ns |
+| `echo-name` 5 文字 | 75 ns | 50 ns |
+| `echo-bytes` 16 B | 42 ns | 42 ns |
+| `echo-bytes` 1 KiB | 72 ns | 71 ns |
+| `echo-bytes` 64 KiB | 2.77 µs | 2.46 µs |
+| `echo-blob` 1 KiB record | 213 ns | 206 ns |
+| `lcg-sum` 100 万回 | 306.35 µs | 298.04 µs |
+| `regex-count` 16 B | 41.94 µs | 39.45 µs |
+| `regex-count` 14 KiB | 169.46 µs | 181.28 µs |
+| `json-roundtrip` 13 KiB | 358.86 µs | 354.14 µs |
+| `sort-bytes` 64 KiB | 618.68 µs | 584.03 µs |
+| 連続 `grow` 1 から 256 ページ | 595.03 µs | 592.29 µs |
+
+Host JVM では `echo-name` が `75 ns` から `50 ns` へ、`echo-bytes` 64 KiB が `2.77 µs` から `2.46 µs` へ、`sort-bytes` が `618.68 µs` から `584.03 µs` へ短縮しました。`lowerString` と `liftString` の一時配列確保を省いた効果が文字列境界に表れています。
+
+同じ ARM64 Android 16 エミュレーター `Medium_Phone_API_36.1` 上で `OverheadBenchmark` 30 項目と `OverheadColdStartProbe`、および R8 リリースサイズを再計測しました。なお `OverheadBenchmark` の実装後計測は端末側ストレージの上限で Perfetto トレース書き込みが `ENOSPC` になるのを避けるため、15 件ずつの 2 バッチと末尾 2 件の追試に分けて取得しています。
+
+| ART `OverheadBenchmark` 項目 | WAT `#225` | WAT `#216` | WAT 確保数変化 | Rust `#225` | Rust `#216` | Rust 確保数変化 | Kotlin `#216` | Kotlin 確保数 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 17.36 ns | 12.26 ns | 0 → 0 | 17.04 ns | 12.98 ns | 0 → 0 | 0.77 ns | 0 |
+| `lcg-sum` 100 万回 | 955.81 µs | 952.18 µs | 0 → 0 | 309.51 µs | 307.09 µs | 0 → 0 | 944.41 µs | 0 |
+| `checksum-bytes` 16 B | 47.02 ns | 34.26 ns | 0 → 0 | 73.55 ns | 63.69 ns | 0 → 0 | 5.65 ns | 0 |
+| `checksum-bytes` 1 KiB | 1,775.43 ns | 1,035.16 ns | 0 → 0 | 1,098.51 ns | 990.87 ns | 0 → 0 | 899.93 ns | 0 |
+| `checksum-bytes` 64 KiB | 113.71 µs | 64.97 µs | 0 → 0 | 68.03 µs | 61.66 µs | 0 → 0 | 60.52 µs | 0 |
+| `transform-bytes` 16 B | 104.10 ns | 65.25 ns | 1 → 1 | 122.78 ns | 93.16 ns | 1 → 1 | 11.33 ns | 1 |
+| `transform-bytes` 1 KiB | 2,231.24 ns | 1,310.28 ns | 1 → 1 | 1,610.40 ns | 679.89 ns | 1 → 1 | 547.08 ns | 1 |
+| `transform-bytes` 64 KiB | 140.48 µs | 82.15 µs | 1 → 1 | 102.90 µs | 39.62 µs | 1 → 1 | 35.97 µs | 1 |
+| `uppercase-ascii` 16 B | 160.80 ns | 129.11 ns | 3 → 1 | 191.40 ns | 155.74 ns | 3 → 1 | 35.24 ns | 2 |
+| `uppercase-ascii` 4 KiB | 21.75 µs | 16.42 µs | 3 → 1 | 20.21 µs | 13.83 µs | 3 → 1 | 7.44 µs | 2 |
+
+ART 上のバイト列および文字列ワークロード全体で実行時間とアロケーション回数が減少しました。`checksum-bytes` 64 KiB では WAT 版が `113.71 µs` から `64.97 µs` へ、Rust 版が `68.03 µs` から `61.66 µs` へ短縮し、純 Kotlin の `60.52 µs` に近づいています。`transform-bytes` 64 KiB でも Rust 版が `102.90 µs` から `39.62 µs` へ、WAT 版が `140.48 µs` から `82.15 µs` へ改善しました。`uppercase-ascii` は WAT 版と Rust 版の双方で 1 呼び出しあたりのアロケーション回数が 3 回から戻り値 `String` 生成分のみの 1 回へ減り、実行時間も 4 KiB の Rust 版で `20.21 µs` から `13.83 µs` へ短縮しました。
+
+| 対象 | 初回 `open` 前 | 初回 `open` 後 | 初回合計 前 | 初回合計 後 |
+| :--- | ---: | ---: | ---: | ---: |
+| Kotlin | — | — | 0.028 ms | 0.028 ms |
+| WAT AOT | 0.179 ms | 0.188 ms | 0.223 ms | 0.235 ms |
+| Rust AOT | 0.310 ms | 0.311 ms | 0.355 ms | 0.357 ms |
+
+| 構成 | APK 前 | APK 後 | DEX 前 | DEX 後 | メソッド 前 | メソッド 後 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 20,870 B | 20,870 B | 2,604 B | 2,604 B | 22 件 | 22 件 |
+| `wat-aot` | 30,411 B | 30,067 B | 19,264 B | 19,016 B | 122 件 | 120 件 |
+| `rust-aot` | 41,120 B | 41,692 B | 38,624 B | 39,900 B | 170 件 | 175 件 |
+
+初回起動時間は `#225` と同等に推移しました。R8 縮小後のサイズは、`wat-aot` でループ巻き上げにより通常の `LinearMemory` 経路が減った結果、APK が 344 B、非圧縮 DEX が 248 B 減少しました。`rust-aot` では `Bounded` 系ヘルパーの併用に伴い APK が 572 B、非圧縮 DEX が 1,276 B、メソッド数が 5 件増加しています。
+
+---
+
+## 13. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可
