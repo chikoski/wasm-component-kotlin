@@ -137,4 +137,83 @@ class DirectCanonicalAbiTest {
         assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftByteArray(mem, 30, 4) }
         assertThrows<IllegalArgumentException> { DirectCanonicalAbi.checkLowerListLength(-1, 4) }
     }
+
+    private class GrowAwareByteArrayMemory(logicalBytes: Int, physicalBytes: Int) : CanonicalMemory {
+        val data = ByteArray(physicalBytes)
+        private val size = logicalBytes.toLong()
+        override val byteSize: Long get() = size
+        override fun backingByteArrayOrNull(): ByteArray = data
+        override fun readByte(addr: Int): Byte = error("unused")
+        override fun readShort(addr: Int): Short = error("unused")
+        override fun readInt(addr: Int): Int = error("unused")
+        override fun readLong(addr: Int): Long = error("unused")
+        override fun readBytes(addr: Int, len: Int): ByteArray = error("unexpected readBytes copy")
+        override fun readBytesInto(addr: Int, dst: ByteArray, dstOffset: Int, len: Int) = error("unused")
+        override fun writeByte(addr: Int, value: Byte) = error("unused")
+        override fun writeShort(addr: Int, value: Short) = error("unused")
+        override fun writeInt(addr: Int, value: Int) = error("unused")
+        override fun writeLong(addr: Int, value: Long) = error("unused")
+        override fun writeBytes(addr: Int, src: ByteArray, srcOffset: Int, len: Int) = error("unused")
+    }
+
+    @Test
+    fun `direct measure, encodeInto, and backingArray lift avoid copies and enforce logical byteSize`() {
+        val mem = GrowAwareByteArrayMemory(logicalBytes = 128, physicalBytes = 256)
+        // Put non-zero data beyond logical byteSize to ensure logical bounds are strictly enforced.
+        for (i in 128 until 256) mem.data[i] = 0x41
+
+        val utf8Text = "hello-\u00e9-\uD83D\uDE00"
+        val utf8Len = DirectCanonicalAbi.measureUtf8(utf8Text)
+        assertEquals(DirectCanonicalAbi.encodeUtf8(utf8Text).size, utf8Len)
+        DirectCanonicalAbi.encodeUtf8Into(utf8Text, mem.data, 16)
+        assertEquals(utf8Text, DirectCanonicalAbi.liftString(mem, 16, utf8Len, StringEncoding.UTF8))
+        assertEquals("", DirectCanonicalAbi.liftString(mem, 16, 0, StringEncoding.UTF8))
+
+        val utf16Len = DirectCanonicalAbi.measureUtf16(utf8Text)
+        assertEquals(2 * utf8Text.length, utf16Len)
+        DirectCanonicalAbi.encodeUtf16LeInto(utf8Text, mem.data, 48)
+        assertEquals(utf8Text, DirectCanonicalAbi.liftString(mem, 48, utf8Text.length, StringEncoding.UTF16))
+
+        assertEquals(true, DirectCanonicalAbi.isLatin1AndValidate("latin-\u00ff"))
+        assertEquals(false, DirectCanonicalAbi.isLatin1AndValidate(utf8Text))
+        DirectCanonicalAbi.encodeLatin1Into("latin-\u00ff", mem.data, 80)
+        assertEquals("latin-\u00ff", DirectCanonicalAbi.liftString(mem, 80, 7, StringEncoding.LATIN1_UTF16))
+        assertEquals(
+            utf8Text,
+            DirectCanonicalAbi.liftString(mem, 48, utf8Text.length or DirectCanonicalAbi.UTF16_TAG, StringEncoding.LATIN1_UTF16),
+        )
+
+        val payload = byteArrayOf(10, 20, 30, 40)
+        System.arraycopy(payload, 0, mem.data, 100, payload.size)
+        assertArrayEquals(payload, DirectCanonicalAbi.liftByteArray(mem, 100, payload.size))
+
+        // Out-of-bounds traps still fire against logical byteSize even though physical array is larger
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftString(mem, 126, 4, StringEncoding.UTF8) }
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftByteArray(mem, 128, 4) }
+
+        // Alignment check (power-of-two and non-power-of-two)
+        assertThrows<ComponentTrapException> { checkRange(mem, 2, 4, 4, "aligned4") }
+        assertThrows<ComponentTrapException> { checkRange(mem, 4, 3, 3, "aligned3") }
+        checkRange(mem, 6, 3, 3, "aligned3")
+
+        // Invalid UTF-8 & UTF-16 still trap on direct backing array path, including truncated
+        // multi-byte sequences followed immediately by valid continuation bytes past logical length.
+        mem.data[0] = 0xFF.toByte()
+        mem.data[1] = 0xFE.toByte()
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftString(mem, 0, 2, StringEncoding.UTF8) }
+        mem.data[10] = 0xC3.toByte()
+        mem.data[11] = 0xA9.toByte()
+        assertEquals("\u00e9", DirectCanonicalAbi.liftString(mem, 10, 2, StringEncoding.UTF8))
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftString(mem, 10, 1, StringEncoding.UTF8) }
+        mem.data[2] = 0x00
+        mem.data[3] = 0xD8.toByte()
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.liftString(mem, 2, 1, StringEncoding.UTF16) }
+
+        // Validation errors reject lone surrogates across positions on measure / isLatin1AndValidate
+        for (bad in listOf("\uD800", "\uDC00", "a\uD800b", "abc\uD800")) {
+            assertThrows<IllegalArgumentException> { DirectCanonicalAbi.measureUtf8(bad) }
+            assertThrows<IllegalArgumentException> { DirectCanonicalAbi.measureUtf16(bad) }
+            assertThrows<IllegalArgumentException> { DirectCanonicalAbi.isLatin1AndValidate(bad) }
+        }
+    }
 }

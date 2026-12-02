@@ -21,4 +21,12 @@ interface CanonicalMemory {
     fun writeInt(addr: Int, value: Int)
     fun writeLong(addr: Int, value: Long)
     fun writeBytes(addr: Int, src: ByteArray, srcOffset: Int = 0, len: Int = src.size - srcOffset)
+
+    /**
+     * Returns the underlying little-endian byte array when backed directly by a single contiguous
+     * `ByteArray` indexed 1:1 from byte address `0`, or `null` otherwise. Callers must still
+     * validate ranges against [byteSize] rather than the returned array's `.size`, since physical
+     * capacity may exceed logical size after growth.
+     */
+    fun backingByteArrayOrNull(): ByteArray? = null
 }

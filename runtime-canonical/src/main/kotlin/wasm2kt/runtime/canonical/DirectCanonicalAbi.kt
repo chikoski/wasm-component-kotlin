@@ -117,12 +117,12 @@ object DirectCanonicalAbi {
     }
 
     /**
-     * Validates that [s] contains no lone UTF-16 surrogates and returns its exact UTF-8 byte array.
+     * Validates that [s] contains no lone UTF-16 surrogates and returns its exact UTF-8 byte length.
      * Throws [IllegalArgumentException] before any guest `realloc` call if invalid.
      */
-    fun encodeUtf8(s: String): ByteArray {
+    fun measureUtf8(s: String): Int {
         val n = s.length
-        if (n == 0) return EMPTY_BYTES
+        if (n == 0) return 0
         var utf8Len = 0L
         var i = 0
         while (i < n) {
@@ -140,50 +140,101 @@ object DirectCanonicalAbi {
             i++
         }
         require(utf8Len <= MAX_STRING_BYTE_LENGTH) { "String of $utf8Len bytes exceeds the Canonical ABI limit" }
-        val len = utf8Len.toInt()
-        val out = ByteArray(len)
-        var p = 0
-        i = 0
+        return utf8Len.toInt()
+    }
+
+    /** Encodes a previously validated string [s] directly into [dst] starting at [dstOffset]. */
+    fun encodeUtf8Into(s: String, dst: ByteArray, dstOffset: Int) {
+        val n = s.length
+        var p = dstOffset
+        var i = 0
         while (i < n) {
             val c = s[i].code
             when {
-                c < 0x80 -> out[p++] = c.toByte()
+                c < 0x80 -> dst[p++] = c.toByte()
                 c < 0x800 -> {
-                    out[p++] = (0xC0 or (c shr 6)).toByte()
-                    out[p++] = (0x80 or (c and 0x3F)).toByte()
+                    dst[p++] = (0xC0 or (c shr 6)).toByte()
+                    dst[p++] = (0x80 or (c and 0x3F)).toByte()
                 }
                 c in 0xD800..0xDBFF -> {
                     val low = s[++i].code
                     val cp = 0x10000 + ((c - 0xD800) shl 10) + (low - 0xDC00)
-                    out[p++] = (0xF0 or (cp shr 18)).toByte()
-                    out[p++] = (0x80 or ((cp shr 12) and 0x3F)).toByte()
-                    out[p++] = (0x80 or ((cp shr 6) and 0x3F)).toByte()
-                    out[p++] = (0x80 or (cp and 0x3F)).toByte()
+                    dst[p++] = (0xF0 or (cp shr 18)).toByte()
+                    dst[p++] = (0x80 or ((cp shr 12) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or ((cp shr 6) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or (cp and 0x3F)).toByte()
                 }
                 else -> {
-                    out[p++] = (0xE0 or (c shr 12)).toByte()
-                    out[p++] = (0x80 or ((c shr 6) and 0x3F)).toByte()
-                    out[p++] = (0x80 or (c and 0x3F)).toByte()
+                    dst[p++] = (0xE0 or (c shr 12)).toByte()
+                    dst[p++] = (0x80 or ((c shr 6) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or (c and 0x3F)).toByte()
                 }
             }
             i++
         }
+    }
+
+    /**
+     * Validates that [s] contains no lone UTF-16 surrogates and returns its exact UTF-8 byte array.
+     * Throws [IllegalArgumentException] before any guest `realloc` call if invalid.
+     */
+    fun encodeUtf8(s: String): ByteArray {
+        val len = measureUtf8(s)
+        if (len == 0) return EMPTY_BYTES
+        val out = ByteArray(len)
+        encodeUtf8Into(s, out, 0)
         return out
+    }
+
+    /** Validates that [s] contains no lone surrogates and returns its UTF-16LE byte length. */
+    fun measureUtf16(s: String): Int {
+        validateHostUtf16(s)
+        val byteLen = 2L * s.length
+        require(byteLen <= MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
+        return byteLen.toInt()
+    }
+
+    /** Writes [s] as little-endian UTF-16 code units into [dst] starting at [dstOffset]. */
+    fun encodeUtf16LeInto(s: String, dst: ByteArray, dstOffset: Int) {
+        var p = dstOffset
+        for (i in s.indices) {
+            val code = s[i].code
+            dst[p++] = code.toByte()
+            dst[p++] = (code ushr 8).toByte()
+        }
     }
 
     /** Validates that [s] contains no lone UTF-16 surrogates and returns its UTF-16LE bytes. */
     fun encodeUtf16Le(s: String): ByteArray {
-        validateHostUtf16(s)
-        val byteLen = 2L * s.length
-        require(byteLen <= MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
-        if (s.isEmpty()) return EMPTY_BYTES
-        val out = ByteArray(byteLen.toInt())
-        for (i in s.indices) {
-            val code = s[i].code
-            out[2 * i] = code.toByte()
-            out[2 * i + 1] = (code ushr 8).toByte()
-        }
+        val byteLen = measureUtf16(s)
+        if (byteLen == 0) return EMPTY_BYTES
+        val out = ByteArray(byteLen)
+        encodeUtf16LeInto(s, out, 0)
         return out
+    }
+
+    /**
+     * Validates [s] as well-formed UTF-16, checks length limits for its compact encoding, and returns
+     * `true` when every code unit fits in Latin-1 (`0..0xFF`).
+     */
+    fun isLatin1AndValidate(s: String): Boolean {
+        validateHostUtf16(s)
+        for (i in s.indices) {
+            if (s[i].code > 0xFF) {
+                val byteLen = 2L * s.length
+                require(byteLen <= MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
+                return false
+            }
+        }
+        require(s.length.toLong() <= MAX_STRING_BYTE_LENGTH) { "String of ${s.length} bytes exceeds the Canonical ABI limit" }
+        return true
+    }
+
+    /** Writes a Latin-1 compatible string [s] directly into [dst] starting at [dstOffset]. */
+    fun encodeLatin1Into(s: String, dst: ByteArray, dstOffset: Int) {
+        for (i in s.indices) {
+            dst[dstOffset + i] = s[i].code.toByte()
+        }
     }
 
     /**
@@ -191,14 +242,9 @@ object DirectCanonicalAbi {
      * or `null` if UTF-16LE encoding is required.
      */
     fun encodeLatin1OrNull(s: String): ByteArray? {
-        validateHostUtf16(s)
-        for (i in s.indices) {
-            if (s[i].code > 0xFF) return null
-        }
-        val len = s.length
-        require(len.toLong() <= MAX_STRING_BYTE_LENGTH) { "String of $len bytes exceeds the Canonical ABI limit" }
-        if (len == 0) return EMPTY_BYTES
-        return ByteArray(len) { i -> s[i].code.toByte() }
+        if (!isLatin1AndValidate(s)) return null
+        if (s.isEmpty()) return EMPTY_BYTES
+        return ByteArray(s.length).also { encodeLatin1Into(s, it, 0) }
     }
 
     fun validateHostUtf16(s: String) {
@@ -258,20 +304,23 @@ object DirectCanonicalAbi {
         checkRange(memory, ptr, byteLength, align, "string")
         if (byteLength == 0L) return ""
         val n = byteLength.toInt()
-        val bytes = memory.readBytes(ptr, n)
+        val backing = memory.backingByteArrayOrNull()
+        val src = backing ?: memory.readBytes(ptr, n)
+        val off = if (backing != null) ptr else 0
         return when (stringBufferKind(taggedLen, encoding)) {
             StringEncoding.UTF8 -> {
-                if (!Utf8.isValid(bytes, 0, n)) trap("Invalid ${encoding.name.lowercase()} string at ${unsigned(ptr)}")
-                String(bytes, Charsets.UTF_8)
+                if (!Utf8.isValid(src, off, n)) trap("Invalid ${encoding.name.lowercase()} string at ${unsigned(ptr)}")
+                String(src, off, n, Charsets.UTF_8)
             }
             StringEncoding.UTF16 -> {
                 val chars = CharArray(n / 2) { i ->
-                    ((bytes[2 * i].toInt() and 0xFF) or ((bytes[2 * i + 1].toInt() and 0xFF) shl 8)).toChar()
+                    val base = off + 2 * i
+                    ((src[base].toInt() and 0xFF) or ((src[base + 1].toInt() and 0xFF) shl 8)).toChar()
                 }
                 if (!Utf8.isValidUtf16(chars)) trap("Invalid ${encoding.name.lowercase()} string at ${unsigned(ptr)}")
                 String(chars)
             }
-            StringEncoding.LATIN1_UTF16 -> String(bytes, Charsets.ISO_8859_1)
+            StringEncoding.LATIN1_UTF16 -> String(src, off, n, Charsets.ISO_8859_1)
         }
     }
 
@@ -294,7 +343,9 @@ object DirectCanonicalAbi {
 
     fun liftByteArray(memory: CanonicalMemory, ptr: Int, len: Int): ByteArray {
         val n = checkLiftList(memory, ptr, len, 1, 1)
-        return if (n == 0) EMPTY_BYTES else memory.readBytes(ptr, n)
+        if (n == 0) return EMPTY_BYTES
+        val backing = memory.backingByteArrayOrNull()
+        return if (backing != null) backing.copyOfRange(ptr, ptr + n) else memory.readBytes(ptr, n)
     }
 
     // ---- Variant flat payload coercion helpers (Canonical ABI join / uncoerce) ----
@@ -319,7 +370,14 @@ fun unsigned(i: Int): Long = i.toLong() and 0xFFFF_FFFFL
 @InternalWasm2KtApi
 fun checkRange(memory: CanonicalMemory, ptr: Int, byteLength: Long, align: Int, what: String) {
     val p = unsigned(ptr)
-    if (p % align != 0L) trap("Misaligned $what: $p is not a multiple of $align")
+    if (align > 1) {
+        val misaligned = if ((align and (align - 1)) == 0) {
+            (p and (align - 1).toLong()) != 0L
+        } else {
+            p % align != 0L
+        }
+        if (misaligned) trap("Misaligned $what: $p is not a multiple of $align")
+    }
     val size = memory.byteSize
     if (p + byteLength > size) trap("Out-of-bounds $what: [$p, ${p + byteLength}) exceeds linear memory of $size bytes")
 }

@@ -157,6 +157,79 @@ object AotOps {
     @JvmStatic fun storeI64_32(addr: Int, value: Long, data: ByteArray) = storeI32(addr, value.toInt(), data)
     @JvmStatic fun storeI64_32(addr: Int, value: Long, data: ByteArray, offset: Int) = storeI32(addr, value.toInt(), data, offset)
 
+    // ---------------------------------------------------------------- hoisted growable memory loads (ByteArray + logical byteLength)
+
+    @JvmStatic fun loadI32Bounded(addr: Int, data: ByteArray, byteLength: Int): Int = readI32LE(data, checkBounds0(addr, 4, byteLength))
+    @JvmStatic fun loadI32Bounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Int = readI32LE(data, checkBoundsOffset(addr, offset, 4, byteLength))
+
+    @JvmStatic fun loadI64Bounded(addr: Int, data: ByteArray, byteLength: Int): Long = readI64LE(data, checkBounds0(addr, 8, byteLength))
+    @JvmStatic fun loadI64Bounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = readI64LE(data, checkBoundsOffset(addr, offset, 8, byteLength))
+
+    @JvmStatic fun loadF32Bounded(addr: Int, data: ByteArray, byteLength: Int): Float = java.lang.Float.intBitsToFloat(loadI32Bounded(addr, data, byteLength))
+    @JvmStatic fun loadF32Bounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Float = java.lang.Float.intBitsToFloat(loadI32Bounded(addr, data, offset, byteLength))
+
+    @JvmStatic fun loadF64Bounded(addr: Int, data: ByteArray, byteLength: Int): Double = java.lang.Double.longBitsToDouble(loadI64Bounded(addr, data, byteLength))
+    @JvmStatic fun loadF64Bounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Double = java.lang.Double.longBitsToDouble(loadI64Bounded(addr, data, offset, byteLength))
+
+    @JvmStatic fun loadI32_8sBounded(addr: Int, data: ByteArray, byteLength: Int): Int = data[checkBounds0(addr, 1, byteLength)].toInt()
+    @JvmStatic fun loadI32_8sBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Int = data[checkBoundsOffset(addr, offset, 1, byteLength)].toInt()
+
+    @JvmStatic fun loadI32_8uBounded(addr: Int, data: ByteArray, byteLength: Int): Int = data[checkBounds0(addr, 1, byteLength)].toInt() and 0xFF
+    @JvmStatic fun loadI32_8uBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Int = data[checkBoundsOffset(addr, offset, 1, byteLength)].toInt() and 0xFF
+
+    @JvmStatic fun loadI32_16sBounded(addr: Int, data: ByteArray, byteLength: Int): Int = readI16S(data, checkBounds0(addr, 2, byteLength))
+    @JvmStatic fun loadI32_16sBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Int = readI16S(data, checkBoundsOffset(addr, offset, 2, byteLength))
+
+    @JvmStatic fun loadI32_16uBounded(addr: Int, data: ByteArray, byteLength: Int): Int = readI16U(data, checkBounds0(addr, 2, byteLength))
+    @JvmStatic fun loadI32_16uBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Int = readI16U(data, checkBoundsOffset(addr, offset, 2, byteLength))
+
+    @JvmStatic fun loadI64_8sBounded(addr: Int, data: ByteArray, byteLength: Int): Long = data[checkBounds0(addr, 1, byteLength)].toLong()
+    @JvmStatic fun loadI64_8sBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = data[checkBoundsOffset(addr, offset, 1, byteLength)].toLong()
+
+    @JvmStatic fun loadI64_8uBounded(addr: Int, data: ByteArray, byteLength: Int): Long = data[checkBounds0(addr, 1, byteLength)].toLong() and 0xFFL
+    @JvmStatic fun loadI64_8uBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = data[checkBoundsOffset(addr, offset, 1, byteLength)].toLong() and 0xFFL
+
+    @JvmStatic fun loadI64_16sBounded(addr: Int, data: ByteArray, byteLength: Int): Long = loadI32_16sBounded(addr, data, byteLength).toLong()
+    @JvmStatic fun loadI64_16sBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = loadI32_16sBounded(addr, data, offset, byteLength).toLong()
+
+    @JvmStatic fun loadI64_16uBounded(addr: Int, data: ByteArray, byteLength: Int): Long = loadI32_16uBounded(addr, data, byteLength).toLong()
+    @JvmStatic fun loadI64_16uBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = loadI32_16uBounded(addr, data, offset, byteLength).toLong()
+
+    @JvmStatic fun loadI64_32sBounded(addr: Int, data: ByteArray, byteLength: Int): Long = loadI32Bounded(addr, data, byteLength).toLong()
+    @JvmStatic fun loadI64_32sBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = loadI32Bounded(addr, data, offset, byteLength).toLong()
+
+    @JvmStatic fun loadI64_32uBounded(addr: Int, data: ByteArray, byteLength: Int): Long = loadI32Bounded(addr, data, byteLength).toLong() and 0xFFFF_FFFFL
+    @JvmStatic fun loadI64_32uBounded(addr: Int, data: ByteArray, offset: Int, byteLength: Int): Long = loadI32Bounded(addr, data, offset, byteLength).toLong() and 0xFFFF_FFFFL
+
+    // ---------------------------------------------------------------- hoisted growable memory stores (ByteArray + logical byteLength)
+
+    @JvmStatic fun storeI32Bounded(addr: Int, value: Int, data: ByteArray, byteLength: Int) = writeI32LE(data, checkBounds0(addr, 4, byteLength), value)
+    @JvmStatic fun storeI32Bounded(addr: Int, value: Int, data: ByteArray, offset: Int, byteLength: Int) = writeI32LE(data, checkBoundsOffset(addr, offset, 4, byteLength), value)
+
+    @JvmStatic fun storeI64Bounded(addr: Int, value: Long, data: ByteArray, byteLength: Int) = writeI64LE(data, checkBounds0(addr, 8, byteLength), value)
+    @JvmStatic fun storeI64Bounded(addr: Int, value: Long, data: ByteArray, offset: Int, byteLength: Int) = writeI64LE(data, checkBoundsOffset(addr, offset, 8, byteLength), value)
+
+    @JvmStatic fun storeF32Bounded(addr: Int, value: Float, data: ByteArray, byteLength: Int) = storeI32Bounded(addr, java.lang.Float.floatToRawIntBits(value), data, byteLength)
+    @JvmStatic fun storeF32Bounded(addr: Int, value: Float, data: ByteArray, offset: Int, byteLength: Int) = storeI32Bounded(addr, java.lang.Float.floatToRawIntBits(value), data, offset, byteLength)
+
+    @JvmStatic fun storeF64Bounded(addr: Int, value: Double, data: ByteArray, byteLength: Int) = storeI64Bounded(addr, java.lang.Double.doubleToRawLongBits(value), data, byteLength)
+    @JvmStatic fun storeF64Bounded(addr: Int, value: Double, data: ByteArray, offset: Int, byteLength: Int) = storeI64Bounded(addr, java.lang.Double.doubleToRawLongBits(value), data, offset, byteLength)
+
+    @JvmStatic fun storeI32_8Bounded(addr: Int, value: Int, data: ByteArray, byteLength: Int) { data[checkBounds0(addr, 1, byteLength)] = value.toByte() }
+    @JvmStatic fun storeI32_8Bounded(addr: Int, value: Int, data: ByteArray, offset: Int, byteLength: Int) { data[checkBoundsOffset(addr, offset, 1, byteLength)] = value.toByte() }
+
+    @JvmStatic fun storeI32_16Bounded(addr: Int, value: Int, data: ByteArray, byteLength: Int) = writeI16LE(data, checkBounds0(addr, 2, byteLength), value)
+    @JvmStatic fun storeI32_16Bounded(addr: Int, value: Int, data: ByteArray, offset: Int, byteLength: Int) = writeI16LE(data, checkBoundsOffset(addr, offset, 2, byteLength), value)
+
+    @JvmStatic fun storeI64_8Bounded(addr: Int, value: Long, data: ByteArray, byteLength: Int) = storeI32_8Bounded(addr, value.toInt(), data, byteLength)
+    @JvmStatic fun storeI64_8Bounded(addr: Int, value: Long, data: ByteArray, offset: Int, byteLength: Int) = storeI32_8Bounded(addr, value.toInt(), data, offset, byteLength)
+
+    @JvmStatic fun storeI64_16Bounded(addr: Int, value: Long, data: ByteArray, byteLength: Int) = storeI32_16Bounded(addr, value.toInt(), data, byteLength)
+    @JvmStatic fun storeI64_16Bounded(addr: Int, value: Long, data: ByteArray, offset: Int, byteLength: Int) = storeI32_16Bounded(addr, value.toInt(), data, offset, byteLength)
+
+    @JvmStatic fun storeI64_32Bounded(addr: Int, value: Long, data: ByteArray, byteLength: Int) = storeI32Bounded(addr, value.toInt(), data, byteLength)
+    @JvmStatic fun storeI64_32Bounded(addr: Int, value: Long, data: ByteArray, offset: Int, byteLength: Int) = storeI32Bounded(addr, value.toInt(), data, offset, byteLength)
+
     // ---------------------------------------------------------------- bulk memory & memory grow
 
     @JvmStatic

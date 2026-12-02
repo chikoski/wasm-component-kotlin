@@ -64,6 +64,10 @@ class LinearMemory(
      */
     fun backingArray(): ByteArray = data
 
+    override fun backingByteArrayOrNull(): ByteArray = data
+
+    fun byteLength(): Int = byteLength
+
     /**
      * Returns the backing byte array for a memory proven at build time never to grow, after
      * verifying that its physical length matches [byteSize].
@@ -402,6 +406,15 @@ class LinearMemory(
         if (len > 0) System.arraycopy(src, srcOffset, data, addr, len)
     }
 
+    /**
+     * Copies [len] bytes from [src] starting at [srcOffset] into [addr] without repeating the
+     * linear-memory range check. Callers must have validated `[addr, addr + len)` against
+     * `byteSize` beforehand (e.g. via `DirectCanonicalAbi.checkReallocResult`).
+     */
+    internal fun writeBytesVerified(addr: Int, src: ByteArray, srcOffset: Int, len: Int) {
+        if (len > 0) System.arraycopy(src, srcOffset, data, addr, len)
+    }
+
     companion object {
         const val PAGE_SIZE = 65_536
         const val MAX_PAGES = 32_767
@@ -544,10 +557,28 @@ internal fun trapLinearOutOfBounds(ea: Long, len: Long, size: Int): Nothing {
     trap("out of bounds memory access: [$ea, ${ea + len}) exceeds linear memory of $size bytes")
 }
 
+internal fun trapOutOfBounds0(addr: Int, width: Int, size: Int): Nothing {
+    trapLinearOutOfBounds(addr.toLong() and 0xFFFF_FFFFL, width.toLong(), size)
+}
+
+internal fun trapOutOfBoundsOffset(addr: Int, offset: Int, width: Int, size: Int): Nothing {
+    trapLinearOutOfBounds(
+        (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL),
+        width.toLong(),
+        size,
+    )
+}
+
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun checkBounds0(addr: Int, width: Int, byteLength: Int): Int {
+    if (width == 1) {
+        if (Integer.compareUnsigned(addr, byteLength) >= 0) {
+            trapOutOfBounds0(addr, 1, byteLength)
+        }
+        return addr
+    }
     if (addr < 0 || addr > byteLength - width) {
-        trapLinearOutOfBounds(addr.toLong() and 0xFFFF_FFFFL, width.toLong(), byteLength)
+        trapOutOfBounds0(addr, width, byteLength)
     }
     return addr
 }
@@ -555,19 +586,11 @@ internal inline fun checkBounds0(addr: Int, width: Int, byteLength: Int): Int {
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun checkBoundsOffset(addr: Int, offset: Int, width: Int, byteLength: Int): Int {
     if ((addr or offset) < 0) {
-        trapLinearOutOfBounds(
-            (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL),
-            width.toLong(),
-            byteLength,
-        )
+        trapOutOfBoundsOffset(addr, offset, width, byteLength)
     }
     val ea = addr + offset
     if (ea < 0 || ea > byteLength - width) {
-        trapLinearOutOfBounds(
-            (addr.toLong() and 0xFFFF_FFFFL) + (offset.toLong() and 0xFFFF_FFFFL),
-            width.toLong(),
-            byteLength,
-        )
+        trapOutOfBoundsOffset(addr, offset, width, byteLength)
     }
     return ea
 }
