@@ -264,6 +264,95 @@ class CanonicalRuntimeTest {
     }
 
     @Test
+    fun `ComponentGuard stateFlags preserves poisoned and closed across clearEntered and classifies cold failures`() {
+        val g = ComponentGuard()
+        assertEquals(0, g.stateFlags)
+        assertFalse(g.closed)
+        assertNull(g.poisoned)
+        assertFalse(g.entered)
+
+        g.entered = true
+        assertEquals(ComponentGuard.FLAG_ENTERED, g.stateFlags)
+        assertTrue(g.entered)
+        g.entered = false
+        assertEquals(0, g.stateFlags)
+
+        // Trap + poison while entered: clearEntered() must preserve FLAG_POISONED.
+        var poisonCalls = 0
+        assertThrows<ComponentTrapException> {
+            g.enter("trapDuringEnter", onPoison = { poisonCalls++ }) {
+                assertTrue(g.entered)
+                g.guest(onPoison = { poisonCalls++ }) {
+                    @Suppress("DIVISION_BY_ZERO")
+                    1 / 0
+                }
+            }
+        }
+        assertEquals(1, poisonCalls)
+        assertFalse(g.entered)
+        assertTrue(g.poisoned != null)
+        assertEquals(ComponentGuard.FLAG_POISONED, g.stateFlags)
+        assertThrows<ComponentTrapException> { g.checkUsable() }
+
+        // Close while entered: clearEntered() must preserve FLAG_CLOSED.
+        val gClose = ComponentGuard()
+        gClose.enter("closeDuringEnter") {
+            gClose.closed = true
+            assertTrue(gClose.entered)
+            assertTrue(gClose.closed)
+            assertEquals(ComponentGuard.FLAG_ENTERED or ComponentGuard.FLAG_CLOSED, gClose.stateFlags)
+        }
+        assertFalse(gClose.entered)
+        assertTrue(gClose.closed)
+        assertEquals(ComponentGuard.FLAG_CLOSED, gClose.stateFlags)
+        assertThrows<IllegalStateException> { gClose.checkUsable() }
+        assertThrows<IllegalStateException> { gClose.enter("afterClose") { } }
+
+        // failGuest cold path exception classification and single onPoison notification.
+        class HostBoom(msg: String) : IllegalArgumentException(msg)
+        val gHost = ComponentGuard()
+        var hostPoison = 0
+        val thrownHost = assertThrows<HostBoom> {
+            gHost.failGuest(HostImportException(HostBoom("host boom")), onPoison = { hostPoison++ })
+        }
+        assertEquals("host boom", thrownHost.message)
+        assertEquals(1, hostPoison)
+        assertThrows<ComponentTrapException> { gHost.checkUsable() }
+        // Already poisoned: second failGuest does not fire onPoison again.
+        assertThrows<ComponentTrapException> {
+            gHost.failGuest(ArithmeticException("/ by zero"), onPoison = { hostPoison++ })
+        }
+        assertEquals(1, hostPoison)
+
+        // HostValueException does not poison and does not call onPoison.
+        val gVal = ComponentGuard()
+        var valPoison = 0
+        val badArg = assertThrows<IllegalStateException> {
+            gVal.failGuest(HostValueException(IllegalStateException("bad val")), onPoison = { valPoison++ })
+        }
+        assertEquals("bad val", badArg.message)
+        assertEquals(0, valPoison)
+        assertEquals(0, gVal.stateFlags)
+        gVal.checkUsable()
+
+        // StackOverflowError and ComponentExitException through failGuest.
+        val gStack = ComponentGuard()
+        assertThrows<ComponentTrapException> { gStack.failGuest(StackOverflowError("stack")) }
+        assertTrue(gStack.poisoned?.isExit == false)
+
+        val gTrap = ComponentGuard()
+        val trap = ComponentTrapException("explicit trap")
+        assertSame(trap, assertThrows<ComponentTrapException> { gTrap.failGuest(trap) })
+        assertTrue(gTrap.poisoned?.isExit == false)
+
+        val gExit = ComponentGuard()
+        val exitEx = assertThrows<ComponentExitException> { gExit.failGuest(ComponentExitException(9)) }
+        assertEquals(9, exitEx.statusCode)
+        assertTrue(gExit.poisoned?.isExit == true)
+        assertTrue("already exited" in assertThrows<ComponentTrapException> { gExit.checkUsable() }.message!!)
+    }
+
+    @Test
     fun `PlanAsyncRules classifies sync adapter kinds and async indicators consistently`() {
         assertTrue(PlanAsyncRules.SYNC_ADAPTER_KINDS.containsAll(
             listOf("resource-transfer-own", "resource-transfer-borrow", "enter-sync-call", "exit-sync-call"),

@@ -493,4 +493,80 @@ class AotComponentBuildTest {
             assertTrue(exit != ExitCode.OK, "Expected compile failure for $name, but compiled cleanly")
         }
     }
+
+    @Test
+    fun `DirectAotComponentEmitter omits syncDepth and non-trapping flat lift guardGuest when unnecessary`(@TempDir dir: Path) {
+        // 1. Component without enter-sync-call (arithmetic) uses enterDirectNoSync / exitDirectNoSync and single guardGuest.
+        val arithOut = AotComponentBuild.run(
+            component = fixtures.resolve("arithmetic.wasm"),
+            componentName = "arithmetic",
+            packageName = "com.example.aot.emit.arith",
+            workDir = dir.resolve("arith"),
+        )
+        val arithComp = Files.readString(arithOut.kotlinDir.resolve("com/example/aot/emit/arith/ArithmeticComponent.kt"))
+        assertTrue("rt.enterDirectNoSync()" in arithComp, "Expected enterDirectNoSync in ArithmeticComponent:\n$arithComp")
+        assertTrue("rt.exitDirectNoSync()" in arithComp, "Expected exitDirectNoSync in ArithmeticComponent:\n$arithComp")
+        assertTrue("syncDepth" !in arithComp, "Unexpected syncDepth in ArithmeticComponent:\n$arithComp")
+        assertTrue("rt.enterDirect()" !in arithComp, "Unexpected enterDirect() in ArithmeticComponent:\n$arithComp")
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(arithComp, "add")).count())
+
+        // 2. Roundtrip exports: scalar/record/flags32 returns omit second guardGuest, while string/variant keep it.
+        val rtOut = AotComponentBuild.run(
+            component = fixtures.resolve("roundtrip.wasm"),
+            componentName = "roundtrip",
+            packageName = "com.example.aot.emit.rt",
+            workDir = dir.resolve("rt"),
+        )
+        val rtComp = Files.readString(rtOut.kotlinDir.resolve("com/example/aot/emit/rt/RoundtripComponent.kt"))
+        assertTrue("rt.enterDirectNoSync()" in rtComp)
+        assertTrue("syncDepth" !in rtComp)
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "echoU64")).count())
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "scale")).count())
+        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "describeCode")).count())
+        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "checkEven")).count())
+
+        // 3. Char lift retains second guardGuest, while scalar return omits it.
+        val abiOut = AotComponentBuild.run(
+            component = fixtures.resolve("abi-edge.wasm"),
+            componentName = "abi-edge",
+            packageName = "com.example.aot.emit.abi",
+            workDir = dir.resolve("abi"),
+        )
+        val abiComp = Files.readString(abiOut.kotlinDir.resolve("com/example/aot/emit/abi/AbiEdgeComponent.kt"))
+        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(abiComp, "charFrom")).count())
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(abiComp, "listLen")).count())
+
+        // 4. Component with enter-sync-call trampoline retains enterDirect() / exitDirect(syncDepth).
+        val syncCallDecomposed = dir.resolve("sync-call-decomposed")
+        Files.createDirectories(syncCallDecomposed)
+        val srcDir = componentsDir.resolve("arithmetic")
+        Files.copy(srcDir.resolve("core0.wasm"), syncCallDecomposed.resolve("core0.wasm"))
+        Files.copy(srcDir.resolve("wit.json"), syncCallDecomposed.resolve("wit.json"))
+        val origPlan = Files.readString(srcDir.resolve("plan.json"))
+        val syncCallPlan = origPlan.replace(
+            "\"trampolines\": []",
+            "\"trampolines\": [{ \"index\": 0, \"kind\": \"enter-sync-call\" }]",
+        )
+        assertTrue(origPlan != syncCallPlan)
+        Files.writeString(syncCallDecomposed.resolve("plan.json"), syncCallPlan)
+
+        val syncCallOut = AotComponentBuild.runFromDecomposed(
+            decomposedDir = syncCallDecomposed,
+            componentName = "arithmetic",
+            packageName = "com.example.aot.emit.synccall",
+            workDir = dir.resolve("synccall"),
+        )
+        val syncCallComp = Files.readString(syncCallOut.kotlinDir.resolve("com/example/aot/emit/synccall/ArithmeticComponent.kt"))
+        assertTrue("val syncDepth = rt.enterDirect()" in syncCallComp, "Expected enterDirect in sync-call component:\n$syncCallComp")
+        assertTrue("rt.exitDirect(syncDepth)" in syncCallComp, "Expected exitDirect(syncDepth) in sync-call component:\n$syncCallComp")
+        assertTrue("enterDirectNoSync" !in syncCallComp, "Unexpected enterDirectNoSync in sync-call component")
+    }
+
+    private fun extractFunBody(source: String, exportSuffix: String): String {
+        val m = Regex("""fun __export_\d+_${Regex.escape(exportSuffix)}\(""").find(source)
+        assertTrue(m != null, "Missing function '__export_*_$exportSuffix' in:\n$source")
+        val start = m.range.first
+        val nextOverride = source.indexOf("override fun ", start + 1)
+        return if (nextOverride >= 0) source.substring(start, nextOverride) else source.substring(start)
+    }
 }

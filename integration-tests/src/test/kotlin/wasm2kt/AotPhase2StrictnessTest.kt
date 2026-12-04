@@ -96,24 +96,31 @@ class AotPhase2StrictnessTest {
                     check(liftTrap && unusableAfter) { "liftTrap=${'$'}liftTrap, unusableAfter=${'$'}unusableAfter" }
                 }
 
-                // 1b. Guest lifting invalid UTF-8 string traps and poisons instance.
-                val s1b = openSession(AbiEdgeComponent, imports(world = { object : Imports { override fun ping() {} } }))
-                s1b.use { sess ->
-                    var utf8Trap = false
-                    var unusableAfter = false
-                    context(sess) {
-                        try {
-                            stringAt(0x100u, 3u)
-                        } catch (_: ComponentTrapException) {
-                            utf8Trap = true
+                // 1b. Guest lifting invalid UTF-8 string, variant/result discriminant, multi-slot option, and OOB list all trap and poison instance.
+                for ((label, op) in listOf<Pair<String, context(Session) () -> Unit>>(
+                    "utf8" to { stringAt(0x100u, 3u) },
+                    "variant_result" to { resultFrom(2u) },
+                    "multi_slot_option" to { optionFrom(2u) },
+                    "list_oob" to { listAt(0xFFFF_FFFCu, 4u) },
+                )) {
+                    val sLift = openSession(AbiEdgeComponent, imports(world = { object : Imports { override fun ping() {} } }))
+                    sLift.use { sess ->
+                        var trapped = false
+                        var unusableAfter = false
+                        context(sess) {
+                            try {
+                                op()
+                            } catch (_: ComponentTrapException) {
+                                trapped = true
+                            }
+                            try {
+                                charFrom(0x41u)
+                            } catch (e: ComponentTrapException) {
+                                unusableAfter = "unusable" in (e.message ?: "")
+                            }
                         }
-                        try {
-                            charFrom(0x41u)
-                        } catch (e: ComponentTrapException) {
-                            unusableAfter = "unusable" in (e.message ?: "")
-                        }
+                        check(trapped && unusableAfter) { "${'$'}label: trapped=${'$'}trapped, unusableAfter=${'$'}unusableAfter" }
                     }
-                    check(utf8Trap && unusableAfter) { "utf8Trap=${'$'}utf8Trap, unusableAfter=${'$'}unusableAfter" }
                 }
 
                 // 2. Re-entry during direct Phase 2 host import traps (may_enter) and poisons instance.
@@ -465,6 +472,45 @@ class AotPhase2StrictnessTest {
                         }
                         check(poisoned) { "Session must be poisoned after mapped re-entry trap" }
                     }
+                }
+                return "ok"
+            }
+            """,
+        )
+        assertEquals("ok", out)
+    }
+
+    @Test
+    fun `Phase 2 own resource lift trap poisons instance`(@TempDir tempDir: Path) {
+        val pkg = "com.example.aot.p2strict.resedge"
+        val out = buildCompileAndRun(
+            tempDir = tempDir,
+            fixtureName = "res-edge",
+            pkg = pkg,
+            harnessSource = """
+            package $pkg
+
+            import $pkg.exports.example.res_edge.api.*
+            import wasm2kt.runtime.ComponentTrapException
+
+            fun run(): String {
+                withSession(ResEdgeComponent) {
+                    val r = make(7u)
+                    var ownLiftTrap = false
+                    try {
+                        same(1u)
+                    } catch (_: ComponentTrapException) {
+                        ownLiftTrap = true
+                    }
+                    check(ownLiftTrap) { "Expected ComponentTrapException when lifting moved own handle" }
+                    var unusableAfter = false
+                    try {
+                        lastDropped()
+                    } catch (e: ComponentTrapException) {
+                        unusableAfter = "unusable" in (e.message ?: "")
+                    }
+                    check(unusableAfter) { "Session must be poisoned after own lift trap" }
+                    check(!r.isClosed)
                 }
                 return "ok"
             }

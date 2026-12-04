@@ -642,7 +642,43 @@ ART 上のバイト列および文字列ワークロード全体で実行時間�
 
 ---
 
-## 13. 再計測の手順
+## 13. AOT 定常呼び出し固定オーバーヘッド削減の実測結果
+
+[#215](https://github.com/chikoski/wasm-component-kotlin/issues/215) では、エクスポート呼び出しごとの固定処理を見直し、定常パスの分岐数とインライン展開バイトコード量を削減しました。
+
+採用した改善項目は以下のとおりです。
+
+* `ComponentGuard` の状態フラグ統合とコールドパス分離
+* `EnterSyncCall` 不在コンポーネント向けの `syncCallStack` 経路省略
+* 非トラップフラットリフトに対する第 2 の `rt.guardGuest` 削減
+* `AotComponentRuntime.guardGuest` の例外処理コールドパス分離
+
+状態管理では、`ComponentGuard` の `closed`、`poisoned`、および `entered` の状態を単一の整数ビットフラグ `stateFlags` へ統合し、入口判定を 1 分岐へまとめました。例外生成と例外分類は非インラインのコールドパスへ切り出し、終了時はビットマスク解除によって `FLAG_POISONED` と `FLAG_CLOSED` を保持します。合成コンポーネント用の `enter-sync-call` トランポリンを含まないコンポーネントでは、`DirectAotComponentEmitter` が `enterDirectNoSync` と `exitDirectNoSync` を出力し、`syncDepth` 変数と `cleanupSyncCalls` の呼び出しを省きます。さらに、結果がフラット 1 スロット以内かつトラップし得ないプリミティブや 32 ビット以下の `Flags`、およびそれらのみで構成される `Record` と `Tuple` では、戻り値リフト側の重複した `rt.guardGuest` を省略しました。`AotComponentRuntime.guardGuest` 自体も例外分類と `onPoison` 通知を非インラインの `failGuest` へ移し、呼び出し側へ展開されるバイトコードを最小の `try` と `catch` のみに縮小しています。
+
+### 13.1 Host JVM の前後比較
+
+Apple Silicon macOS 上の OpenJDK 21.0.13.0.2 において、同一コミット基準の実装前後で `:benchmarks:bench` の定常呼び出し時間を比較しました。Android エミュレーターおよび実機が接続されていない環境で計測したため、Android ART の実測値と R8 APK・DEX サイズの前後比較は本環境では未取得です。
+
+| ワークロード `aot/dsl` | 実装前 | 実装後 |
+| :--- | ---: | ---: |
+| `add(s32, s32)` | 14.5 ns | 14.2 ns |
+| `echo-name` 5 文字 | 55.8 ns | 48.9 ns |
+| `echo-bytes` 16 B | 41.7 ns | 41.9 ns |
+| `echo-bytes` 1 KiB | 70.8 ns | 73.6 ns |
+| `echo-bytes` 64 KiB | 2,501.4 ns | 2,813.0 ns |
+| `echo-blob` 1 KiB record | 204.1 ns | 203.9 ns |
+| `lcg-sum` 100 万回 | 300.93 µs | 356.37 µs |
+| `regex-count` 16 B | 41.22 µs | 41.69 µs |
+| `regex-count` 14 KiB | 185.85 µs | 169.30 µs |
+| `json-roundtrip` 13 KiB | 356.03 µs | 342.89 µs |
+| `sort-bytes` 64 KiB | 586.91 µs | 588.35 µs |
+| 連続 `grow` 1 から 256 ページ | 595.67 µs | 595.04 µs |
+
+Host JVM では HotSpot C2 がすでに多くの境界検査を最適化していたため、`add(s32, s32)` の中央値は `14.5 ns` から `14.2 ns` へ、最小値は `14.2 ns` から `13.4 ns` への推移にとどまりました。`echo-name` は `55.8 ns` から `48.9 ns` へ短縮した一方、`echo-bytes` 64 KiB や `lcg-sum` は実行ごとの計測揺らぎの範囲で前後しています。Android ART 上での定常呼び出し時間と R8 サイズへの効果確認は、エミュレーターまたは実機を用いた後続計測で評価します。
+
+---
+
+## 14. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可

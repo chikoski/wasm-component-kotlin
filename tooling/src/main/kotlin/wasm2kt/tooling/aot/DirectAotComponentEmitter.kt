@@ -68,6 +68,8 @@ internal class DirectAotComponentEmitter(
     private val model: AotWorldModel,
 ) {
     private val plan: BuildPlan = compiled.plan
+    private val hasEnterSyncCall: Boolean =
+        plan.trampolines.values.any { it is BuildTrampoline.Async && it.kind == "enter-sync-call" }
     private val objectName: String = ComponentCodegen.componentObjectName(componentName)
     private val codePointClass: ClassName = ClassName(packageName, "CodePoint")
 
@@ -498,7 +500,11 @@ internal class DirectAotComponentEmitter(
 
         val touchesRes = hasResources(exp.type.paramTypes) || hasResources(exp.type.results)
 
-        body.addStatement("val syncDepth = rt.enterDirect()")
+        if (hasEnterSyncCall) {
+            body.addStatement("val syncDepth = rt.enterDirect()")
+        } else {
+            body.addStatement("rt.enterDirectNoSync()")
+        }
         val cxVar = if (touchesRes) "cx" else null
         if (cxVar != null) {
             body.addStatement("val %L = rt.newResourceContext(%T.HOST_TO_GUEST)", cxVar, AbiDirection::class)
@@ -580,12 +586,19 @@ internal class DirectAotComponentEmitter(
             body.endControlFlow()
         }
 
+        val needsLiftGuard = exp.type.flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS ||
+            exp.type.results.any { !isNonTrappingFlatLiftType(it) }
         val resultVar = if (exp.type.results.isNotEmpty()) {
             val rv = fresh("result")
-            body.beginControlFlow("val %L = rt.guardGuest", rv)
-            val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
-            body.add("  ").add(liftedExpr).add("\n")
-            body.endControlFlow()
+            if (needsLiftGuard) {
+                body.beginControlFlow("val %L = rt.guardGuest", rv)
+                val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
+                body.add("  ").add(liftedExpr).add("\n")
+                body.endControlFlow()
+            } else {
+                val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
+                body.add("val %L = ", rv).add(liftedExpr).add("\n")
+            }
             rv
         } else {
             null
@@ -622,7 +635,11 @@ internal class DirectAotComponentEmitter(
         if (cxVar != null) {
             body.addStatement("%L.releaseLends()", cxVar)
         }
-        body.addStatement("rt.exitDirect(syncDepth)")
+        if (hasEnterSyncCall) {
+            body.addStatement("rt.exitDirect(syncDepth)")
+        } else {
+            body.addStatement("rt.exitDirectNoSync()")
+        }
         body.endControlFlow()
 
         if (wrapHostRes) {
@@ -1867,6 +1884,35 @@ internal class DirectAotComponentEmitter(
         from == CanonicalAbi.CoreType.I64 && to == CanonicalAbi.CoreType.F64 ->
             CodeBlock.builder().add("%T.i64ToF64(", DirectCanonicalAbi::class).add(expr).add(")").build()
         else -> error("Unsupported Canonical ABI flat uncoercion: $from -> $to")
+    }
+
+    private fun isNonTrappingFlatLiftType(t: WitType): Boolean = when (t) {
+        WitType.Bool,
+        WitType.S8,
+        WitType.U8,
+        WitType.S16,
+        WitType.U16,
+        WitType.S32,
+        WitType.U32,
+        WitType.S64,
+        WitType.U64,
+        WitType.F32,
+        WitType.F64,
+        -> true
+        is WitType.Flags -> t.names.size <= 32
+        is WitType.Record -> t.fields.all { isNonTrappingFlatLiftType(it.second) }
+        is WitType.Tuple -> t.types.all(::isNonTrappingFlatLiftType)
+        WitType.Char,
+        WitType.Str,
+        is WitType.ListOf,
+        is WitType.Variant,
+        is WitType.Own,
+        is WitType.Borrow,
+        is WitType.Stream,
+        is WitType.Future,
+        WitType.ErrorContext,
+        is WitType.Unsupported,
+        -> false
     }
 
     private fun hasResources(types: List<WitType>): Boolean = types.any(::hasResources)
