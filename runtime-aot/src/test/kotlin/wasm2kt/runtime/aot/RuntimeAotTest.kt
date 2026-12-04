@@ -1213,4 +1213,111 @@ class RuntimeAotTest {
         assertThrows<ComponentTrapException> { AotOps.loadI32Bounded(Int.MIN_VALUE, physical, logicalLen) }
         assertThrows<ComponentTrapException> { AotOps.storeI32Bounded(0x7000_0000, 1, physical, 0x7000_0000, logicalLen) }
     }
+
+    @Test
+    fun `AotComponentRuntime enterDirectNoSync and exitDirectNoSync enforce reentrancy, trap poison, close, and single onPoison`() {
+        var poisonNotifications = 0
+        val rt = object : AotComponentRuntime(emptyArray()) {
+            override fun onPoison() {
+                poisonNotifications++
+            }
+        }
+
+        // Normal call cycle leaves guard clean.
+        rt.enterDirectNoSync()
+        assertTrue(rt.guard.entered)
+        val value = rt.guardGuest { 40 + 2 }
+        assertEquals(42, value)
+        rt.exitDirectNoSync()
+        assertEquals(0, rt.guard.stateFlags)
+        assertEquals(0, poisonNotifications)
+
+        // Reentry via enterDirectNoSync traps, poisons, and calls onPoison once.
+        rt.enterDirectNoSync()
+        val reentryTrap = assertThrows<ComponentTrapException> {
+            try {
+                rt.enterDirectNoSync()
+            } finally {
+                rt.exitDirectNoSync()
+            }
+        }
+        assertTrue("reenter" in (reentryTrap.message ?: ""))
+        assertFalse(rt.guard.entered)
+        assertTrue(rt.guard.poisoned != null)
+        assertEquals(1, poisonNotifications)
+        assertThrows<ComponentTrapException> { rt.enterDirectNoSync() }
+        assertEquals(1, poisonNotifications)
+
+        // Trap via guardGuest poisons and calls onPoison once, preserved across exitDirectNoSync.
+        var trapPoisonCount = 0
+        val rtTrap = object : AotComponentRuntime(emptyArray()) {
+            override fun onPoison() {
+                trapPoisonCount++
+            }
+        }
+        rtTrap.enterDirectNoSync()
+        assertThrows<ComponentTrapException> {
+            try {
+                rtTrap.guardGuest {
+                    @Suppress("DIVISION_BY_ZERO")
+                    1 / 0
+                }
+            } finally {
+                rtTrap.exitDirectNoSync()
+            }
+        }
+        assertFalse(rtTrap.guard.entered)
+        assertTrue(rtTrap.guard.poisoned != null)
+        assertEquals(1, trapPoisonCount)
+        assertThrows<ComponentTrapException> { rtTrap.enterDirectNoSync() }
+        assertEquals(1, trapPoisonCount)
+
+        // Closing during an active call preserves closed across exitDirectNoSync and rejects subsequent entry.
+        var closePoisonCount = 0
+        val rtClose = object : AotComponentRuntime(emptyArray()) {
+            override fun onPoison() {
+                closePoisonCount++
+            }
+        }
+        rtClose.enterDirectNoSync()
+        try {
+            rtClose.close()
+            assertTrue(rtClose.guard.closed)
+            assertTrue(rtClose.guard.entered)
+        } finally {
+            rtClose.exitDirectNoSync()
+        }
+        assertFalse(rtClose.guard.entered)
+        assertTrue(rtClose.guard.closed)
+        assertEquals(0, closePoisonCount)
+        val closedErr = assertThrows<IllegalStateException> { rtClose.enterDirectNoSync() }
+        assertFalse(closedErr is ComponentTrapException)
+        assertEquals(0, closePoisonCount)
+
+        // enterDirect / exitDirect unwinds syncCallStack and preserves FLAG_POISONED across exitDirect.
+        var syncPoisonCount = 0
+        val rtSync = object : AotComponentRuntime(emptyArray()) {
+            override fun onPoison() {
+                syncPoisonCount++
+            }
+        }
+        val depth = rtSync.enterDirect()
+        assertEquals(0, depth)
+        rtSync.enterSyncCall()
+        assertThrows<ComponentTrapException> {
+            try {
+                rtSync.guardGuest {
+                    @Suppress("DIVISION_BY_ZERO")
+                    1 / 0
+                }
+            } finally {
+                rtSync.exitDirect(depth)
+            }
+        }
+        assertFalse(rtSync.guard.entered)
+        assertTrue(rtSync.guard.poisoned != null)
+        assertEquals(1, syncPoisonCount)
+        assertThrows<IllegalStateException> { rtSync.exitSyncCall() } // syncCallStack was unwound by exitDirect
+        assertThrows<ComponentTrapException> { rtSync.enterDirect() }
+    }
 }

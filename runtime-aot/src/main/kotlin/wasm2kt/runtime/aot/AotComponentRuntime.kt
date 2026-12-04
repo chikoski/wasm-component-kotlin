@@ -94,7 +94,7 @@ open class AotComponentRuntime(
 
     /** Wraps generated core module instantiation (`start` and active segments) in [ComponentGuard.guest]. */
     fun initComponent(block: () -> Unit) {
-        withHostResources { guard.guest(onPoison = ::onPoison) { block() } }
+        withHostResources { guardGuest { block() } }
     }
 
     fun registerResourceDtor(resource: Int, dtor: AotResourceDtor) {
@@ -106,26 +106,41 @@ open class AotComponentRuntime(
         return if (hr != null) hr.bind { block() } else block()
     }
 
+    private fun failEnterDirect(): Nothing = guard.failEnter(null, ::onPoison)
+
+    @PublishedApi
+    internal fun failGuest(e: Throwable): Nothing = guard.failGuest(e, ::onPoison)
+
     fun enterDirect(): Int {
-        guard.checkUsable()
-        if (guard.entered) {
-            guard.poison("Cannot reenter component instance: called while another call into it is in progress", ::onPoison)
-        }
-        guard.entered = true
+        if (guard.stateFlags != 0) failEnterDirect()
+        guard.stateFlags = ComponentGuard.FLAG_ENTERED
         return syncCallStack.size
     }
 
     fun exitDirect(syncDepth: Int) {
         cleanupSyncCalls(syncDepth)
-        guard.entered = false
+        guard.clearEntered()
     }
 
-    inline fun <T> guardGuest(block: () -> T): T = guard.guest(onPoison = ::onPoison, block = block)
+    fun enterDirectNoSync() {
+        if (guard.stateFlags != 0) failEnterDirect()
+        guard.stateFlags = ComponentGuard.FLAG_ENTERED
+    }
+
+    fun exitDirectNoSync() {
+        guard.clearEntered()
+    }
+
+    inline fun <T> guardGuest(block: () -> T): T = try {
+        block()
+    } catch (e: Throwable) {
+        failGuest(e)
+    }
 
     inline fun <T> guardHostImport(block: () -> T): T = guard.hostImport(block)
 
     inline fun runPostReturn(block: () -> Unit) {
-        guard.guest(onPoison = ::onPoison) { guard.withoutLeaving(block) }
+        guardGuest { guard.withoutLeaving(block) }
     }
 
     fun checkMayLeave(what: String) = guard.checkMayLeave(what, ::onPoison)
@@ -133,7 +148,7 @@ open class AotComponentRuntime(
     fun poison(message: String): Nothing = guard.poison(message, ::onPoison)
 
     fun alloc(mem: LinearMemory, realloc: AotRealloc, align: Int, size: Int): Int =
-        guard.guest(onPoison = ::onPoison) {
+        guardGuest {
             val ptr = guard.withoutLeaving { realloc.realloc(0, 0, align, size) }
             DirectCanonicalAbi.checkReallocResult(mem, ptr, align, size)
         }
@@ -184,7 +199,7 @@ open class AotComponentRuntime(
             guard.poison("Cannot reenter component instance: dropping resource handle $handle runs its destructor during another call", ::onPoison)
         }
         hostHandles.remove(handle)
-        withHostResources { guard.guest(onPoison = ::onPoison) { destroy(h.table, h.rep) } }
+        withHostResources { guardGuest { destroy(h.table, h.rep) } }
     }
 
     protected fun clearHostHandles() {
