@@ -55,9 +55,14 @@ WASM2KT_FIXTURES="$(pwd)/fixtures" cargo mutants --manifest-path decomposer/Carg
 # ベンチマーク（詳細は docs/explanation/performance.md）
 ./gradlew -Pwasm2kt.bench :benchmarks:bench
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped
+
+# Kotlin モジュール向けの試験的な Pitest 実行（#167 フェーズ 1）
+./gradlew :runtime-api:pitest
 ```
 
 `rust-bridge` と `decomposer` にはそれぞれ `.cargo/mutants.toml` を配置しています。FFI と JNI のエントリポイント群および `main` 関数を除外しつつ、変更差分の境界検査強度を確認できます。`cargo-mutants` が未インストールの環境では差分検査を省略して通常の検証へ進めます。固定のミューテーションスコアによる失敗ゲートは設けません。生き残った変異体はコードレビュー時のテスト補強判断に用います。
+
+Kotlin 側では、`:runtime-api` の純粋な同期クラス群に限定して Pitest を試験導入しています。`./gradlew :runtime-api:pitest` を実行すると `runtime-api/build/reports/pitest/` に HTML と XML のレポートが出力されます。`:runtime-api:check` には組み込んでおらず、スコア閾値による失敗ゲートも設けていません。計測結果と等価変異体の分析は [docs/notes/kotlin-pitest-phase1-evaluation.md](docs/notes/kotlin-pitest-phase1-evaluation.md) にまとめています。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は `jvm`・`decomposer`・`native`・`android`・`emulator` の 5 ジョブで構成されています。`decomposer` ジョブは、同梱の `dist/wasm2kt-decompose.wasm` とテスト用の分解結果が最新でない場合に失敗します。
 

@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-04。対象ブランチは `perf/215-aot-steady-call-overhead`。主な変更点は、[#215](https://github.com/chikoski/wasm-component-kotlin/issues/215) に基づく AOT 定常呼び出しの固定オーバーヘッド削減です。
+> 最終更新: 2026-12-13。対象ブランチは `chore/runtime-api-pitest-167`。主な変更点は、[#167](https://github.com/chikoski/wasm-component-kotlin/issues/167) に基づく `:runtime-api` への Pitest 試験導入とフェーズ 1 の計測およびテスト補強です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -128,6 +128,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* `:runtime-api` への Pitest 試験導入とフェーズ 1 の実測および境界テスト補強
 * `wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ `samples/android-wasi-fs` の追加
 * Android ART 上の `AOT` バックエンドにおける Kotlin・手書き WAT・Rust 製 Wasm コンポーネントのオーバーヘッド比較計測
 * 非同期および WASI 0.3 の AOT コンポーネントにおける R8 ワイヤ層除去の検討と ADR-0025 承認
@@ -154,6 +155,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#167](https://github.com/chikoski/wasm-component-kotlin/issues/167) のフェーズ 1 として、`:runtime-api` の `WitWire.kt`、`HostResources.kt`、および `Linker.kt` を対象に `info.solidsoft.pitest` `1.19.0` と PIT `1.30.2` を試験導入しました。`addJUnitPlatformLauncher = false` と `avoidCallsTo` の設定により、Gradle `9.9.3` と JUnit `6.1.3` 環境および設定キャッシュ上で約 10 秒から 16 秒で動作し、`:runtime-api:check` や公開 POM には影響しません。初期実測で見つかった境界・異常系のテスト不足に対して 11 件の単体テストを補強した結果、283 変異体のうち `KILLED` は 230 件から 265 件へ増え、純粋な等価変異体やコンパイラ生成ノイズは 7 件、例外メッセージを含めても 10 件にとどまりました。詳細とフェーズ 2 へ向けた条件整理は [kotlin-pitest-phase1-evaluation.md](notes/kotlin-pitest-phase1-evaluation.md) に記録しています。
 
 [#218](https://github.com/chikoski/wasm-component-kotlin/issues/218) では、`samples/android-wasi-fs` に `wasi:filesystem@0.3.0` の Android ストレージ統合を検証する独立プロジェクトを追加しました。アプリ内部に `AssetManager`、`res/raw`、ZIP アーカイブ、インメモリ、`ContentResolver` URI、SAF ドキュメントツリー、および `MediaStore` コレクション向けのカスタム `Descriptor` 群を配置し、`wasi03Imports` と生成済み `imports` の `base` オーバーロードで結合しています。あわせて共通の Rust 製 WASI 0.3 ゲストコンポーネント `wasi-fs-probe.wasm` を作成し、ホスト JVM ユニットテスト、`isMinifyEnabled = true` の R8 リリースビルド、および API 34 エミュレータ向け `connectedAndroidTest` と CI ワークフローへ組み込みました。この過程で判明した、ゲストから読み取り専用 `WasiPathDescriptor` へ `write-via-stream` を呼ぶ際に生じる `AsyncAbi.drain` の再入デッドロック検知も修正しています。手順は [samples/android-wasi-fs/README.md](../samples/android-wasi-fs/README.md) にまとめています。
 
@@ -277,5 +280,5 @@ QC レビュー（2026-10-31）で見つかったもの:
 | `docs/explanation/`（`architecture.md`、`build-pipeline.md`、`call-path.md`、`performance.md`） | 内部構造・ビルド順序・呼び出し経路・性能とサイズの計測結果 |
 | `CONTRIBUTING.md`、`CHANGELOG.md` | 開発手順・不変条件（人間向け）、および破壊的変更・主要変更の記録 |
 | `docs/adr/` | 設計判断の記録（追記のみ） |
-| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録 |
+| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ |
 | `docs/archive/`（`SPEC.md`、`SPEC_REVIEW.md`、`ANDROID_INTEGRATION_PLAN.md`、`CODE_REVIEW.md`、`TEST_PROPOSALS.md`） | 過去の記録（プロジェクト初期の仕様書・レビュー記録） |

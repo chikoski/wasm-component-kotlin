@@ -3,6 +3,8 @@ package wasm2kt.runtime
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -131,5 +133,19 @@ class LinkerTest {
 
         val colliding = ImportsFactory { Linker().apply { define("a:b/c#a", stringResult("dup")) } }
         assertThrows<IllegalArgumentException> { (sharedLinker + colliding).newLinker() }
+    }
+
+    @Test
+    fun `isDefined and hostFunction reflect registered handlers`() {
+        val linker = Linker()
+        assertFalse(linker.isDefined("a:b/c#f"))
+        assertNull(linker.hostFunction("a:b/c#f"))
+
+        linker.define("a:b/c#f", stringResult("ok"))
+        assertTrue(linker.isDefined("a:b/c#f"))
+        val fn = assertNotNull(linker.hostFunction("a:b/c#f"))
+        val out = WitWriter()
+        fn.call(WitWriter().toReader(), out)
+        assertEquals("ok", out.toReader().string())
     }
 }
