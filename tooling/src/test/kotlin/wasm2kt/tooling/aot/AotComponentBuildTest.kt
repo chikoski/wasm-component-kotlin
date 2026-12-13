@@ -120,6 +120,7 @@ class AotComponentBuildTest {
             "FuncType",
             "WitType",
             "canonical.CanonicalAbi",
+            "AotRealloc",
         )
         val forbiddenConstantPoolPrefixes = listOf(
             "kotlinx/serialization/",
@@ -133,6 +134,7 @@ class AotComponentBuildTest {
             "wasm2kt/runtime/ImportsFactory",
             "wasm2kt/runtime/aot/AotComponentBackend",
             "wasm2kt/runtime/aot/AotMappedImportBridge",
+            "wasm2kt/runtime/aot/AotRealloc",
             "wasm2kt/runtime/canonical/Lowerer",
             "wasm2kt/runtime/canonical/Lifter",
             "wasm2kt/runtime/canonical/CanonicalAbi;",
@@ -510,7 +512,7 @@ class AotComponentBuildTest {
         assertTrue("rt.enterDirect()" !in arithComp, "Unexpected enterDirect() in ArithmeticComponent:\n$arithComp")
         assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(arithComp, "add")).count())
 
-        // 2. Roundtrip exports: scalar/record/flags32 returns omit second guardGuest, while string/variant keep it.
+        // 2. Roundtrip exports consolidate call, lift, and post-return into a single guardGuest block.
         val rtOut = AotComponentBuild.run(
             component = fixtures.resolve("roundtrip.wasm"),
             componentName = "roundtrip",
@@ -522,10 +524,13 @@ class AotComponentBuildTest {
         assertTrue("syncDepth" !in rtComp)
         assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "echoU64")).count())
         assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "scale")).count())
-        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "describeCode")).count())
-        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "checkEven")).count())
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "describeCode")).count())
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(rtComp, "checkEven")).count())
+        // Roundtrip has unmapped host imports -> keeps withoutLeaving in __alloc_0, omits AotRealloc.
+        assertTrue("rt.guard.withoutLeaving" in rtComp, "Expected withoutLeaving in RoundtripComponent")
+        assertTrue("AotRealloc" !in rtComp, "Unexpected AotRealloc in RoundtripComponent")
 
-        // 3. Char lift retains second guardGuest, while scalar return omits it.
+        // 3. Char lift consolidates into a single guardGuest block alongside scalar returns.
         val abiOut = AotComponentBuild.run(
             component = fixtures.resolve("abi-edge.wasm"),
             componentName = "abi-edge",
@@ -533,8 +538,10 @@ class AotComponentBuildTest {
             workDir = dir.resolve("abi"),
         )
         val abiComp = Files.readString(abiOut.kotlinDir.resolve("com/example/aot/emit/abi/AbiEdgeComponent.kt"))
-        assertEquals(2, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(abiComp, "charFrom")).count())
+        assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(abiComp, "charFrom")).count())
         assertEquals(1, Regex("""rt\.guardGuest\b""").findAll(extractFunBody(abiComp, "listLen")).count())
+        assertTrue("rt.guard.withoutLeaving" in abiComp, "Expected withoutLeaving in AbiEdgeComponent")
+        assertTrue("AotRealloc" !in abiComp, "Unexpected AotRealloc in AbiEdgeComponent")
 
         // 4. Component with enter-sync-call trampoline retains enterDirect() / exitDirect(syncDepth).
         val syncCallDecomposed = dir.resolve("sync-call-decomposed")
@@ -560,13 +567,118 @@ class AotComponentBuildTest {
         assertTrue("val syncDepth = rt.enterDirect()" in syncCallComp, "Expected enterDirect in sync-call component:\n$syncCallComp")
         assertTrue("rt.exitDirect(syncDepth)" in syncCallComp, "Expected exitDirect(syncDepth) in sync-call component:\n$syncCallComp")
         assertTrue("enterDirectNoSync" !in syncCallComp, "Unexpected enterDirectNoSync in sync-call component")
+        assertTrue("withoutLeaving" !in syncCallComp, "Unexpected withoutLeaving when only enter-sync-call exists")
+    }
+
+    @Test
+    fun `DirectAotComponentEmitter eliminates AotRealloc, packPtrLen, withoutLeaving, and duplicate guardGuest when unnecessary`(@TempDir dir: Path) {
+        // 1. Components without host imports or resource intrinsics omit AotRealloc, packPtrLen,
+        //    withoutLeaving, and duplicate guardGuest blocks, using static __alloc_0 instead.
+        for ((name, wasmFile, pkg) in listOf(
+            Triple("types", "types.wasm", "com.example.aot.noleave.types"),
+            Triple("overhead-wat", "overhead-wat.wasm", "com.example.aot.noleave.ow"),
+            Triple("overhead-rust", "overhead-rust.wasm", "com.example.aot.noleave.or"),
+        )) {
+            val workDir = dir.resolve(name)
+            val out = AotComponentBuild.run(
+                component = fixtures.resolve(wasmFile),
+                componentName = name,
+                packageName = pkg,
+                workDir = workDir,
+            )
+            val compName = wasm2kt.tooling.ComponentCodegen.componentObjectName(name)
+            val compFile = out.kotlinDir.resolve("${pkg.replace('.', '/')}/$compName.kt")
+            val src = Files.readString(compFile)
+            for (forbidden in listOf(
+                "AotRealloc",
+                "realloc_0",
+                "packPtrLen",
+                "withoutLeaving",
+                "rt.lowerString",
+                "rt.lowerByteArray",
+                "rt.runPostReturn",
+                "rt.alloc(",
+            )) {
+                assertTrue(forbidden !in src, "$name: unexpected '$forbidden' in $compFile")
+            }
+            assertTrue("private fun __alloc_0(" in src, "$name: expected private fun __alloc_0 in $compFile")
+            val exportMatches = Regex("""override fun __export_\d+_([A-Za-z0-9_]+)\(""").findAll(src).toList()
+            assertTrue(exportMatches.isNotEmpty(), "$name: expected export methods")
+            for (m in exportMatches) {
+                val body = extractFunBody(src, m.groupValues[1])
+                assertEquals(
+                    1,
+                    Regex("""rt\.guardGuest\b""").findAll(body).count(),
+                    "$name.${m.groupValues[1]} must have exactly 1 rt.guardGuest:\n$body",
+                )
+            }
+            val compiledKtDir = workDir.resolve("compiled-kotlin")
+            val ktFiles = walkFiles(out.kotlinDir).filter { it.name.endsWith(".kt") }
+            compileKotlin(ktFiles, out.classesDir, compiledKtDir)
+            for (cls in walkFiles(compiledKtDir).filter { it.name.endsWith(".class") }) {
+                for (entry in readConstantPoolUtf8s(Files.readAllBytes(cls))) {
+                    assertTrue(
+                        "wasm2kt/runtime/aot/AotRealloc" !in entry,
+                        "$name: class $cls constant pool unexpectedly references AotRealloc: $entry",
+                    )
+                }
+            }
+        }
+
+        // 2. Component with ResourceNew intrinsic (and no LowerImport) retains withoutLeaving in __alloc_0 and post-return.
+        val resOnlyDecomposed = dir.resolve("res-only-decomposed")
+        Files.createDirectories(resOnlyDecomposed)
+        val typesSrc = componentsDir.resolve("types")
+        Files.copy(typesSrc.resolve("core0.wasm"), resOnlyDecomposed.resolve("core0.wasm"))
+        Files.copy(typesSrc.resolve("wit.json"), resOnlyDecomposed.resolve("wit.json"))
+        val typesPlan = Files.readString(typesSrc.resolve("plan.json"))
+        val resOnlyPlan = typesPlan
+            .replace(
+                "\"trampolines\": []",
+                "\"trampolines\": [{ \"index\": 0, \"kind\": \"resource-new\", \"table\": 0 }]",
+            )
+            .replace(
+                "\"resourceTables\": []",
+                "\"resourceTables\": [{ \"index\": 0, \"resource\": 0, \"imported\": false, \"abstract\": false, \"instance\": 0 }]",
+            )
+        assertTrue(typesPlan != resOnlyPlan)
+        Files.writeString(resOnlyDecomposed.resolve("plan.json"), resOnlyPlan)
+        val resOnlyOut = AotComponentBuild.runFromDecomposed(
+            decomposedDir = resOnlyDecomposed,
+            componentName = "types",
+            packageName = "com.example.aot.resonly",
+            workDir = dir.resolve("res-only"),
+        )
+        val resOnlySrc = Files.readString(resOnlyOut.kotlinDir.resolve("com/example/aot/resonly/TypesComponent.kt"))
+        val allocStart = resOnlySrc.indexOf("private fun __alloc_0(")
+        assertTrue(allocStart >= 0, "Expected __alloc_0 in TypesComponent")
+        val allocNext = Regex("""\n\s*(?:override|private)\s+fun\s+""").find(resOnlySrc, allocStart + 1)
+        val allocBody = if (allocNext != null) resOnlySrc.substring(allocStart, allocNext.range.first) else resOnlySrc.substring(allocStart)
+        assertTrue("rt.guard.withoutLeaving" in allocBody, "Expected withoutLeaving in __alloc_0:\n$allocBody")
+        val echoNameBody = extractFunBody(resOnlySrc, "echoName")
+        assertTrue("rt.guard.withoutLeaving" in echoNameBody, "Expected withoutLeaving in post-return of echoName:\n$echoNameBody")
+        assertTrue("AotRealloc" !in resOnlySrc, "Unexpected AotRealloc without mapped imports")
+
+        // 3. Component with mapped ADR-0014 imports retains AotRealloc wiring and withoutLeaving.
+        val mappedOut = AotComponentBuild.runFromDecomposed(
+            decomposedDir = componentsDir.resolve("same-name"),
+            componentName = "same-name",
+            packageName = "com.example.aot.mapped",
+            workDir = dir.resolve("mapped"),
+            interfaceMappings = mapOf("example:http/types@0.1.0" to "com.example.mapped.http"),
+        )
+        val mappedSrc = Files.readString(mappedOut.kotlinDir.resolve("com/example/aot/mapped/SameNameComponent.kt"))
+        assertTrue("AotRealloc" in mappedSrc, "Expected AotRealloc when mapped imports exist")
+        assertTrue("realloc_0 = AotRealloc" in mappedSrc, "Expected realloc_0 lambda when mapped imports exist")
+        assertTrue(".realloc = realloc_0" in mappedSrc, "Expected opt.realloc = realloc_0 wiring")
+        assertTrue("rt.guard.withoutLeaving" in mappedSrc, "Expected withoutLeaving when mapped imports exist")
     }
 
     private fun extractFunBody(source: String, exportSuffix: String): String {
         val m = Regex("""fun __export_\d+_${Regex.escape(exportSuffix)}\(""").find(source)
         assertTrue(m != null, "Missing function '__export_*_$exportSuffix' in:\n$source")
         val start = m.range.first
-        val nextOverride = source.indexOf("override fun ", start + 1)
-        return if (nextOverride >= 0) source.substring(start, nextOverride) else source.substring(start)
+        val nextMember = Regex("""\n\s*(?:override|private)\s+fun\s+""").find(source, start + 1)
+        return if (nextMember != null) source.substring(start, nextMember.range.first) else source.substring(start)
     }
 }

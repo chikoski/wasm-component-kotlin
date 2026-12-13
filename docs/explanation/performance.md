@@ -678,7 +678,50 @@ Host JVM では HotSpot C2 がすでに多くの境界検査を最適化して�
 
 ---
 
-## 14. 再計測の手順
+## 14. `wit-bindgen` 境界の `cabi_realloc` 直接呼び出しと `guardGuest` 統合の実測結果
+
+[#217](https://github.com/chikoski/wasm-component-kotlin/issues/217) では、ホスト側の静的配線コード生成器である `DirectAotComponentEmitter` に対して境界呼び出しの最適化を実施しました。対象は `cabi_realloc` 呼び出し経路、`guardGuest` の展開構造、および `mayLeave` 遷移制御の 3 点です。
+
+実装した変更項目は以下のとおりです。
+
+* `cabi_realloc` の直接静的呼び出し化と未使用 `AotRealloc` ラッパーの除去
+* エクスポート呼び出しにおける `guardGuest` ブロックの統合
+* ホスト離脱不能コンポーネントに対する `mayLeave` 遷移の省略
+
+1 つ目の改善では、`BuildInitializer.ExtractRealloc` からプライベート補助関数 `__alloc_<idx>` を生成し、`cabi_realloc` を静的に直接呼び出す形へ改めました。従来の `realloc_N: AotRealloc` フィールドとラムダ生成は、ADR-0014 のマップ済み import を持つコンポーネントのみへ限定しています。さらに文字列とバイト列のローワリングでは、ビルド時に確定する文字列エンコーディングへ特化し、`packPtrLen` による 64 ビットパックと実行時エンコーディング分岐を取り除きました。なお、`cabi_realloc` 内部での `memory.grow` による配列差し替えを反映するため、`mem.backingArray()` は `__alloc_<idx>` の呼び出し完了後に取得しています。
+
+2 つ目の改善では、`buildDirectExportFun` 内のエクスポート本体呼び出し、`checkBorrowsDropped`、所有ハンドル移動マーク、戻り値リフティング、および `post-return` 実行を単一の `rt.guardGuest` ブロックへ統合しました。ホスト引数側の検証である `measureUtf8` や `checkLowerListLength`、`lowerChar`、および `checkLowerFlags*` は引き続き `guardGuest` の外に配置しています。これにより不正なホスト引数はインスタンスをポイズンせず、一方で戻り値リフティングと `post-return` に重複していた `try` と `catch` の例外テーブルを削減しました。
+
+3 つ目の改善では、ホスト離脱を行い得るトランポリン群およびマップ済み import の有無からビルド時に `canLeave` を判定する仕組みを導入しました。対象は `LowerImport`、`ResourceNew`、`ResourceDrop`、および `enter-sync-call` と `exit-sync-call` 以外の `Async` です。これらを持たないコンポーネントでは `__alloc_<idx>` と `post-return` の周囲から `rt.guard.withoutLeaving` のフィールド書き換えと `try` および `finally` を省いています。離脱経路を持つコンポーネントでは従来どおり `withoutLeaving` を維持します。
+
+### 14.1 Host JVM と R8 リリースサイズの前後比較
+
+Apple Silicon macOS 上の OpenJDK 21.0.13.0.2 において、同一コミット基準の実装前後で `:benchmarks:bench` と `measure-overhead-r8-size.sh` を計測しました。本環境には Android エミュレーターおよび実機が接続されていないため、Android ART 上での定常呼び出し時間と初回起動時間の前後比較は未実施です。
+
+| ワークロード `aot/dsl` | 実装前 | 実装後 |
+| :--- | ---: | ---: |
+| `add(s32, s32)` | 13.9 ns | 14.8 ns |
+| `echo-name` 5 文字 | 52.2 ns | 46.3 ns |
+| `echo-bytes` 16 B | 41.9 ns | 40.5 ns |
+| `echo-bytes` 1 KiB | 80.0 ns | 69.1 ns |
+| `echo-bytes` 64 KiB | 2,797.6 ns | 2,533.1 ns |
+| `echo-blob` 1 KiB record | 206.5 ns | 202.3 ns |
+
+Host JVM 上の `aot/dsl` では、`echo-name` の中央値が `52.2 ns` から `46.3 ns` へ、`echo-bytes` 1 KiB が `80.0 ns` から `69.1 ns` へ、`echo-bytes` 64 KiB が `2,797.6 ns` から `2,533.1 ns` へ短縮しました。`echo-blob` も `206.5 ns` から `202.3 ns` へ、`echo-bytes` 16 B も `41.9 ns` から `40.5 ns` へ推移しています。一方、整数のみの `add` は `13.9 ns` から `14.8 ns` となり、おおむね横ばいの結果でした。
+
+Android R8 縮小後のリリースサイズ比較は以下のとおりです。
+
+| 構成 | APK 前 | APK 後 | DEX 前 | DEX 後 | クラス 前 | クラス 後 | メソッド 前 | メソッド 後 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 20,870 B | 20,870 B | 2,604 B | 2,604 B | 1 件 | 1 件 | 22 件 | 22 件 |
+| `wat-aot` | 29,275 B | 29,043 B | 16,604 B | 16,240 B | 16 件 | 15 件 | 119 件 | 117 件 |
+| `rust-aot` | 41,128 B | 41,080 B | 37,496 B | 37,096 B | 20 件 | 19 件 | 177 件 | 176 件 |
+
+R8 縮小後の結果では、`AotRealloc` ラムダクラスの除去により `wat-aot` と `rust-aot` の双方で DEX クラス数が 1 件減少し、メソッド数も `wat-aot` で 2 件、`rust-aot` で 1 件減りました。非圧縮 DEX サイズは `wat-aot` で 364 B、`rust-aot` で 400 B 縮小しています。APK 全体のサイズは `wat-aot` で 232 B、`rust-aot` で 48 B の減少となりました。なお、`wire_classes` と `meta_or_plan` はいずれも前後とも 0 件を維持しています。
+
+---
+
+## 15. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可

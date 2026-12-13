@@ -77,6 +77,28 @@ internal class DirectAotComponentEmitter(
         .filterIsInstance<BuildInitializer.ExtractPostReturn>()
         .associate { it.index to it.def }
 
+    private val reallocDefs: Map<Int, BuildCoreDef> = plan.initializers
+        .filterIsInstance<BuildInitializer.ExtractRealloc>()
+        .associate { it.index to it.def }
+
+    private val canLeave: Boolean = model.hasMappedImports ||
+        plan.trampolines.values.any { tr ->
+            tr is BuildTrampoline.LowerImport ||
+                tr is BuildTrampoline.ResourceNew ||
+                tr is BuildTrampoline.ResourceDrop ||
+                (tr is BuildTrampoline.Async && tr.kind != "enter-sync-call" && tr.kind != "exit-sync-call")
+        }
+
+    private val usedAllocIndices = LinkedHashSet<Int>()
+
+    private fun allocFunName(reallocIndex: Int): String {
+        check(reallocIndex in reallocDefs) {
+            "Missing ExtractRealloc initializer for realloc index $reallocIndex"
+        }
+        usedAllocIndices.add(reallocIndex)
+        return "__alloc_$reallocIndex"
+    }
+
     private val mappedBridgeFuncTypeIds: Map<Int, Int>
     private val mappedFuncTypePool: FuncTypePool?
 
@@ -253,10 +275,10 @@ internal class DirectAotComponentEmitter(
         for (em in plan.initializers.filterIsInstance<BuildInitializer.ExtractMemory>().distinctBy { it.index }) {
             inst.addProperty(PropertySpec.builder("mem_${em.index}", LinearMemory::class, KModifier.PRIVATE).mutable(true).addModifiers(KModifier.LATEINIT).build())
         }
-        for (er in plan.initializers.filterIsInstance<BuildInitializer.ExtractRealloc>().distinctBy { it.index }) {
-            inst.addProperty(PropertySpec.builder("realloc_${er.index}", AotRealloc::class, KModifier.PRIVATE).mutable(true).addModifiers(KModifier.LATEINIT).build())
-        }
         if (model.hasMappedImports) {
+            for (er in plan.initializers.filterIsInstance<BuildInitializer.ExtractRealloc>().distinctBy { it.index }) {
+                inst.addProperty(PropertySpec.builder("realloc_${er.index}", AotRealloc::class, KModifier.PRIVATE).mutable(true).addModifiers(KModifier.LATEINIT).build())
+            }
             for (ep in plan.initializers.filterIsInstance<BuildInitializer.ExtractPostReturn>().distinctBy { it.index }) {
                 inst.addProperty(PropertySpec.builder("postReturn_${ep.index}", AotPostReturn::class, KModifier.PRIVATE).mutable(true).addModifiers(KModifier.LATEINIT).build())
             }
@@ -306,6 +328,10 @@ internal class DirectAotComponentEmitter(
             inst.addFunction(buildDirectExportFun(exp, binding))
         }
 
+        for (rIdx in usedAllocIndices.sorted()) {
+            inst.addFunction(buildAllocHelperFun(rIdx, reallocDefs.getValue(rIdx)))
+        }
+
         if (model.hasGuestResources) {
             val dropBuilder = FunSpec.builder("__dropResource")
                 .addModifiers(KModifier.OVERRIDE)
@@ -345,19 +371,19 @@ internal class DirectAotComponentEmitter(
                 }
             }
             is BuildInitializer.ExtractRealloc -> {
-                body.beginControlFlow("realloc_%L = %T { oldPtr, oldSize, align, newSize ->", init.index, AotRealloc::class)
-                val params = listOf(CodeBlock.of("oldPtr"), CodeBlock.of("oldSize"), CodeBlock.of("align"), CodeBlock.of("newSize"))
-                planHelper.emitDefInvocation(
-                    out = body,
-                    def = init.def,
-                    paramExprs = params,
-                    paramTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.params,
-                    resultTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.results,
-                    rawArgsVar = null,
-                    returnStyle = AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
-                )
-                body.endControlFlow()
                 if (model.hasMappedImports) {
+                    body.beginControlFlow("realloc_%L = %T { oldPtr, oldSize, align, newSize ->", init.index, AotRealloc::class)
+                    val params = listOf(CodeBlock.of("oldPtr"), CodeBlock.of("oldSize"), CodeBlock.of("align"), CodeBlock.of("newSize"))
+                    planHelper.emitDefInvocation(
+                        out = body,
+                        def = init.def,
+                        paramExprs = params,
+                        paramTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.params,
+                        resultTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.results,
+                        rawArgsVar = null,
+                        returnStyle = AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
+                    )
+                    body.endControlFlow()
                     for ((optIdx, opt) in plan.options.entries.sortedBy { it.key }) {
                         if (opt.realloc == init.index) {
                             body.addStatement("opt_%L.realloc = realloc_%L", optIdx, init.index)
@@ -526,7 +552,7 @@ internal class DirectAotComponentEmitter(
         }
         val lowerCtx = AbiEmitContext(
             memExpr = opt.memory?.let { "mem_$it" },
-            reallocExpr = opt.realloc?.let { "realloc_$it" },
+            reallocIndex = opt.realloc,
             encoding = opt.stringEncoding,
             exportCtx = true,
             cxVar = cxVar,
@@ -562,10 +588,21 @@ internal class DirectAotComponentEmitter(
 
         val coreResultTypes = planHelper.defCoreResultTypes(exp.func)
         val coreRetVar = if (coreResultTypes.isEmpty()) null else fresh("coreRet")
-        if (coreRetVar != null) {
-            body.add("val %L = ", coreRetVar)
+        val resultVar = if (exp.type.results.isNotEmpty()) fresh("result") else null
+
+        if (resultVar != null) {
+            body.beginControlFlow("val %L = rt.guardGuest", resultVar)
+        } else {
+            body.beginControlFlow("rt.guardGuest")
         }
-        body.beginControlFlow("rt.guardGuest")
+
+        if (coreRetVar != null) {
+            if (exp.func is BuildCoreDef.Export) {
+                body.add("val %L = ", coreRetVar)
+            } else {
+                body.beginControlFlow("val %L = run", coreRetVar)
+            }
+        }
         planHelper.emitDefInvocation(
             out = body,
             def = exp.func,
@@ -575,7 +612,9 @@ internal class DirectAotComponentEmitter(
             rawArgsVar = null,
             returnStyle = if (coreRetVar == null) AotPlanEmissionHelper.ReturnStyle.UNIT_STMT else AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
         )
-        body.endControlFlow()
+        if (coreRetVar != null && exp.func !is BuildCoreDef.Export) {
+            body.endControlFlow()
+        }
 
         if (cxVar != null) {
             body.addStatement("%L.checkBorrowsDropped()", cxVar)
@@ -586,44 +625,21 @@ internal class DirectAotComponentEmitter(
             body.endControlFlow()
         }
 
-        val needsLiftGuard = exp.type.flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS ||
-            exp.type.results.any { !isNonTrappingFlatLiftType(it) }
-        val resultVar = if (exp.type.results.isNotEmpty()) {
-            val rv = fresh("result")
-            if (needsLiftGuard) {
-                body.beginControlFlow("val %L = rt.guardGuest", rv)
-                val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
-                body.add("  ").add(liftedExpr).add("\n")
-                body.endControlFlow()
+        if (resultVar != null) {
+            val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
+            if (opt.postReturn != null) {
+                val liftedVar = fresh("lifted")
+                body.add("val %L = ", liftedVar).add(liftedExpr).add("\n")
+                emitPostReturnCall(body, opt.postReturn, coreRetVar)
+                body.addStatement("%L", liftedVar)
             } else {
-                val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
-                body.add("val %L = ", rv).add(liftedExpr).add("\n")
+                body.add(liftedExpr).add("\n")
             }
-            rv
-        } else {
-            null
+        } else if (opt.postReturn != null) {
+            emitPostReturnCall(body, opt.postReturn, coreRetVar)
         }
 
-        opt.postReturn?.let { prIdx ->
-            val prDef = postReturnDefs.getValue(prIdx)
-            val prParamTypes = planHelper.defCoreParamTypes(prDef)
-            val prArgs = when {
-                prParamTypes.isEmpty() -> emptyList()
-                coreRetVar != null -> listOf(CodeBlock.of("%L", coreRetVar))
-                else -> error("post_return expects args but export had no core return")
-            }
-            body.beginControlFlow("rt.runPostReturn")
-            planHelper.emitDefInvocation(
-                out = body,
-                def = prDef,
-                paramExprs = prArgs,
-                paramTypes = prParamTypes,
-                resultTypes = emptyList(),
-                rawArgsVar = null,
-                returnStyle = AotPlanEmissionHelper.ReturnStyle.UNIT_STMT,
-            )
-            body.endControlFlow()
-        }
+        body.endControlFlow()
 
         if (wrapHostRes) {
             if (resultVar != null) body.addStatement("%L", resultVar) else body.addStatement("Unit")
@@ -648,6 +664,82 @@ internal class DirectAotComponentEmitter(
         return builder.addCode(body.build()).build()
     }
 
+    private fun buildAllocHelperFun(reallocIndex: Int, def: BuildCoreDef): FunSpec {
+        val builder = FunSpec.builder("__alloc_$reallocIndex")
+            .addModifiers(KModifier.PRIVATE)
+            .addParameter("mem", LinearMemory::class)
+            .addParameter("align", INT)
+            .addParameter("size", INT)
+            .returns(INT)
+        val body = CodeBlock.builder()
+        body.beginControlFlow("return rt.guardGuest")
+        val params = listOf(CodeBlock.of("0"), CodeBlock.of("0"), CodeBlock.of("align"), CodeBlock.of("size"))
+        if (canLeave) {
+            body.beginControlFlow("val ptr = rt.guard.withoutLeaving")
+            planHelper.emitDefInvocation(
+                out = body,
+                def = def,
+                paramExprs = params,
+                paramTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.params,
+                resultTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.results,
+                rawArgsVar = null,
+                returnStyle = AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
+            )
+            body.endControlFlow()
+        } else if (def is BuildCoreDef.Export) {
+            body.add("val ptr = ")
+            planHelper.emitDefInvocation(
+                out = body,
+                def = def,
+                paramExprs = params,
+                paramTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.params,
+                resultTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.results,
+                rawArgsVar = null,
+                returnStyle = AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
+            )
+        } else {
+            body.beginControlFlow("val ptr = run")
+            planHelper.emitDefInvocation(
+                out = body,
+                def = def,
+                paramExprs = params,
+                paramTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.params,
+                resultTypes = AotPlanEmissionHelper.REALLOC_IR_TYPE.results,
+                rawArgsVar = null,
+                returnStyle = AotPlanEmissionHelper.ReturnStyle.SCALAR_OR_UNIT,
+            )
+            body.endControlFlow()
+        }
+        body.addStatement("%T.checkReallocResult(mem, ptr, align, size)", DirectCanonicalAbi::class)
+        body.endControlFlow()
+        return builder.addCode(body.build()).build()
+    }
+
+    private fun emitPostReturnCall(body: CodeBlock.Builder, prIdx: Int, coreRetVar: String?) {
+        val prDef = postReturnDefs.getValue(prIdx)
+        val prParamTypes = planHelper.defCoreParamTypes(prDef)
+        val prArgs = when {
+            prParamTypes.isEmpty() -> emptyList()
+            coreRetVar != null -> listOf(CodeBlock.of("%L", coreRetVar))
+            else -> error("post_return expects args but export had no core return")
+        }
+        if (canLeave) {
+            body.beginControlFlow("rt.guard.withoutLeaving")
+        }
+        planHelper.emitDefInvocation(
+            out = body,
+            def = prDef,
+            paramExprs = prArgs,
+            paramTypes = prParamTypes,
+            resultTypes = emptyList(),
+            rawArgsVar = null,
+            returnStyle = AotPlanEmissionHelper.ReturnStyle.UNIT_STMT,
+        )
+        if (canLeave) {
+            body.endControlFlow()
+        }
+    }
+
     private fun emitLowerExportParams(
         out: CodeBlock.Builder,
         exp: BuildPlanExport,
@@ -659,9 +751,9 @@ internal class DirectAotComponentEmitter(
         if (exp.type.flatParamCount > CanonicalAbi.MAX_FLAT_PARAMS) {
             val tuple = exp.type.paramTuple
             val mem = ctx.requireMemory()
-            val realloc = ctx.requireRealloc()
+            val allocFn = allocFunName(ctx.requireReallocIndex())
             val ptrVar = fresh("paramPtr")
-            out.addStatement("val %L = rt.alloc(%L, %L, %L, %L)", ptrVar, mem, realloc, tuple.align, tuple.size)
+            out.addStatement("val %L = %L(%L, %L, %L)", ptrVar, allocFn, mem, tuple.align, tuple.size)
             var off = 0
             for (i in paramTypes.indices) {
                 val pt = paramTypes[i]
@@ -769,7 +861,7 @@ internal class DirectAotComponentEmitter(
         val opt = plan.options.getValue(tr.options)
         val ctx = AbiEmitContext(
             memExpr = opt.memory?.let { "mem_$it" },
-            reallocExpr = opt.realloc?.let { "realloc_$it" },
+            reallocIndex = opt.realloc,
             encoding = opt.stringEncoding,
             exportCtx = false,
             cxVar = cxVar,
@@ -942,30 +1034,76 @@ internal class DirectAotComponentEmitter(
             WitType.U64 -> listOf(CodeBlock.builder().add("(").add(expr).add(").toLong()").build())
             WitType.F32 -> listOf(CodeBlock.builder().add("%T.lowerF32(", DirectCanonicalAbi::class).add(expr).add(")").build())
             WitType.F64 -> listOf(CodeBlock.builder().add("%T.lowerF64(", DirectCanonicalAbi::class).add(expr).add(")").build())
-            WitType.Char -> listOf(CodeBlock.builder().add("%T.lowerChar((", DirectCanonicalAbi::class).add(expr).add(").value)").build())
+            WitType.Char -> {
+                val charVar = fresh("char")
+                out.add("val %L = %T.lowerChar((", charVar, DirectCanonicalAbi::class).add(expr).add(").value)\n")
+                listOf(CodeBlock.of("%L", charVar))
+            }
             WitType.Str -> {
                 val mem = ctx.requireMemory()
-                val realloc = ctx.requireRealloc()
-                val packed = fresh("str")
-                out.add("val %L = rt.lowerString(%L, %L, %T.%L, ", packed, mem, realloc, StringEncoding::class, ctx.encoding.name)
-                    .add(expr).add(")\n")
-                listOf(
-                    CodeBlock.of("%L.toInt()", packed),
-                    CodeBlock.of("(%L ushr 32).toInt()", packed),
-                )
+                val allocFn = allocFunName(ctx.requireReallocIndex())
+                val strVar = fresh("str")
+                out.add("val %L = ", strVar).add(expr).add("\n")
+                when (ctx.encoding) {
+                    StringEncoding.UTF8 -> {
+                        val lenVar = fresh("strLen")
+                        val ptrVar = fresh("strPtr")
+                        out.addStatement("val %L = %T.measureUtf8(%L)", lenVar, DirectCanonicalAbi::class, strVar)
+                        out.addStatement("val %L = %L(%L, 1, %L)", ptrVar, allocFn, mem, lenVar)
+                        out.beginControlFlow("if (%L > 0)", lenVar)
+                        out.addStatement("%T.encodeUtf8Into(%L, %L.backingArray(), %L)", DirectCanonicalAbi::class, strVar, mem, ptrVar)
+                        out.endControlFlow()
+                        listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", lenVar))
+                    }
+                    StringEncoding.UTF16 -> {
+                        val byteLenVar = fresh("strByteLen")
+                        val ptrVar = fresh("strPtr")
+                        out.addStatement("val %L = %T.measureUtf16(%L)", byteLenVar, DirectCanonicalAbi::class, strVar)
+                        out.addStatement("val %L = %L(%L, 2, %L)", ptrVar, allocFn, mem, byteLenVar)
+                        out.beginControlFlow("if (%L > 0)", byteLenVar)
+                        out.addStatement("%T.encodeUtf16LeInto(%L, %L.backingArray(), %L)", DirectCanonicalAbi::class, strVar, mem, ptrVar)
+                        out.endControlFlow()
+                        listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L.length", strVar))
+                    }
+                    StringEncoding.LATIN1_UTF16 -> {
+                        val ptrVar = fresh("strPtr")
+                        val lenVar = fresh("strLen")
+                        out.addStatement("val %L: Int", ptrVar)
+                        out.addStatement("val %L: Int", lenVar)
+                        out.beginControlFlow("if (%T.isLatin1AndValidate(%L))", DirectCanonicalAbi::class, strVar)
+                        val lVar = fresh("latinLen")
+                        out.addStatement("val %L = %L.length", lVar, strVar)
+                        out.addStatement("%L = %L(%L, 2, %L)", ptrVar, allocFn, mem, lVar)
+                        out.beginControlFlow("if (%L > 0)", lVar)
+                        out.addStatement("%T.encodeLatin1Into(%L, %L.backingArray(), %L)", DirectCanonicalAbi::class, strVar, mem, ptrVar)
+                        out.endControlFlow()
+                        out.addStatement("%L = %L", lenVar, lVar)
+                        out.nextControlFlow("else")
+                        val blVar = fresh("utf16ByteLen")
+                        out.addStatement("val %L = 2 * %L.length", blVar, strVar)
+                        out.addStatement("%L = %L(%L, 2, %L)", ptrVar, allocFn, mem, blVar)
+                        out.beginControlFlow("if (%L > 0)", blVar)
+                        out.addStatement("%T.encodeUtf16LeInto(%L, %L.backingArray(), %L)", DirectCanonicalAbi::class, strVar, mem, ptrVar)
+                        out.endControlFlow()
+                        out.addStatement("%L = %L.length or %T.UTF16_TAG", lenVar, strVar, DirectCanonicalAbi::class)
+                        out.endControlFlow()
+                        listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", lenVar))
+                    }
+                }
             }
             is WitType.ListOf -> {
                 val listInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.ListInfo
                 val mem = ctx.requireMemory()
-                val realloc = ctx.requireRealloc()
+                val allocFn = allocFunName(ctx.requireReallocIndex())
                 if (listInfo.isByteArray) {
-                    val packed = fresh("bytes")
-                    out.add("val %L = rt.lowerByteArray(%L, %L, ", packed, mem, realloc)
-                        .add(expr).add(")\n")
-                    listOf(
-                        CodeBlock.of("%L.toInt()", packed),
-                        CodeBlock.of("(%L ushr 32).toInt()", packed),
-                    )
+                    val bytesVar = fresh("bytes")
+                    val byteLenVar = fresh("byteLen")
+                    val ptrVar = fresh("bytesPtr")
+                    out.add("val %L = ", bytesVar).add(expr).add("\n")
+                    out.addStatement("val %L = %T.checkLowerListLength(%L.size, 1)", byteLenVar, DirectCanonicalAbi::class, bytesVar)
+                    out.addStatement("val %L = %L(%L, 1, %L)", ptrVar, allocFn, mem, byteLenVar)
+                    out.addStatement("%L.writeBytesVerified(%L, %L, 0, %L)", mem, ptrVar, bytesVar, byteLenVar)
+                    listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", byteLenVar))
                 } else {
                     val listVar = fresh("list")
                     out.add("val %L = ", listVar).add(expr).add("\n")
@@ -975,7 +1113,7 @@ internal class DirectAotComponentEmitter(
                     val byteLenVar = fresh("byteLen")
                     out.addStatement("val %L = %T.checkLowerListLength(%L, %L)", byteLenVar, DirectCanonicalAbi::class, nVar, elemSize)
                     val ptrVar = fresh("listPtr")
-                    out.addStatement("val %L = rt.alloc(%L, %L, %L, %L)", ptrVar, mem, realloc, planType.element.align, byteLenVar)
+                    out.addStatement("val %L = %L(%L, %L, %L)", ptrVar, allocFn, mem, planType.element.align, byteLenVar)
                     val idxVar = fresh("i")
                     out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
                     val elemExpr = CodeBlock.of("%L[%L]", listVar, idxVar)
@@ -1835,14 +1973,14 @@ internal class DirectAotComponentEmitter(
 
     private data class AbiEmitContext(
         val memExpr: String?,
-        val reallocExpr: String?,
+        val reallocIndex: Int?,
         val encoding: StringEncoding,
         val exportCtx: Boolean,
         val cxVar: String?,
         val movedGuestCollector: (ClassName, String) -> Unit,
     ) {
         fun requireMemory(): String = memExpr ?: error("Function requires linear memory but canonical options specify none")
-        fun requireRealloc(): String = reallocExpr ?: error("Function requires cabi_realloc but canonical options specify none")
+        fun requireReallocIndex(): Int = reallocIndex ?: error("Function requires cabi_realloc but canonical options specify none")
     }
 
     private fun ensurePtrVar(out: CodeBlock.Builder, ptrExpr: CodeBlock): String {
@@ -1884,35 +2022,6 @@ internal class DirectAotComponentEmitter(
         from == CanonicalAbi.CoreType.I64 && to == CanonicalAbi.CoreType.F64 ->
             CodeBlock.builder().add("%T.i64ToF64(", DirectCanonicalAbi::class).add(expr).add(")").build()
         else -> error("Unsupported Canonical ABI flat uncoercion: $from -> $to")
-    }
-
-    private fun isNonTrappingFlatLiftType(t: WitType): Boolean = when (t) {
-        WitType.Bool,
-        WitType.S8,
-        WitType.U8,
-        WitType.S16,
-        WitType.U16,
-        WitType.S32,
-        WitType.U32,
-        WitType.S64,
-        WitType.U64,
-        WitType.F32,
-        WitType.F64,
-        -> true
-        is WitType.Flags -> t.names.size <= 32
-        is WitType.Record -> t.fields.all { isNonTrappingFlatLiftType(it.second) }
-        is WitType.Tuple -> t.types.all(::isNonTrappingFlatLiftType)
-        WitType.Char,
-        WitType.Str,
-        is WitType.ListOf,
-        is WitType.Variant,
-        is WitType.Own,
-        is WitType.Borrow,
-        is WitType.Stream,
-        is WitType.Future,
-        WitType.ErrorContext,
-        is WitType.Unsupported,
-        -> false
     }
 
     private fun hasResources(types: List<WitType>): Boolean = types.any(::hasResources)
