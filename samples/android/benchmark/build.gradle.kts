@@ -69,6 +69,26 @@ wasm2kt {
             packageName.set("com.example.wasm2kt.bench.overhead_rust")
             backend.set(Wasm2KtBackend.AOT)
         }
+        register("overhead-rust-stack64k") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-stack64k.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_stack64k")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-talc") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-talc.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_talc")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-lolalloc") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-lolalloc.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_lolalloc")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-bump") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-bump.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_bump")
+            backend.set(Wasm2KtBackend.AOT)
+        }
     }
 }
 

@@ -22,7 +22,7 @@ adb shell nproc >> "$out/device.txt" || true
 # Cold start: every `am instrument` starts a new process.
 adb logcat -c
 for i in $(seq 1 "$runs"); do
-  for m in kotlin overheadWatAot overheadRustAot; do
+  for m in kotlin overheadWatAot overheadRustAot overheadRustStack64kAot overheadRustTalcAot overheadRustLolallocAot overheadRustBumpAot; do
     adb shell am instrument -w -e class "com.example.wasm2kt.bench.OverheadColdStartProbe#$m" \
       -e androidx.benchmark.suppressErrors "$suppress" "$runner" > /dev/null
   done

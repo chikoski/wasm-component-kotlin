@@ -1,0 +1,34 @@
+[package]
+name = "overhead-rust-opt-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["alloc-talc", "no-ctors-guard"]
+std = []
+no-ctors-guard = []
+alloc-talc = ["dep:talc"]
+alloc-lol = ["dep:lol_alloc"]
+alloc-bump = []
+
+[dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
+talc = { version = "=5.2.0", optional = true }
+lol_alloc = { version = "=0.4.1", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[profile.release-size]
+inherits = "release"
+opt-level = "z"
+
+[workspace]

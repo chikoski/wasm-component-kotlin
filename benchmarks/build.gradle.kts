@@ -14,6 +14,7 @@ plugins {
 
 val prepare by sourceSets.creating
 val asyncBench by sourceSets.creating
+val overheadBench by sourceSets.creating
 
 dependencies {
     "prepareImplementation"(project(":tooling"))
@@ -42,6 +43,16 @@ val prepareBench by tasks.registering(JavaExec::class) {
 val asyncBenchGen = layout.buildDirectory.dir("bench-async-gen")
 val asyncBenchComponents = listOf("async-stream", "async-pipeline", "wasi-03")
 
+val overheadBenchGen = layout.buildDirectory.dir("bench-overhead-gen")
+val overheadBenchComponents = listOf(
+    "overhead-wat",
+    "overhead-rust",
+    "overhead-rust-stack64k",
+    "overhead-rust-talc",
+    "overhead-rust-lolalloc",
+    "overhead-rust-bump",
+)
+
 val prepareAsyncBench by tasks.registering(JavaExec::class) {
     description = "Builds async and WASI 0.3 benchmark components on both Chicory and AOT."
     classpath = prepare.runtimeClasspath
@@ -55,11 +66,27 @@ val prepareAsyncBench by tasks.registering(JavaExec::class) {
     doFirst { asyncBenchGen.get().asFile.deleteRecursively() }
 }
 
+val prepareOverheadBench by tasks.registering(JavaExec::class) {
+    description = "Builds overhead comparison components on AOT."
+    classpath = prepare.runtimeClasspath
+    mainClass.set("wasm2kt.bench.PrepareOverheadKt")
+    val fixtures = rootProject.layout.projectDirectory.dir("fixtures")
+    inputs.files(overheadBenchComponents.map { fixtures.file("$it.wasm") })
+    outputs.dir(overheadBenchGen)
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(fixtures.asFile.path, overheadBenchGen.get().asFile.path) + overheadBenchComponents
+    })
+    doFirst { overheadBenchGen.get().asFile.deleteRecursively() }
+}
+
 kotlin.sourceSets.named("main") { kotlin.srcDir(benchGen.map { it.dir("kotlin") }) }
 val generatedClasses = files(benchGen.map { it.dir("classes") }, benchGen.map { it.dir("resources") }).builtBy(prepareBench)
 
 kotlin.sourceSets.named("asyncBench") { kotlin.srcDir(asyncBenchGen.map { it.dir("kotlin") }) }
 val generatedAsyncClasses = files(asyncBenchGen.map { it.dir("classes") }, asyncBenchGen.map { it.dir("resources") }).builtBy(prepareAsyncBench)
+
+kotlin.sourceSets.named("overheadBench") { kotlin.srcDir(overheadBenchGen.map { it.dir("kotlin") }) }
+val generatedOverheadClasses = files(overheadBenchGen.map { it.dir("classes") }, overheadBenchGen.map { it.dir("resources") }).builtBy(prepareOverheadBench)
 
 dependencies {
     implementation(project(":tooling"))
@@ -76,10 +103,17 @@ dependencies {
     "asyncBenchImplementation"(project(":runtime-wasi"))
     "asyncBenchImplementation"(libs.kotlinx.coroutines.core)
     "asyncBenchImplementation"(generatedAsyncClasses)
+
+    "overheadBenchImplementation"(sourceSets.main.get().output)
+    "overheadBenchImplementation"(project(":runtime-api"))
+    "overheadBenchImplementation"(project(":runtime-canonical"))
+    "overheadBenchImplementation"(project(":runtime-aot"))
+    "overheadBenchImplementation"(generatedOverheadClasses)
 }
 
 tasks.named("compileKotlin") { dependsOn(prepareBench) }
 tasks.named("compileAsyncBenchKotlin") { dependsOn(prepareAsyncBench) }
+tasks.named("compileOverheadBenchKotlin") { dependsOn(prepareOverheadBench) }
 
 kotlin {
     compilerOptions {
@@ -150,4 +184,17 @@ tasks.register<JavaExec>("profile") {
     description = "Samples where a heavy Chicory AOT call spends its time."
     mainClass.set("wasm2kt.bench.ProfileKt")
     benchJvm()
+}
+
+tasks.register<JavaExec>("benchOverhead") {
+    description = "Measures steady-state and openSession costs across overhead Rust variants on AOT."
+    mainClass.set("wasm2kt.bench.OverheadBenchKt")
+    classpath = overheadBench.runtimeClasspath
+    workingDir = rootDir
+    jvmArgs("-Xms1g", "-Xmx1g")
+    providers.gradleProperty("wasm2kt.bench.jvmArgs").orNull?.let { jvmArgs(it.split(' ')) }
+    systemProperty("wasm2kt.bench.gen", overheadBenchGen.get().asFile.path)
+    systemProperty("wasm2kt.bench.out", layout.buildDirectory.dir("results").get().asFile.path)
+    providers.gradleProperty("wasm2kt.bench.filter").orNull?.let { systemProperty("wasm2kt.bench.filter", it) }
+    providers.gradleProperty("wasm2kt.bench.outFile").orNull?.let { systemProperty("wasm2kt.bench.outFile", it) }
 }

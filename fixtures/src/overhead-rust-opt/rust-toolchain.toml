@@ -1,0 +1,5 @@
+# Pinned so overhead-rust-opt builds reproduce the exact verified core module and component byte sizes.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

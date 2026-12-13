@@ -721,10 +721,68 @@ R8 縮小後の結果では、`AotRealloc` ラムダクラスの除去により 
 
 ---
 
-## 15. 再計測の手順
+## 15. Rust ゲスト側ビルド最適化の検証結果
+
+[#233](https://github.com/chikoski/wasm-component-kotlin/issues/233) では、[#217](https://github.com/chikoski/wasm-component-kotlin/issues/217) によるホスト側境界最適化を統合した `origin/main` を基準として、Rust 製 Wasm コンポーネントのゲスト側ビルド設定が初期メモリ量、バイナリサイズ、および定常呼び出し時間へ与える影響を評価しました。既存の標準 `std` ベースライン `fixtures/overhead-rust.wasm` は変更せず、同一の `overhead.wit` 5 関数を実装する 4 種類の比較構成を [`fixtures/src/overhead-rust-opt`](../../fixtures/src/overhead-rust-opt) へ追加しています。
+
+検証した比較対象は以下の 4 構成です。
+
+* `rust-stack64k-aot`
+* `rust-talc-aot`
+* `rust-lolalloc-aot`
+* `rust-bump-aot`
+
+`rust-stack64k-aot` は標準 `std` と `dlmalloc` を維持したままリンカ引数 `-C link-arg=-zstack-size=65536` でスタックを 1 MiB から 64 KiB へ縮小した構成です。`rust-talc-aot`、`rust-lolalloc-aot`、および `rust-bump-aot` はいずれも 64 KiB スタックに加えて `#![no_std]` 化と `wit-bindgen` の `disable_run_ctors_once_workaround: true` を適用し、アロケータにそれぞれ `talc` 5.2.0、`lol_alloc` 0.4.1、および生存カウントがゼロで初期化するリセット型バンプアロケータを採用しています。なお、本計測環境には `wasm-opt` が未導入であったため、Binaryen による事後最適化の差分は未計測です。ガイドとトレードオフの詳細は [コンポーネント作者向けガイド](../guides/authoring-components.md) にまとめています。
+
+### 15.1 生成バイナリと Android R8 リリースサイズの比較
+
+`rustc` 1.100.1 と `wasm-tools` 1.258.0 で生成した各コンポーネントの構造と、#217 統合後の `measure-overhead-r8-size.sh` による R8 縮小後サイズは以下のとおりです。
+
+| 構成 | `.wasm` サイズ | コア関数数 | `.data` サイズ | 初期ページ数 | APK サイズ | 非圧縮 DEX サイズ | DEX クラス数 | DEX メソッド数 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 0 B | — | 0 B | — | 20,870 B | 2,604 B | 1 件 | 22 件 |
+| `wat-aot` | 1,419 B | 7 件 | 0 B | 2 ページ | 29,043 B | 16,240 B | 15 件 | 117 件 |
+| `rust-aot` | 12,444 B | 25 件 | 186 B | 17 ページ | 41,080 B | 37,096 B | 19 件 | 176 件 |
+| `rust-stack64k-aot` | 17,547 B | 50 件 | 1,117 B | 2 ページ | 45,321 B | 45,804 B | 19 件 | 205 件 |
+| `rust-talc-aot` | 4,868 B | 11 件 | 12 B | 2 ページ | 34,173 B | 25,156 B | 18 件 | 161 件 |
+| `rust-lolalloc-aot` | 4,051 B | 11 件 | 23 B | 2 ページ | 33,265 B | 23,944 B | 18 件 | 157 件 |
+| `rust-bump-aot` | 2,542 B | 8 件 | 12 B | 2 ページ | 31,617 B | 20,812 B | 18 件 | 146 件 |
+
+全構成で `wire_classes` と `meta_or_plan` は 0 件でした。`-zstack-size=65536` の適用により、初期線形メモリは全最適化構成で 17 ページ 1,088 KiB から 2 ページ 128 KiB へ減っています。
+
+比較にあたってはツールチェイン差の切り分けに注意が必要です。既存の事前ビルド済み `rust-aot` は旧バージョンのコンパイラで生成されており、12,444 B、25 関数、`.data` 186 B ですが、同じ `fixtures/src/overhead-rust` を本環境の `rustc` 1.100.1 で再ビルドすると 17,550 B、50 関数、`.data` 1,119 B、初期 17 ページへ増加します。そのため、`rust-aot` との直接比較はコンパイラ版の差を含み、同一ツールチェイン下での実質的な比較基準は 1.100.1 で再ビルドしたベースラインまたは `rust-stack64k-aot` となります。
+
+`no_std` 構成と軽量アロケータを用いた 3 構成では、パニック文字列整形や `dlmalloc` のコードが除かれ、同一ツールチェインの `rust-stack64k-aot` 比および事前ビルド済み `rust-aot` 比のいずれでも `.wasm` サイズ、DEX サイズ、およびメソッド数が縮小しました。最も小さい `rust-bump-aot` では非圧縮 DEX が `rust-aot` 比で `37,096 B` から `20,812 B` へ、メソッド数が 176 件から 146 件へ減少しています。
+
+### 15.2 Host JVM 定常呼び出し時間とセッション生成の比較
+
+Apple Silicon macOS 上の OpenJDK 21.0.13.0.2 において、`:benchmarks:benchOverhead` で純 Kotlin、WAT AOT、標準 Rust、および最適化 Rust 4 構成を比較しました。なお、本環境は `adb devices` で接続端末が 0 件のため、Android ART エミュレーターおよび実機での `OverheadBenchmark` と `OverheadColdStartProbe` の比較計測は未実施です。
+
+| ワークロード | `kotlin` | `wat-aot` | `rust-aot` | `rust-stack64k-aot` | `rust-talc-aot` | `rust-lolalloc-aot` | `rust-bump-aot` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 10.1 ns | 15.0 ns | 16.5 ns | 16.5 ns | 16.1 ns | 16.2 ns | 16.2 ns |
+| `lcg-sum` 100 万回 | 317.10 µs | 936.47 µs | 295.13 µs | 296.48 µs | 295.76 µs | 296.20 µs | 296.54 µs |
+| `checksum-bytes` 16 B | 17.3 ns | 31.3 ns | 41.3 ns | 39.4 ns | 57.2 ns | 29.0 ns | 25.5 ns |
+| `checksum-bytes` 1 KiB | 894.3 ns | 934.3 ns | 963.7 ns | 963.4 ns | 982.4 ns | 949.8 ns | 949.5 ns |
+| `checksum-bytes` 64 KiB | 59.82 µs | 60.32 µs | 60.80 µs | 60.86 µs | 60.59 µs | 60.49 µs | 60.68 µs |
+| `transform-bytes` 16 B | 17.9 ns | 29.0 ns | 41.5 ns | 39.6 ns | 66.3 ns | 41.8 ns | 30.6 ns |
+| `transform-bytes` 1 KiB | 98.0 ns | 463.2 ns | 346.1 ns | 347.8 ns | 375.2 ns | 340.6 ns | 336.5 ns |
+| `transform-bytes` 64 KiB | 5.37 µs | 29.92 µs | 20.93 µs | 20.97 µs | 20.72 µs | 20.68 µs | 20.67 µs |
+| `uppercase-ascii` 16 B | 23.8 ns | 43.9 ns | 79.7 ns | 75.7 ns | 87.6 ns | 59.5 ns | 48.9 ns |
+| `uppercase-ascii` 4 KiB | 2.61 µs | 6.74 µs | 11.38 µs | 10.43 µs | 6.60 µs | 6.62 µs | 6.65 µs |
+| `open-close-session` | — | 1.44 µs | 28.74 µs | 20.22 µs | 19.69 µs | 19.92 µs | 19.67 µs |
+
+`open-close-session` は、初期線形メモリを 17 ページから 2 ページへ減らした全 4 構成で `28.74 µs` から `19.67〜20.22 µs` へ短縮しました。一方で、同じく 2 ページである `wat-aot` の `1.44 µs` との差は残っており、初期ページ数以外の初期化要因も影響しているものの、具体的な要因の切り分けは未実施です。`no_std` と軽量アロケータを組み合わせた 3 構成では `uppercase-ascii` 4 KiB も `11.38 µs` から `6.60〜6.65 µs` へ下がり、`wat-aot` の `6.74 µs` と同水準になっています。また、いずれの最適化構成も `opt-level = 3` を維持しているため、`lcg-sum` の `295.76〜296.54 µs` や 64 KiB 処理のループ最適化は損なわれませんでした。
+
+16 B の小サイズ入力ではアロケータごとの特性差が明確に表れました。`rust-bump-aot` は `checksum-bytes` 16 B で `25.5 ns`、`transform-bytes` 16 B で `30.6 ns`、`uppercase-ascii` 16 B で `48.9 ns` となり、`rust-aot` 比で境界と確保の時間を短縮しました。`rust-lolalloc-aot` も `checksum-bytes` 16 B で `29.0 ns`、`uppercase-ascii` 16 B で `59.5 ns` へ短縮しています。一方、汎用ビニング機構を持つ `rust-talc-aot` は、16 B の単発確保と解放を毎呼び出しで行う経路において `checksum-bytes` 16 B が `57.2 ns`、`transform-bytes` 16 B が `66.3 ns` となり、`dlmalloc` より長くなりました。
+
+---
+
+## 16. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可
+./gradlew -Pwasm2kt.bench :benchmarks:benchOverhead  # オーバーヘッド比較用 Rust バリアント計測（JVM）
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped     # 型付きブリッジの計測（cargo でビルド）
 ./gradlew -Pwasm2kt.bench :benchmarks:coldStart      # 初回インスタンス化（JVM）
 ./gradlew -Pwasm2kt.bench :benchmarks:benchAsync     # 非同期と WASI 0.3 の定常状態（JVM）
