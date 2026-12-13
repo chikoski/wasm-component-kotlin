@@ -181,6 +181,43 @@ class AotPhase2StrictnessTest {
                     }
                 }
 
+                // 4. Invalid cabi_realloc return values (misaligned, OOB) and may_leave during cabi_realloc trap and poison.
+                for ((mode, expectPingCount) in listOf(1u to 0, 2u to 0, 3u to 0)) {
+                    var pingCalls = 0
+                    val sRealloc = openSession(AbiEdgeComponent, imports(world = {
+                        object : Imports {
+                            override fun ping() { pingCalls++ }
+                        }
+                    }))
+                    sRealloc.use { sess ->
+                        context(sess) {
+                            setMode(mode)
+                            var trapped = false
+                            var trapMsg = ""
+                            try {
+                                listLen(listOf(1u, 2u))
+                            } catch (e: ComponentTrapException) {
+                                trapped = true
+                                trapMsg = e.message ?: ""
+                            }
+                            check(trapped) { "mode=${'$'}mode: expected ComponentTrapException" }
+                            check(pingCalls == expectPingCount) { "mode=${'$'}mode: ping must not run during cabi_realloc, got ${'$'}pingCalls" }
+                            if (mode == 3u) {
+                                check("Cannot leave" in trapMsg) {
+                                    "Expected 'Cannot leave' message, got: ${'$'}trapMsg"
+                                }
+                            }
+                            var unusableAfter = false
+                            try {
+                                charFrom(0x41u)
+                            } catch (e: ComponentTrapException) {
+                                unusableAfter = "unusable" in (e.message ?: "")
+                            }
+                            check(unusableAfter) { "mode=${'$'}mode: session must be poisoned after cabi_realloc trap" }
+                        }
+                    }
+                }
+
                 return "ok"
             }
             """,
@@ -516,6 +553,205 @@ class AotPhase2StrictnessTest {
             }
             """,
         )
+        assertEquals("ok", out)
+    }
+
+    @Test
+    fun `Phase 2 direct realloc memory growth across encodings, post-return traps, and host validation non-poisoning`(@TempDir tempDir: Path) {
+        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
+            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
+            ?: "wasm-tools"
+        val watFile = tempDir.resolve("realloc-post-edge.wat")
+        val wasmFile = tempDir.resolve("realloc-post-edge.wasm")
+        Files.writeString(
+            watFile,
+            """
+            (component
+              (import "ping" (func ${'$'}ping))
+              (core module ${'$'}m
+                (import "host" "ping" (func ${'$'}ping))
+                (memory (export "memory") 1 16)
+                (global ${'$'}realloc_mode (mut i32) (i32.const 0))
+                (global ${'$'}pr_mode (mut i32) (i32.const 0))
+                (global ${'$'}bump (mut i32) (i32.const 0x1000))
+                (func (export "set-mode") (param i32) (global.set ${'$'}realloc_mode (local.get 0)))
+                (func (export "set-pr-mode") (param i32) (global.set ${'$'}pr_mode (local.get 0)))
+                (func (export "mem-pages") (result i32) (memory.size))
+                (func (export "cabi_realloc") (param ${'$'}old i32) (param ${'$'}old_size i32) (param ${'$'}align i32) (param ${'$'}size i32) (result i32)
+                  (local ${'$'}prev i32)
+                  (if (i32.eq (global.get ${'$'}realloc_mode) (i32.const 0))
+                    (then
+                      (local.set ${'$'}prev (memory.grow (i32.const 1)))
+                      (if (i32.eq (local.get ${'$'}prev) (i32.const -1)) (then (unreachable)))
+                      (return (i32.mul (local.get ${'$'}prev) (i32.const 65536)))))
+                  (local.set ${'$'}prev
+                    (i32.and
+                      (i32.add (global.get ${'$'}bump) (i32.sub (local.get ${'$'}align) (i32.const 1)))
+                      (i32.sub (i32.const 0) (local.get ${'$'}align))))
+                  (global.set ${'$'}bump (i32.add (local.get ${'$'}prev) (local.get ${'$'}size)))
+                  (local.get ${'$'}prev))
+                (func ${'$'}echo (param ${'$'}ptr i32) (param ${'$'}len i32) (result i32)
+                  (i32.store (i32.const 0x10) (local.get ${'$'}ptr))
+                  (i32.store (i32.const 0x14) (local.get ${'$'}len))
+                  (i32.const 0x10))
+                (export "echo-utf8" (func ${'$'}echo))
+                (export "echo-utf16" (func ${'$'}echo))
+                (export "echo-compact" (func ${'$'}echo))
+                (export "echo-bytes" (func ${'$'}echo))
+                (func (export "post-return") (param i32)
+                  (if (i32.eq (global.get ${'$'}pr_mode) (i32.const 1))
+                    (then (call ${'$'}ping)))
+                  (if (i32.eq (global.get ${'$'}pr_mode) (i32.const 2))
+                    (then (unreachable))))
+              )
+              (core func ${'$'}ping-lowered (canon lower (func ${'$'}ping)))
+              (core instance ${'$'}host (export "ping" (func ${'$'}ping-lowered)))
+              (core instance ${'$'}i (instantiate ${'$'}m (with "host" (instance ${'$'}host))))
+              (alias core export ${'$'}i "memory" (core memory ${'$'}mem))
+              (alias core export ${'$'}i "cabi_realloc" (core func ${'$'}realloc))
+              (alias core export ${'$'}i "post-return" (core func ${'$'}post))
+              (func (export "set-mode") (param "m" u32) (canon lift (core func ${'$'}i "set-mode")))
+              (func (export "set-pr-mode") (param "m" u32) (canon lift (core func ${'$'}i "set-pr-mode")))
+              (func (export "mem-pages") (result u32) (canon lift (core func ${'$'}i "mem-pages")))
+              (func (export "echo-utf8") (param "s" string) (result string)
+                (canon lift (core func ${'$'}i "echo-utf8") (memory ${'$'}mem) (realloc ${'$'}realloc) (post-return ${'$'}post) string-encoding=utf8))
+              (func (export "echo-utf16") (param "s" string) (result string)
+                (canon lift (core func ${'$'}i "echo-utf16") (memory ${'$'}mem) (realloc ${'$'}realloc) (post-return ${'$'}post) string-encoding=utf16))
+              (func (export "echo-compact") (param "s" string) (result string)
+                (canon lift (core func ${'$'}i "echo-compact") (memory ${'$'}mem) (realloc ${'$'}realloc) (post-return ${'$'}post) string-encoding=latin1+utf16))
+              (func (export "echo-bytes") (param "b" (list u8)) (result (list u8))
+                (canon lift (core func ${'$'}i "echo-bytes") (memory ${'$'}mem) (realloc ${'$'}realloc) (post-return ${'$'}post)))
+            )
+            """.trimIndent(),
+        )
+        val parseProc = ProcessBuilder(wasmToolsBin, "parse", watFile.toString(), "-o", wasmFile.toString())
+            .redirectErrorStream(true)
+            .start()
+        val parseOut = parseProc.inputStream.bufferedReader().readText()
+        assertEquals(0, parseProc.waitFor(), "wasm-tools parse failed: $parseOut")
+
+        val pkg = "com.example.aot.p2strict.reallocedge"
+        val output = AotComponentBuild.run(
+            component = wasmFile,
+            componentName = "realloc-post-edge",
+            packageName = pkg,
+            workDir = tempDir.resolve("build-edge"),
+        )
+        val harnessPath = tempDir.resolve("Harness_realloc_post_edge.kt")
+        Files.writeString(
+            harnessPath,
+            """
+            package $pkg
+
+            import wasm2kt.runtime.ComponentTrapException
+
+            fun run(): String {
+                // 1. memory.grow inside cabi_realloc across UTF-8, UTF-16, Latin1, Latin1->UTF16 fallback, and ByteArray.
+                //    Use a fresh session per case so each grows 1 -> 2 pages and forces a new LinearMemory backingArray().
+                val sample = "grow-\u00e9-\uD83D\uDE80"
+                val latin = "latin1-\u00ff"
+                val raw = byteArrayOf(0x01, 0x7F, 0x80.toByte(), 0xFF.toByte())
+                val noImports = imports(world = { object : Imports { override fun ping() {} } })
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    check(echoUtf8(sample) == sample) { "UTF-8 post-grow echo mismatch" }
+                }
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    check(echoUtf16(sample) == sample) { "UTF-16 post-grow echo mismatch" }
+                }
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    check(echoCompact(latin) == latin) { "Latin1 post-grow echo mismatch" }
+                }
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    check(echoCompact(sample) == sample) { "Latin1->UTF16 post-grow echo mismatch" }
+                }
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    check(echoBytes(raw).contentEquals(raw)) { "ByteArray post-grow echo mismatch" }
+                }
+
+                // 1b. Lone-surrogate validation failure runs before cabi_realloc without poisoning.
+                withSession(ReallocPostEdgeComponent, noImports) {
+                    val pagesBeforeBad = memPages()
+                    for ((label, op) in listOf<Pair<String, () -> Unit>>(
+                        "utf8" to { echoUtf8("a\uD800b") },
+                        "utf16" to { echoUtf16("a\uDC00b") },
+                        "compact" to { echoCompact("\uD800") },
+                    )) {
+                        var rejected = false
+                        try {
+                            op()
+                        } catch (_: IllegalArgumentException) {
+                            rejected = true
+                        }
+                        check(rejected) { "${'$'}label lone surrogate must throw IllegalArgumentException" }
+                    }
+                    check(memPages() == pagesBeforeBad) { "cabi_realloc must not run on invalid host string" }
+                    check(echoUtf8("still-usable") == "still-usable") { "Session must remain usable after host validation error" }
+                }
+
+                // 2. may_leave violation during post-return traps and poisons instance.
+                var prPingCalls = 0
+                withSession(ReallocPostEdgeComponent, imports(world = { object : Imports { override fun ping() { prPingCalls++ } } })) {
+                    setMode(1u)
+                    setPrMode(1u)
+                    var trapped = false
+                    var trapMsg = ""
+                    try {
+                        echoUtf8("hi")
+                    } catch (e: ComponentTrapException) {
+                        trapped = true
+                        trapMsg = e.message ?: ""
+                    }
+                    check(trapped && prPingCalls == 0) { "Expected may_leave trap in post-return without calling ping, got trapped=${'$'}trapped ping=${'$'}prPingCalls" }
+                    check("Cannot leave" in trapMsg) { "Expected 'Cannot leave' message, got: ${'$'}trapMsg" }
+                    var unusable = false
+                    try {
+                        echoUtf8("after")
+                    } catch (e: ComponentTrapException) {
+                        unusable = "unusable" in (e.message ?: "")
+                    }
+                    check(unusable) { "Session must be poisoned after post-return may_leave trap" }
+                }
+
+                // 3. Trap (unreachable) inside post-return traps and poisons instance.
+                withSession(ReallocPostEdgeComponent, imports(world = { object : Imports { override fun ping() {} } })) {
+                    setMode(1u)
+                    setPrMode(2u)
+                    var trapped = false
+                    try {
+                        echoUtf8("hi")
+                    } catch (_: ComponentTrapException) {
+                        trapped = true
+                    }
+                    check(trapped) { "Expected ComponentTrapException from post-return unreachable" }
+                    var unusable = false
+                    try {
+                        echoUtf8("after")
+                    } catch (e: ComponentTrapException) {
+                        unusable = "unusable" in (e.message ?: "")
+                    }
+                    check(unusable) { "Session must be poisoned after post-return trap" }
+                }
+
+                return "ok"
+            }
+            """.trimIndent(),
+        )
+        val compiledDir = tempDir.resolve("compiled-edge")
+        Files.createDirectories(compiledDir)
+        val sources = generatedSources(output.kotlinDir) + listOf(harnessPath.toString())
+        val cpEntries = listOf(System.getProperty("java.class.path"), output.classesDir.toString())
+        val exit = K2JVMCompiler().exec(
+            System.err,
+            "-Xcontext-parameters", "-jvm-target", "17", "-no-stdlib",
+            "-classpath", cpEntries.joinToString(File.pathSeparator),
+            "-d", compiledDir.toString(),
+            *sources.toTypedArray(),
+        )
+        assertEquals(ExitCode.OK, exit, "Realloc/post-return strictness harness must compile")
+        val urls = arrayOf(compiledDir.toUri().toURL(), output.classesDir.toUri().toURL(), output.resourcesDir.toUri().toURL())
+        val out = URLClassLoader(urls, javaClass.classLoader).use { loader ->
+            loader.loadClass("$pkg.Harness_realloc_post_edgeKt").getDeclaredMethod("run").invoke(null) as String
+        }
         assertEquals("ok", out)
     }
 }

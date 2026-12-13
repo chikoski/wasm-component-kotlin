@@ -1157,6 +1157,34 @@ class RuntimeAotTest {
         assertEquals("", DirectCanonicalAbi.liftString(emptyMem, DirectCanonicalAbi.unpackPtr(emptyUtf8), DirectCanonicalAbi.unpackLen(emptyUtf8), StringEncoding.UTF8))
         val emptyBytes = rt.lowerByteArray(emptyMem, noopRealloc, ByteArray(0))
         assertArrayEquals(ByteArray(0), DirectCanonicalAbi.liftByteArray(emptyMem, DirectCanonicalAbi.unpackPtr(emptyBytes), DirectCanonicalAbi.unpackLen(emptyBytes)))
+
+        // Direct encoding-specialized lowering pattern (used by DirectAotComponentEmitter):
+        // fetching mem.backingArray() / LinearMemory.writeBytesVerified AFTER mem.grow() sees the new array.
+        run {
+            val growMem = LinearMemory(1, 4)
+            val preArr = growMem.backingArray()
+            assertEquals(1, growMem.grow(1))
+            val postArr = growMem.backingArray()
+            assertNotSame(preArr, postArr)
+            val ptr = LinearMemory.PAGE_SIZE
+
+            val utf8Len = DirectCanonicalAbi.measureUtf8(sample)
+            DirectCanonicalAbi.encodeUtf8Into(sample, growMem.backingArray(), ptr)
+            assertEquals(sample, DirectCanonicalAbi.liftString(growMem, ptr, utf8Len, StringEncoding.UTF8))
+
+            val utf16ByteLen = DirectCanonicalAbi.measureUtf16(sample)
+            DirectCanonicalAbi.encodeUtf16LeInto(sample, growMem.backingArray(), ptr + 64)
+            assertEquals(sample, DirectCanonicalAbi.liftString(growMem, ptr + 64, sample.length, StringEncoding.UTF16))
+            assertTrue(utf16ByteLen == 2 * sample.length)
+
+            assertTrue(DirectCanonicalAbi.isLatin1AndValidate(latinOnly))
+            DirectCanonicalAbi.encodeLatin1Into(latinOnly, growMem.backingArray(), ptr + 128)
+            assertEquals(latinOnly, DirectCanonicalAbi.liftString(growMem, ptr + 128, latinOnly.length, StringEncoding.LATIN1_UTF16))
+
+            val checkedLen = DirectCanonicalAbi.checkLowerListLength(rawBytes.size, 1)
+            growMem.writeBytesVerified(ptr + 256, rawBytes, 0, checkedLen)
+            assertArrayEquals(rawBytes, DirectCanonicalAbi.liftByteArray(growMem, ptr + 256, checkedLen))
+        }
     }
 
     @Test

@@ -411,7 +411,7 @@ class LinearMemory(
      * linear-memory range check. Callers must have validated `[addr, addr + len)` against
      * `byteSize` beforehand (e.g. via `DirectCanonicalAbi.checkReallocResult`).
      */
-    internal fun writeBytesVerified(addr: Int, src: ByteArray, srcOffset: Int, len: Int) {
+    fun writeBytesVerified(addr: Int, src: ByteArray, srcOffset: Int, len: Int) {
         if (len > 0) System.arraycopy(src, srcOffset, data, addr, len)
     }
 

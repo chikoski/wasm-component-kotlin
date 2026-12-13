@@ -65,6 +65,7 @@
 
 ### 主な追加・改善
 
+* [#217](https://github.com/chikoski/wasm-component-kotlin/issues/217) に伴う `cabi_realloc` 直接静的呼び出し化、単一 `guardGuest` 統合、および `canLeave` に応じた `withoutLeaving` 省略
 * [#215](https://github.com/chikoski/wasm-component-kotlin/issues/215) に伴う `ComponentGuard` 状態フラグ統合、非同期呼び出し追跡省略、および `guardGuest` コールドパス分離
 * [#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) に伴う Canonical ABI 境界の直接文字列・バイト列読み書きと純粋ループ向け配列参照巻き上げ
 * [#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) に伴う `LinearMemory` の 32 ビット境界検査、オフセット 0 専用経路、幾何級数的拡張、および固定サイズメモリ特化
