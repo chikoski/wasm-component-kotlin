@@ -79,3 +79,140 @@ Chicory のビルド時コンパイラは wasm の各関数を JVM メソッド�
 Chicory のコード生成段階で 64 KB を超えた関数は、バイトコードが出力されず Chicory のインタプリタ実行へフォールバックします。この状態の関数は `JvmMethodSplitter` でも分割できません。`regex` クレートの DFA のような巨大関数でこの警告が出た場合は、ゲスト側の関数分割を検討してください。
 
 分割後も 21,000 JVM バイト以上または 8,000 JVM バイト超のメソッドが残った場合は、`wasm2ktCompileWarnings<Name>` タスクが ART 上限や HotSpot 上限の警告を表示します。デスクトップやサーバーの JVM で HotSpot 上限の警告が出た場合は `-XX:-DontCompileHugeMethods` の指定が有効です。詳細は [トラブルシューティング](troubleshooting.md) と [性能とサイズ](../explanation/performance.md) に記載しています。
+
+## 5. Rust コンポーネントのメモリ・サイズ・境界コスト最適化
+
+標準の `std` 構成でビルドした Rust 製 Wasm コンポーネントは、手書き WAT と比べて初期メモリ量、バイナリサイズ、および小サイズ入力時の呼び出しオーバーヘッドが大きくなります。この差が生じる主な要因は以下の 4 点です。
+
+* 既定の 1 MiB スタックによる初期線形メモリの増大
+* 汎用アロケータ `dlmalloc` と `std` のパニック整形コードによるバイナリ肥大化
+* エクスポート関数先頭の初回初期化ガードによる分岐負荷
+* 呼び出しごとの `Vec` と `String` の確保と解放
+
+標準 `std` 構成を維持したまま一部の設定だけを変える方法から、`no_std` と軽量アロケータを組み合わせる方法まで段階的に適用できます。比較用の再現構成とビルドスクリプトは [`fixtures/src/overhead-rust-opt`](../../fixtures/src/overhead-rust-opt) に配置しています。
+
+### スタックサイズの縮小
+
+Rust の `wasm32-unknown-unknown` ターゲットでは既定で 1 MiB のスタックが確保されるため、初期線形メモリが 17 ページすなわち 1,088 KiB になります。セッション生成時に全ページがゼロ初期化されるため、初回および 2 回目の `openSession` の起動時間が長くなります。
+
+リンカ引数 `-C link-arg=-zstack-size=65536` を指定してスタックを 64 KiB へ縮小すると、初期線形メモリは 2 ページすなわち 128 KiB へ減少します。`.data` セクションが小さく合計が 64 KiB 以下に収まる場合は `-zstack-size=32768` で 1 ページまで減らせます。ビルド時に恒常的に適用するには、クレート直下の `.cargo/config.toml` に設定を記述します。
+
+```toml
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=65536"]
+```
+
+スタックを縮小すると、深い再帰呼び出しや大きなローカル配列を扱う処理でスタックオーバーフローが起きやすくなります。`wasm32-unknown-unknown` の線形メモリではスタックがアドレス 0 方向へ伸びるため、スタック領域を超過すると静的データ破壊やメモリアクセス違反によるトラップが発生します。想定する最大コール深度とローカル変数サイズを見積もった上で、十分な余裕を残して値を決めてください。
+
+### 軽量アロケータと `no_std` 構成
+
+既定の `std` 環境では汎用アロケータ `dlmalloc` とパニックメッセージ整形機能がリンクされ、小規模なコンポーネントでもコア関数数と `.data` サイズが増えます。`#[global_allocator]` を軽量アロケータへ差し替え、さらに `#![no_std]` と `extern crate alloc` へ移行すると、コードサイズと静的データ量を削減できます。
+
+再現に利用した主な軽量アロケータの選択肢は以下の 3 種類です。
+
+* `talc`
+* `lol_alloc`
+* リセット型バンプアロケータ
+
+`talc` は WebAssembly 向けのビニング戦略 `WasmBinning` を備えた汎用アロケータです。任意の順序で確保と解放を行うステートフルなコンポーネントや `resource` 保持にも対応します。`std` を維持したまま `#[global_allocator]` のみを `talc` に差し替える構成でも、`rustc` 1.100.1 環境では 17,547 B から 5,297 B まで縮小しました。`lol_alloc` はフリーリスト方式の小さいアロケータであり、シングルスレッド前提の `AssumeSingleThreaded` と組み合わせてコードサイズを抑えます。ただし、空き領域の探索がフリーリスト長に比例するため、多数のブロックを長期保持し断片化しやすい用途には向きません。
+
+以下の `Cargo.toml` と `src/lib.rs` は、`#![no_std]` と `talc` を組み合わせた最小構成の例です。
+
+```toml
+[package]
+name = "my-opt-component"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
+talc = "=5.2.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+```
+
+```rust
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable();
+}
+
+#[global_allocator]
+static ALLOCATOR: talc::cell::TalcSyncCell<talc::wasm::WasmGrowAndClaim, talc::wasm::WasmBinning> =
+    talc::cell::TalcSyncCell::new_wasm(talc::wasm::WasmGrowAndClaim);
+```
+
+さらに小サイズ呼び出しの確保コストを抑えたい場合は、リセット型バンプアロケータが使えます。生存中の確保数を数えてゼロになった時点でバンプポインタを `__heap_base` へ戻すことで、手書き WAT のスクラッチリセットに近い動作を `GlobalAlloc` として実装できます。ただし、セッションをまたいで `static` や `resource` にヒープ領域を保持し続けると生存数がゼロにならず、途中の解放領域を再利用できません。状態を保持しないリクエスト応答型のコンポーネントに限定して採用してください。
+
+`no_std` 構成には機能面と保守面の制約が伴います。`std::io`、`std::fs`、および `std::collections::HashMap` などの標準ライブラリ型や多くの汎用クレートは利用できません。また、`#[panic_handler]` で `core::arch::wasm32::unreachable` を直接呼ぶ構成ではパニック文字列が生成されません。結果として、障害発生時のエラーメッセージが得られなくなります。プロファイル設定では、`opt-level = "z"` を使うと `.wasm` サイズをさらに削れます。一方で LLVM によるループアンローリングが抑止されるため、計算ループの実行速度を維持したい場合は `opt-level = 3` を選択してください。
+
+### `wit-bindgen` の初回初期化ガード省略
+
+`wit-bindgen` は既定で全エクスポート関数の先頭に `run_ctors_once` を挿入します。この関数は静的コンストラクタ `__wasm_call_ctors` を一度だけ実行するため、呼び出しごとにフラグ読み出しと分岐を行います。C や C++ の静的初期化子や `ctor` クレートを使わない純粋な Rust コンポーネントでは `__wasm_call_ctors` が空になります。そのため、`generate!` マクロに `disable_run_ctors_once_workaround: true` を指定すると毎回のロードと分岐を除去できます。
+
+```rust
+wit_bindgen::generate!({
+    path: "overhead.wit",
+    world: "overhead",
+    disable_run_ctors_once_workaround: true,
+});
+```
+
+静的コンストラクタを含むクレートや C ライブラリをリンクする構成でこのオプションを有効にすると、初期化処理が実行されず不正動作の原因になります。`wasm-tools print` などで生成されたコアモジュール内の関数 0 相当が空であることを確認した上で適用してください。
+
+### `wasm-opt` によるバイナリ最適化
+
+Binaryen の `wasm-opt` が導入されている環境では、`cargo build` が出力した Core Wasm モジュールに対して `wasm-tools component new` の前に最適化パスを適用できます。サイズ優先の `-Oz` や速度とサイズの均衡を取る `-Os` を用いると、冗長なスタック操作や未使用命令がさらに整理されます。
+
+```bash
+wasm-opt -Os --strip-debug \
+  target/wasm32-unknown-unknown/release/my_opt_component.wasm \
+  -o target/wasm32-unknown-unknown/release/my_opt_component.opt.wasm
+wasm-tools component new \
+  target/wasm32-unknown-unknown/release/my_opt_component.opt.wasm \
+  -o my-opt-component.wasm
+```
+
+なお、本ガイドの初期検証環境には `wasm-opt` が導入されていなかったため、`wasm-opt` 適用前後の実測差分は未計測です。検証済みバイナリはすべて `rustc` 1.100.1 と `wasm-tools` 1.258.0 のみで生成しています。
+
+### 構成ごとの実測サイズと出力一致
+
+`overhead.wit` の 5 関数を同一仕様で実装し、`AotOverheadParityTest` と `OverheadParityTest` で純 Kotlin、手書き WAT、および標準 Rust との全入力一致を確認しました。あわせて 64 KiB 入力の 500 回反復時に線形メモリページ数が増加しないこと、および 128 KiB 入力時に `memory.grow` が正しく動作することも検証しています。以下の表は `#217` 統合前の `origin/main` 基準における R8 縮小後サイズの予備計測値です。
+
+| 構成 | `.wasm` サイズ | コア関数数 | `.data` サイズ | 初期ページ数 | R8 APK サイズ | 非圧縮 DEX サイズ | DEX メソッド数 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wat-aot` | 1,419 B | 7 件 | 0 B | 2 ページ | 29,275 B | 16,604 B | 119 件 |
+| `rust-aot` | 12,444 B | 25 件 | 186 B | 17 ページ | 41,128 B | 37,496 B | 177 件 |
+| `rust-stack64k-aot` | 17,547 B | 50 件 | 1,117 B | 2 ページ | 45,385 B | 46,092 B | 206 件 |
+| `rust-talc-aot` | 4,868 B | 11 件 | 12 B | 2 ページ | 34,605 B | 25,904 B | 162 件 |
+| `rust-lolalloc-aot` | 4,051 B | 11 件 | 23 B | 2 ページ | 33,349 B | 24,240 B | 158 件 |
+| `rust-bump-aot` | 2,542 B | 8 件 | 12 B | 2 ページ | 31,853 B | 21,296 B | 148 件 |
+
+標準ベースラインの `overhead-rust.wasm` を現在の `rustc` 1.100.1 で再ビルドすると `std` のパニック周辺コードが増えます。再ビルド結果は 17,550 B、50 関数、`.data` 1,119 B となります。`rust-stack64k-aot` はその再ビルド結果に `-zstack-size=65536` のみを追加した構成です。スタック縮小単体で初期メモリが 17 ページから 2 ページへ下がる一方、`dlmalloc` と `std` のコードサイズ自体は残ります。
+
+これに対し、`no_std` と軽量アロケータおよび初期化ガード省略を組み合わせた `rust-talc-aot` では、`rust-aot` 比較で `.wasm` が 12,444 B から 4,868 B へ、非圧縮 DEX が 37,496 B から 25,904 B へ縮小しました。`rust-bump-aot` では `.wasm` が 2,542 B、非圧縮 DEX が 21,296 B まで下がり、メソッド数も 177 件から 148 件へ減少しています。
+
+### 構成の選び方
+
+用途に応じた構成の目安は以下の 3 パターンです。
+
+* `std` の互換性を優先する構成
+* 一般的な `no_std` 向け軽量構成
+* ステートレス小サイズ向け特化構成
+
+既存クレートや `std` API が必要な場合は、`-zstack-size=65536` の指定と `#[global_allocator]` の `talc` 差し替えを優先してください。`std` への依存を外せる場合は、`#![no_std]` と `talc` に `disable_run_ctors_once_workaround: true` を組み合わせる構成が機能制約とサイズの均衡に優れます。状態を保持せず毎回の呼び出しで確保と解放が完結するホットパスでは、リセット型バンプアロケータが最小の DEX サイズと最小限の境界命令を実現します。

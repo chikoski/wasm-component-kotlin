@@ -4,6 +4,10 @@ import androidx.benchmark.junit4.BenchmarkRule
 import androidx.benchmark.junit4.measureRepeated
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.wasm2kt.bench.overhead_rust.OverheadRustComponent
+import com.example.wasm2kt.bench.overhead_rust_bump.OverheadRustBumpComponent
+import com.example.wasm2kt.bench.overhead_rust_lolalloc.OverheadRustLolallocComponent
+import com.example.wasm2kt.bench.overhead_rust_stack64k.OverheadRustStack64kComponent
+import com.example.wasm2kt.bench.overhead_rust_talc.OverheadRustTalcComponent
 import com.example.wasm2kt.bench.overhead_wat.OverheadWatComponent
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,6 +41,22 @@ class OverheadBenchmark {
         com.example.wasm2kt.bench.overhead_rust.withSession(OverheadRustComponent) { op() }
     }
 
+    private inline fun rustStack64k(crossinline op: context(com.example.wasm2kt.bench.overhead_rust_stack64k.Session) () -> Unit) {
+        com.example.wasm2kt.bench.overhead_rust_stack64k.withSession(OverheadRustStack64kComponent) { op() }
+    }
+
+    private inline fun rustTalc(crossinline op: context(com.example.wasm2kt.bench.overhead_rust_talc.Session) () -> Unit) {
+        com.example.wasm2kt.bench.overhead_rust_talc.withSession(OverheadRustTalcComponent) { op() }
+    }
+
+    private inline fun rustLolalloc(crossinline op: context(com.example.wasm2kt.bench.overhead_rust_lolalloc.Session) () -> Unit) {
+        com.example.wasm2kt.bench.overhead_rust_lolalloc.withSession(OverheadRustLolallocComponent) { op() }
+    }
+
+    private inline fun rustBump(crossinline op: context(com.example.wasm2kt.bench.overhead_rust_bump.Session) () -> Unit) {
+        com.example.wasm2kt.bench.overhead_rust_bump.withSession(OverheadRustBumpComponent) { op() }
+    }
+
     // ---- add
 
     @Test fun add_kotlin() {
@@ -51,6 +71,26 @@ class OverheadBenchmark {
 
     @Test fun add_rust_aot() = rust {
         rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust.add(argA, argB).toLong() }
+        finishRun()
+    }
+
+    @Test fun add_rust_stack64k_aot() = rustStack64k {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_stack64k.add(argA, argB).toLong() }
+        finishRun()
+    }
+
+    @Test fun add_rust_talc_aot() = rustTalc {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_talc.add(argA, argB).toLong() }
+        finishRun()
+    }
+
+    @Test fun add_rust_lolalloc_aot() = rustLolalloc {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_lolalloc.add(argA, argB).toLong() }
+        finishRun()
+    }
+
+    @Test fun add_rust_bump_aot() = rustBump {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_bump.add(argA, argB).toLong() }
         finishRun()
     }
 
@@ -71,6 +111,26 @@ class OverheadBenchmark {
         finishRun()
     }
 
+    @Test fun lcgSum1e6_rust_stack64k_aot() = rustStack64k {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_stack64k.lcgSum(lcgSeed, lcgN).toLong() }
+        finishRun()
+    }
+
+    @Test fun lcgSum1e6_rust_talc_aot() = rustTalc {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_talc.lcgSum(lcgSeed, lcgN).toLong() }
+        finishRun()
+    }
+
+    @Test fun lcgSum1e6_rust_lolalloc_aot() = rustLolalloc {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_lolalloc.lcgSum(lcgSeed, lcgN).toLong() }
+        finishRun()
+    }
+
+    @Test fun lcgSum1e6_rust_bump_aot() = rustBump {
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_bump.lcgSum(lcgSeed, lcgN).toLong() }
+        finishRun()
+    }
+
     // ---- checksum-bytes (16 B, 1 KiB, 64 KiB)
 
     @Test fun checksumBytes16_kotlin() {
@@ -88,6 +148,30 @@ class OverheadBenchmark {
     @Test fun checksumBytes16_rust_aot() = rust {
         val data = OverheadPayloads.bytes16
         rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust.checksumBytes(data).toLong() }
+        finishRun()
+    }
+
+    @Test fun checksumBytes16_rust_stack64k_aot() = rustStack64k {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_stack64k.checksumBytes(data).toLong() }
+        finishRun()
+    }
+
+    @Test fun checksumBytes16_rust_talc_aot() = rustTalc {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_talc.checksumBytes(data).toLong() }
+        finishRun()
+    }
+
+    @Test fun checksumBytes16_rust_lolalloc_aot() = rustLolalloc {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_lolalloc.checksumBytes(data).toLong() }
+        finishRun()
+    }
+
+    @Test fun checksumBytes16_rust_bump_aot() = rustBump {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated { acc += com.example.wasm2kt.bench.overhead_rust_bump.checksumBytes(data).toLong() }
         finishRun()
     }
 
@@ -151,6 +235,42 @@ class OverheadBenchmark {
         val data = OverheadPayloads.bytes16
         rule.measureRepeated {
             val res = com.example.wasm2kt.bench.overhead_rust.transformBytes(data)
+            acc += res.size.toLong() + (res[0].toInt() and 0xFF)
+        }
+        finishRun()
+    }
+
+    @Test fun transformBytes16_rust_stack64k_aot() = rustStack64k {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_stack64k.transformBytes(data)
+            acc += res.size.toLong() + (res[0].toInt() and 0xFF)
+        }
+        finishRun()
+    }
+
+    @Test fun transformBytes16_rust_talc_aot() = rustTalc {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_talc.transformBytes(data)
+            acc += res.size.toLong() + (res[0].toInt() and 0xFF)
+        }
+        finishRun()
+    }
+
+    @Test fun transformBytes16_rust_lolalloc_aot() = rustLolalloc {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_lolalloc.transformBytes(data)
+            acc += res.size.toLong() + (res[0].toInt() and 0xFF)
+        }
+        finishRun()
+    }
+
+    @Test fun transformBytes16_rust_bump_aot() = rustBump {
+        val data = OverheadPayloads.bytes16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_bump.transformBytes(data)
             acc += res.size.toLong() + (res[0].toInt() and 0xFF)
         }
         finishRun()
@@ -234,6 +354,42 @@ class OverheadBenchmark {
         val text = OverheadPayloads.text16
         rule.measureRepeated {
             val res = com.example.wasm2kt.bench.overhead_rust.uppercaseAscii(text)
+            acc += res.length.toLong() + res[0].code
+        }
+        finishRun()
+    }
+
+    @Test fun uppercaseAscii16_rust_stack64k_aot() = rustStack64k {
+        val text = OverheadPayloads.text16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_stack64k.uppercaseAscii(text)
+            acc += res.length.toLong() + res[0].code
+        }
+        finishRun()
+    }
+
+    @Test fun uppercaseAscii16_rust_talc_aot() = rustTalc {
+        val text = OverheadPayloads.text16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_talc.uppercaseAscii(text)
+            acc += res.length.toLong() + res[0].code
+        }
+        finishRun()
+    }
+
+    @Test fun uppercaseAscii16_rust_lolalloc_aot() = rustLolalloc {
+        val text = OverheadPayloads.text16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_lolalloc.uppercaseAscii(text)
+            acc += res.length.toLong() + res[0].code
+        }
+        finishRun()
+    }
+
+    @Test fun uppercaseAscii16_rust_bump_aot() = rustBump {
+        val text = OverheadPayloads.text16
+        rule.measureRepeated {
+            val res = com.example.wasm2kt.bench.overhead_rust_bump.uppercaseAscii(text)
             acc += res.length.toLong() + res[0].code
         }
         finishRun()
