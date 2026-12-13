@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds optimized Rust guest variants for overhead comparison (#233) without touching fixtures/overhead-rust.wasm.
-# Needs Rust (wasm32-unknown-unknown) and wasm-tools.
+# Verified with rustc 1.100.1 (pinned in rust-toolchain.toml) and wasm-tools 1.258.0.
 # Optional post-link size/code pass (unavailable in the initial verification environment):
 #   wasm-opt -Os --strip-debug target/wasm32-unknown-unknown/release/overhead_rust_opt_fixture.wasm -o core.opt.wasm
 set -euo pipefail

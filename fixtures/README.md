@@ -15,10 +15,10 @@ decomposer（`decomposer/regenerate-fixtures.sh`）で共有しています。
 | `heavy` | 性能とサイズの計測用（Rust の std + regex + serde_json、1.2 MB）。[docs/performance.md](../docs/performance.md) | [`src/heavy`](src/heavy)（`build.sh` で再ビルド） |
 | `overhead-wat` | Kotlin・手書き WAT・Rust のオーバーヘッド比較用手書き WAT コンポーネント（#212） | [`src/overhead-wat`](src/overhead-wat)（`build.sh` で再ビルド） |
 | `overhead-rust` | Kotlin・手書き WAT・Rust のオーバーヘッド比較用 Rust 製コンポーネント（#212） | [`src/overhead-rust`](src/overhead-rust)（`build.sh` で再ビルド） |
-| `overhead-rust-stack64k` | `std` 構成のまま `-zstack-size=65536` を適用した Rust 比較用コンポーネント（#233） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
-| `overhead-rust-talc` | `#![no_std]` + `talc` + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
-| `overhead-rust-lolalloc` | `#![no_std]` + `lol_alloc` + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
-| `overhead-rust-bump` | `#![no_std]` + リセット型バンプアロケータ + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
+| `overhead-rust-stack64k` | `std` 構成のまま `-zstack-size=65536` を適用した Rust 比較用コンポーネント（#233、`rustc 1.100.1` / `wasm-tools 1.258.0`） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
+| `overhead-rust-talc` | `#![no_std]` + `talc` + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233、`rustc 1.100.1` / `wasm-tools 1.258.0`） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
+| `overhead-rust-lolalloc` | `#![no_std]` + `lol_alloc` + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233、`rustc 1.100.1` / `wasm-tools 1.258.0`） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
+| `overhead-rust-bump` | `#![no_std]` + リセット型バンプアロケータ + `64 KiB` スタック + 初期化ガード無効化の Rust 比較用コンポーネント（#233、`rustc 1.100.1` / `wasm-tools 1.258.0`） | [`src/overhead-rust-opt`](src/overhead-rust-opt)（`build.sh` で再ビルド） |
 | `abi-edge` | Canonical ABI の検証用。core の値をそのまま返し、不正な char / 判別子 / 文字列 / ポインタ、`cabi_realloc` の異常を起こす | [`src/abi-edge`](src/abi-edge)（手書きの WAT。`build.sh` で再ビルド） |
 | `res-edge` | resource の所有権の検証用。コンポーネント定義の resource を、生のハンドル番号で操作する（返したハンドルの再利用など。#31） | [`src/res-edge`](src/res-edge)（手書きの WAT。`build.sh` で再ビルド） |
 | `composed-str` | 子コンポーネントがそれぞれメモリを持ち、文字列（3 つのエンコーディングのすべての組み合わせ）と list を受け渡す合成コンポーネント。アダプターが 2 つのメモリを import し、transcoder と trap を使う（#47） | [`src/composed-str`](src/composed-str)（`gen-wat.py` が WAT を生成。`build.sh` で再ビルド） |
