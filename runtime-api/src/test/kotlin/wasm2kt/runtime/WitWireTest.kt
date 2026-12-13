@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** The binary value format (ADR-0015). */
@@ -133,5 +135,121 @@ class WitWireTest {
         w.reset()
         assertEquals(0, w.size)
         assertEquals(initial, w.buffer.size)
+    }
+
+    @Test
+    fun `boolean false, writer size, and reader cursor properties round trip`() {
+        val w = WitWriter()
+        w.bool(false)
+        w.bool(true)
+        assertEquals(2, w.size)
+
+        val r = w.toReader()
+        assertEquals(0, r.position)
+        assertEquals(2, r.remaining)
+        assertFalse(r.bool())
+        assertEquals(1, r.position)
+        assertEquals(1, r.remaining)
+        assertTrue(r.bool())
+        assertEquals(2, r.position)
+        assertEquals(0, r.remaining)
+        r.requireEnd()
+    }
+
+    @Test
+    fun `short grows zero-capacity writer`() {
+        val w = WitWriter(0)
+        w.short(0x1234)
+        assertEquals(2, w.size)
+        val r = w.toReader()
+        assertEquals(0x1234.toShort(), r.short())
+        r.requireEnd()
+    }
+
+    @Test
+    fun `strings cover UTF-8 boundary code points and trailing lone surrogates`() {
+        val boundarySamples = listOf(
+            "\u007F",
+            "\u0080",
+            "\u07FF",
+            "\u0800",
+            "\uFFFF",
+            "\uD800\uDC00",
+            "\uDBFF\uDFFF",
+        )
+        for (s in boundarySamples) {
+            val w = WitWriter()
+            w.string(s)
+            val expected = s.toByteArray(Charsets.UTF_8)
+            val r = w.toReader()
+            assertEquals(expected.size, r.int())
+            assertContentEquals(expected, r.region(expected.size) { arr, off -> arr.copyOfRange(off, off + expected.size) })
+            r.requireEnd()
+            assertEquals(s, WitReader(w.toByteArray()).string())
+        }
+
+        assertThrows<IllegalArgumentException> { WitWriter().string("\uD800") }
+        assertThrows<IllegalArgumentException> { WitWriter().string("a\uD800") }
+        assertThrows<IllegalArgumentException> { WitWriter().string("\uDFFF") }
+    }
+
+    @Test
+    fun `reader codePoint validates Unicode scalar boundaries`() {
+        val valid = listOf(0, 0xD7FF, 0xE000, 0x10FFFF)
+        for (cp in valid) {
+            val w = WitWriter().apply { codePoint(cp) }
+            val r = w.toReader()
+            assertEquals(cp, r.codePoint())
+            r.requireEnd()
+        }
+
+        val invalid = listOf(-1, 0xD800, 0xDFFF, 0x110000)
+        for (cp in invalid) {
+            val w = WitWriter().apply { int(cp) }
+            assertThrows<IllegalStateException> { w.toReader().codePoint() }
+        }
+    }
+
+    @Test
+    fun `raw copies slice, reserve accepts zero length, and region reads slice`() {
+        val w = WitWriter(0)
+        assertEquals(0, w.reserve(0))
+        val src = byteArrayOf(10, 20, 30, 40, 50)
+        w.raw(src, 1, 3)
+        assertEquals(3, w.size)
+        assertContentEquals(byteArrayOf(20, 30, 40), w.toByteArray())
+
+        val r = w.toReader()
+        assertEquals(20, r.byte().toInt())
+        val tail = r.region(2) { arr, off -> arr.copyOfRange(off, off + 2) }
+        assertContentEquals(byteArrayOf(30, 40), tail)
+        r.requireEnd()
+    }
+
+    @Test
+    fun `truncated read after advancing position throws IllegalStateException`() {
+        val r = WitReader(byteArrayOf(1, 2, 3, 4))
+        assertEquals(1, r.byte().toInt())
+        assertThrows<IllegalStateException> { r.int() }
+    }
+
+    @Test
+    fun `ownHostResource and borrowHostResource write table reps`() {
+        class TestRes : WitHostResource
+        val borrowed = TestRes()
+        val owned = TestRes()
+        HostResourceTable().use { table ->
+            val w = WitWriter()
+            table.bind {
+                w.borrowHostResource(borrowed)
+                w.ownHostResource(owned)
+            }
+            val r = w.toReader()
+            val borrowedRep = r.int()
+            val ownedRep = r.int()
+            r.requireEnd()
+            assertSame(owned, table.take(ownedRep, TestRes::class.java))
+            assertThrows<IllegalStateException> { table.borrow(borrowedRep, TestRes::class.java) }
+        }
     }
 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -303,6 +304,61 @@ class HostResourceTableTest {
 
             assertSame(unscopedRes, table.borrow(unscopedRep, Res::class.java))
             assertEquals(1, table.size)
+        }
+    }
+
+    @Test
+    fun `bind and setCurrent manage and restore thread-local table binding`() {
+        assertNull(HostResourceTable.currentOrNull())
+        assertThrows<IllegalStateException> { HostResourceTable.current() }
+
+        HostResourceTable().use { outer ->
+            HostResourceTable().use { inner ->
+                outer.bind {
+                    assertSame(outer, HostResourceTable.currentOrNull())
+                    assertSame(outer, HostResourceTable.current())
+                    inner.bind {
+                        assertSame(inner, HostResourceTable.currentOrNull())
+                    }
+                    assertSame(outer, HostResourceTable.currentOrNull())
+                }
+                assertNull(HostResourceTable.currentOrNull())
+
+                HostResourceTable.setCurrent(outer)
+                assertSame(outer, HostResourceTable.currentOrNull())
+                HostResourceTable.setCurrent(null)
+                assertNull(HostResourceTable.currentOrNull())
+            }
+        }
+    }
+
+    @Test
+    fun `nested sync bind restores outer lend scope for subsequent lends`() {
+        HostResourceTable().use { table ->
+            val r1 = Res()
+            val r2 = Res()
+            table.bind {
+                table.bind {
+                    table.lend(r1)
+                }
+                val rep2 = table.lend(r2)
+                assertSame(r2, table.borrow(rep2, Res::class.java))
+            }
+            assertEquals(0, table.size)
+            table.bind { table.lower(r2) }
+        }
+    }
+
+    @Test
+    fun `bindSuspending returns block result`(): Unit = runBlocking {
+        HostResourceTable().use { table ->
+            val r = Res()
+            val result = table.bindSuspending {
+                table.lend(r)
+                "done"
+            }
+            assertEquals("done", result)
+            assertEquals(0, table.size)
         }
     }
 }

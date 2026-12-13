@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("org.jetbrains.kotlin.jvm")
     alias(libs.plugins.animalsniffer)
+    alias(libs.plugins.pitest)
     `maven-publish`
 }
 
@@ -38,4 +39,35 @@ dependencies {
 }
 animalsniffer {
     sourceSets = listOf(project.sourceSets.main.get())
+}
+
+// Trial mutation testing (Issue #167 Phase 1): scoped to pure classes without score threshold gate.
+pitest {
+    pitestVersion.set(libs.versions.pitest.core)
+    junit5PluginVersion.set(libs.versions.pitest.junit5)
+    addJUnitPlatformLauncher.set(false)
+    targetClasses.set(
+        setOf(
+            "wasm2kt.runtime.WitWriter",
+            "wasm2kt.runtime.WitWriter\$*",
+            "wasm2kt.runtime.WitReader",
+            "wasm2kt.runtime.WitReader\$*",
+            "wasm2kt.runtime.WitWireKt",
+            "wasm2kt.runtime.HostResourceTable",
+            "wasm2kt.runtime.HostResourceTable\$*",
+            "wasm2kt.runtime.WitHostResource",
+            "wasm2kt.runtime.WitHostResource\$*",
+            "wasm2kt.runtime.WitBorrowed",
+            "wasm2kt.runtime.Linker",
+            "wasm2kt.runtime.Linker\$*",
+            "wasm2kt.runtime.ImportsFactory",
+            "wasm2kt.runtime.ImportsFactory\$*",
+        )
+    )
+    targetTests.set(setOf("wasm2kt.runtime.*"))
+    avoidCallsTo.set(setOf("kotlin.jvm.internal", "kotlin.ResultKt"))
+    threads.set(4)
+    outputFormats.set(setOf("HTML", "XML"))
+    timestampedReports.set(false)
+    failWhenNoMutations.set(true)
 }
