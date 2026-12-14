@@ -48,9 +48,17 @@ val overheadBenchComponents = listOf(
     "overhead-wat",
     "overhead-rust",
     "overhead-rust-stack64k",
+    "overhead-rust-stack64k-wasmopt",
+    "overhead-rust-stack64k-wasmopt-oz",
+    "overhead-rust-stack64k-wasmopt-o3",
     "overhead-rust-talc",
+    "overhead-rust-talc-wasmopt",
+    "overhead-rust-talc-wasmopt-o3",
     "overhead-rust-lolalloc",
+    "overhead-rust-lolalloc-wasmopt",
+    "overhead-rust-lolalloc-wasmopt-oz",
     "overhead-rust-bump",
+    "overhead-rust-bump-wasmopt",
 )
 
 val prepareAsyncBench by tasks.registering(JavaExec::class) {

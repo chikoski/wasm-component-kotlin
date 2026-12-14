@@ -778,7 +778,136 @@ Apple Silicon macOS 上の OpenJDK 21.0.13.0.2 において、`:benchmarks:bench
 
 ---
 
-## 16. 再計測の手順
+## 16. `wasm-opt` 適用によるサイズと実行速度の比較結果
+
+[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) では、第 15 節の比較構成群および同一 `rustc` で再ビルドした標準 `std` 構成に対し、`wasm-tools component new` の前段で Binaryen の `wasm-opt` を適用した場合のバイナリ構造、Android R8 縮小後サイズ、Host JVM 定常速度、および Android ART 性能を比較しました。既存の `fixtures/overhead-rust.wasm` と第 15 節の未適用バリアント群はそのまま保持し、`-Os`、`-Oz`、および `-O3` に `--strip-debug` を組み合わせた構成を並べて評価しています。
+
+使用したツールチェインは `rustc` 1.100.1、`wasm-tools` 1.258.0、および `wasm-opt` version 134 です。`rustc` 1.100.1 の `wasm32-unknown-unknown` 出力は `memory.copy` 命令を含むため、`wasm-opt` 側では `--enable-bulk-memory-opt` の指定が必須でした。あわせて `--enable-multivalue`、`--enable-mutable-globals`、`--enable-nontrapping-float-to-int`、および `--enable-sign-ext` を有効にして最適化しています。比較対象の `overhead-rust-opt` 系 8 構成は `fixtures/src/overhead-rust-opt/build.sh --with-wasm-opt` で再生成でき、通常の Gradle ビルドや CI に `wasm-opt` 依存は加えていません。
+
+### 16.1 最適化オプションごとのバイナリ構造差分
+
+各構成へ `wasm-opt` の `-Os`、`-Oz`、および `-O3` と `--strip-debug` を適用し、`wasm-tools component new` と `wasm-tools validate` を通過したコンポーネントの `.wasm` サイズ、コア関数数、`.data` サイズ、および初期線形メモリページ数を以下に示します。`rust-std-1.100` は `fixtures/src/overhead-rust` を `rustc` 1.100.1 で再ビルドした基準です。
+
+| 構成と最適化オプション | `.wasm` サイズ | コア関数数 | `.data` サイズ | 初期ページ数 |
+| :--- | ---: | ---: | ---: | ---: |
+| `rust-std-1.100` 未適用 | 17,550 B | 50 件 | 1,119 B | 17 ページ |
+| `rust-std-1.100` `-Os`・`-Oz` | 15,358 B | 37 件 | 659 B | 17 ページ |
+| `rust-std-1.100` `-O3` | 15,361 B | 36 件 | 659 B | 17 ページ |
+| `rust-stack64k` 未適用 | 17,547 B | 50 件 | 1,117 B | 2 ページ |
+| `rust-stack64k` `-Os`・`-Oz` | 14,970 B | 37 件 | 657 B | 2 ページ |
+| `rust-stack64k` `-O3` | 14,971 B | 36 件 | 657 B | 2 ページ |
+| `rust-talc` 未適用 | 4,868 B | 11 件 | 12 B | 2 ページ |
+| `rust-talc` `-Os`・`-Oz` | 4,522 B | 11 件 | 9 B | 2 ページ |
+| `rust-talc` `-O3` | 4,525 B | 11 件 | 9 B | 2 ページ |
+| `rust-lolalloc` 未適用 | 4,051 B | 11 件 | 23 B | 2 ページ |
+| `rust-lolalloc` `-Os` | 3,860 B | 10 件 | 20 B | 2 ページ |
+| `rust-lolalloc` `-Oz`・`-O3` | 3,858 B | 10 件 | 20 B | 2 ページ |
+| `rust-bump` 未適用 | 2,542 B | 8 件 | 12 B | 2 ページ |
+| `rust-bump` `-Os`・`-Oz`・`-O3` | 2,414 B | 8 件 | 9 B | 2 ページ |
+
+小規模な `no_std` 構成では最適化パスの収束が近く、`rust-bump` は `-Os`、`-Oz`、および `-O3` がバイト単位で同一のバイナリになりました。`rust-talc` は `-Os` と `-Oz` が同一で、`rust-lolalloc` は `-Oz` と `-O3` が同一です。いずれの構成でも `memory-packing` によりアクティブデータセグメントの先頭や末尾のゼロ列が除かれ、`.data` サイズが減りました。`rust-std-1.100` と `rust-stack64k` では `.wasm` サイズが約 12〜15% 減少し、コア関数数も 50 件から 36〜37 件へ減っています。また、`talc`、`lol_alloc`、およびリセット型バンプアロケータでは間接呼び出しが存在しないため、`wasm-opt` により未使用の `table` と `elem` セグメントが除去されました。
+
+### 16.2 R8 縮小後の APK と DEX サイズ比較
+
+`samples/android/benchmark/measure-overhead-r8-size.sh` を用いて、Android SDK 35、`minSdk 26`、AGP `9.5.3`、Kotlin `2.5.0`、`isMinifyEnabled = true` の条件で R8 縮小後サイズを計測しました。`rust-std-1.100` 系は同スクリプトと同一のアプリ雛形を用いて同一コミット上で個別に計測しています。全構成で `wire_classes` と `meta_or_plan` は 0 件でした。
+
+| 構成 | `.wasm` サイズ | APK サイズ | 非圧縮 DEX サイズ | DEX クラス数 | DEX メソッド数 | `.data` 資源 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kotlin-only` | 0 B | 20,902 B | 2,604 B | 1 件 | 22 件 | 0 B |
+| `wat-aot` | 1,419 B | 29,043 B | 16,240 B | 15 件 | 117 件 | 0 B |
+| `rust-aot` | 12,444 B | 41,080 B | 37,096 B | 19 件 | 176 件 | 184 B |
+| `rust-std-1.100` 未適用 | 17,550 B | 45,261 B | 45,760 B | 19 件 | 205 件 | 1,112 B |
+| `rust-std-1.100-wasmopt` `-Os`・`-Oz` | 15,358 B | 45,105 B | 45,468 B | 19 件 | 204 件 | 653 B |
+| `rust-std-1.100-wasmopt` `-O3` | 15,361 B | 45,073 B | 45,384 B | 19 件 | 204 件 | 653 B |
+| `rust-stack64k-aot` | 17,547 B | 45,321 B | 45,804 B | 19 件 | 205 件 | 1,112 B |
+| `rust-stack64k-wasmopt-aot` `-Os` | 14,970 B | 45,244 B | 45,540 B | 19 件 | 204 件 | 653 B |
+| `rust-stack64k-wasmopt-oz-aot` `-Oz` | 14,970 B | 45,269 B | 45,552 B | 19 件 | 204 件 | 653 B |
+| `rust-stack64k-wasmopt-o3-aot` `-O3` | 14,971 B | 45,213 B | 45,468 B | 19 件 | 204 件 | 653 B |
+| `rust-talc-aot` | 4,868 B | 34,173 B | 25,156 B | 18 件 | 161 件 | 12 B |
+| `rust-talc-wasmopt-aot` `-Os`・`-Oz` | 4,522 B | 33,824 B | 23,872 B | 16 件 | 152 件 | 9 B |
+| `rust-talc-wasmopt-o3-aot` `-O3` | 4,525 B | 33,793 B | 23,788 B | 16 件 | 152 件 | 9 B |
+| `rust-lolalloc-aot` | 4,051 B | 33,265 B | 23,944 B | 18 件 | 157 件 | 20 B |
+| `rust-lolalloc-wasmopt-aot` `-Os` | 3,860 B | 32,756 B | 22,664 B | 16 件 | 147 件 | 17 B |
+| `rust-lolalloc-wasmopt-oz-aot` `-Oz`・`-O3` | 3,858 B | 32,773 B | 22,672 B | 16 件 | 147 件 | 17 B |
+| `rust-bump-aot` | 2,542 B | 31,617 B | 20,812 B | 18 件 | 146 件 | 12 B |
+| `rust-bump-wasmopt-aot` `-Os`・`-Oz`・`-O3` | 2,414 B | 31,204 B | 19,724 B | 16 件 | 139 件 | 9 B |
+
+`no_std` 構成では `wasm-opt` によって未使用の `table` と `elem` セグメントが取り除かれた結果、AOT コンパイラが関数テーブルと間接呼び出しディスパッチ用のクラスを出力しなくなりました。これにより DEX クラス数が 18 件から 16 件へ減少し、DEX メソッド数も `rust-talc` で 9 件、`rust-lolalloc` で 10 件、`rust-bump` で 7 件減りました。`rust-bump-wasmopt-aot` では非圧縮 DEX サイズが `20,812 B` から `19,724 B` へ縮小しています。`rust-stack64k` では `dlmalloc` が関数テーブルを参照するためクラス数 19 件は維持された一方、`.data` 資源が `1,112 B` から `653 B` へ減少し、`-O3` 版では `or` 連鎖の短絡分岐化などにより DEX サイズが `45,804 B` から `45,468 B` へ下がりました。なお、すべての `wasm-opt` 適用済み構成について `AotOverheadParityTest` と `OverheadParityTest` で出力一致、`memory.grow` 動作、および反復時の線形メモリ上限維持を確認しています。
+
+### 16.3 Host JVM における定常呼び出し時間とセッション生成
+
+Apple Silicon macOS 上の OpenJDK 21.0.13.0.2 環境で `./gradlew -Pwasm2kt.bench :benchmarks:benchOverhead` を実行し、全 14 構成の定常呼び出し時間と `open-close-session` を同一プロセスで比較しました。
+
+| ワークロード | `rust-stack64k` 未適用 | `rust-stack64k` `-Os` | `rust-stack64k` `-Oz` | `rust-stack64k` `-O3` | `rust-talc` 未適用 | `rust-talc` `-Os` | `rust-talc` `-O3` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 16.7 ns | 16.6 ns | 16.1 ns | 16.4 ns | 15.9 ns | 16.1 ns | 16.0 ns |
+| `lcg-sum` 100 万回 | 301.11 µs | 300.11 µs | 300.94 µs | 300.75 µs | 299.30 µs | 298.73 µs | 299.26 µs |
+| `checksum-bytes` 16 B | 39.3 ns | 37.8 ns | 38.7 ns | 38.6 ns | 58.6 ns | 59.7 ns | 59.7 ns |
+| `checksum-bytes` 1 KiB | 961.2 ns | 960.6 ns | 960.3 ns | 957.4 ns | 970.1 ns | 970.6 ns | 970.1 ns |
+| `checksum-bytes` 64 KiB | 60.84 µs | 60.94 µs | 60.99 µs | 61.03 µs | 60.31 µs | 60.61 µs | 60.70 µs |
+| `transform-bytes` 16 B | 38.6 ns | 38.7 ns | 39.5 ns | 39.3 ns | 63.4 ns | 61.5 ns | 62.5 ns |
+| `transform-bytes` 1 KiB | 349.4 ns | 345.6 ns | 350.1 ns | 345.2 ns | 374.0 ns | 372.0 ns | 375.5 ns |
+| `transform-bytes` 64 KiB | 21.18 µs | 21.14 µs | 21.10 µs | 21.08 µs | 20.88 µs | 20.88 µs | 20.88 µs |
+| `uppercase-ascii` 16 B | 72.2 ns | 60.5 ns | 60.5 ns | 60.5 ns | 83.9 ns | 82.3 ns | 84.2 ns |
+| `uppercase-ascii` 4 KiB | 10.04 µs | 6.67 µs | 6.65 µs | 6.63 µs | 6.57 µs | 6.58 µs | 6.59 µs |
+| `open-close-session` | 20.54 µs | 20.90 µs | 21.17 µs | 21.08 µs | 20.02 µs | 20.36 µs | 20.54 µs |
+
+| ワークロード | `rust-lolalloc` 未適用 | `rust-lolalloc` `-Os` | `rust-lolalloc` `-Oz` | `rust-bump` 未適用 | `rust-bump` `-Os` | `wat-aot` | `rust-aot` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 16.1 ns | 16.0 ns | 16.1 ns | 15.9 ns | 16.1 ns | 15.5 ns | 16.5 ns |
+| `lcg-sum` 100 万回 | 298.99 µs | 298.95 µs | 298.71 µs | 299.02 µs | 300.59 µs | 941.47 µs | 302.76 µs |
+| `checksum-bytes` 16 B | 28.7 ns | 27.8 ns | 28.5 ns | 29.9 ns | 29.1 ns | 30.0 ns | 41.9 ns |
+| `checksum-bytes` 1 KiB | 946.4 ns | 943.2 ns | 942.2 ns | 939.5 ns | 939.9 ns | 959.3 ns | 956.2 ns |
+| `checksum-bytes` 64 KiB | 60.64 µs | 60.75 µs | 60.67 µs | 61.06 µs | 60.63 µs | 61.52 µs | 60.89 µs |
+| `transform-bytes` 16 B | 41.6 ns | 41.1 ns | 41.8 ns | 31.5 ns | 31.5 ns | 29.4 ns | 41.7 ns |
+| `transform-bytes` 1 KiB | 346.6 ns | 350.6 ns | 351.0 ns | 338.4 ns | 338.5 ns | 446.4 ns | 353.0 ns |
+| `transform-bytes` 64 KiB | 20.68 µs | 20.61 µs | 20.68 µs | 20.86 µs | 21.16 µs | 30.58 µs | 21.16 µs |
+| `uppercase-ascii` 16 B | 61.8 ns | 61.7 ns | 61.3 ns | 49.1 ns | 49.2 ns | 44.0 ns | 65.2 ns |
+| `uppercase-ascii` 4 KiB | 6.67 µs | 6.61 µs | 6.60 µs | 6.68 µs | 6.72 µs | 6.86 µs | 11.71 µs |
+| `open-close-session` | 20.33 µs | 20.66 µs | 20.84 µs | 19.90 µs | 20.32 µs | 1.44 µs | 28.96 µs |
+
+Host JVM では、`rust-stack64k` に対する `wasm-opt` の適用で `uppercase-ascii` の 16 B が `72.2 ns` から `60.5 ns` へ、4 KiB が `10.04 µs` から `6.63〜6.67 µs` へ短縮しました。`rust-stack64k` は `wit-bindgen` の `run_ctors_once` を保持しています。しかし、`wasm-opt` が空の `__wasm_call_ctors` 呼び出しをインライン化して関数内の `call` 命令を除去したため、`WasmBytecodeEmitter` による線形メモリ配列の巻き上げが有効化されています。一方、`lcg-sum` 100 万回や 64 KiB 処理のループ速度は `-Oz`、`-Os`、`-O3` のいずれでも未適用と同等であり、`-Oz` によるループ性能低下は生じませんでした。`no_std` 構成の 16 B 入力および `open-close-session` も適用前後でほぼ横ばいです。
+
+### 16.4 Android ART における実行時間と初回起動比較
+
+ローカルの ARM64 Android 16 エミュレーター `Medium_Phone_API_36.1` 上で `OverheadColdStartProbe` と `OverheadBenchmark` を計測しました。端末指紋は `google/sdk_gphone64_arm64/emu64a:16/BP41.250916.009.A1/14246511:user/release-keys` です。定常計測の前には `cmd package compile -m speed -f` を実行し、`androidx.benchmark.profiling.mode` を `None` に設定しています。なお、`OverheadBenchmark` 全 84 項目の初回一括実行時は 43 件完了後に端末ストレージの上限で `ENOSPC` が発生したため、残りの 41 件を 15 件以下の 3 バッチに分けて追加実行し、全 84 件の計測結果を統合しました。
+
+新規プロセス 9 回の中央値による初回起動時間は以下のとおりです。
+
+| 対象 | 初回 `open` | 初回呼び出し | 初回合計 | 2 回目呼び出し | 2 回目 `open` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `kotlin` | — | 0.029 ms | 0.029 ms | 0.005 ms | — |
+| `wat-aot` | 0.175 ms | 0.044 ms | 0.222 ms | 0.006 ms | 0.006 ms |
+| `rust-aot` | 0.336 ms | 0.047 ms | 0.382 ms | 0.005 ms | 0.026 ms |
+| `rust-stack64k-aot` | 0.326 ms | 0.049 ms | 0.375 ms | 0.005 ms | 0.038 ms |
+| `rust-stack64k-wasmopt-aot` `-Os` | 0.321 ms | 0.051 ms | 0.376 ms | 0.006 ms | 0.036 ms |
+| `rust-stack64k-wasmopt-oz-aot` `-Oz` | 0.311 ms | 0.050 ms | 0.363 ms | 0.006 ms | 0.036 ms |
+| `rust-talc-aot` | 0.308 ms | 0.030 ms | 0.337 ms | 0.005 ms | 0.022 ms |
+| `rust-talc-wasmopt-aot` `-Os` | 0.277 ms | 0.034 ms | 0.312 ms | 0.006 ms | 0.021 ms |
+| `rust-lolalloc-aot` | 0.300 ms | 0.030 ms | 0.330 ms | 0.005 ms | 0.023 ms |
+| `rust-lolalloc-wasmopt-aot` `-Os` | 0.278 ms | 0.036 ms | 0.315 ms | 0.006 ms | 0.022 ms |
+| `rust-bump-aot` | 0.288 ms | 0.029 ms | 0.317 ms | 0.005 ms | 0.022 ms |
+| `rust-bump-wasmopt-aot` `-Os` | 0.271 ms | 0.036 ms | 0.315 ms | 0.006 ms | 0.022 ms |
+
+`wasm-opt` を適用した構成では、テーブル初期化と `.data` サイズ縮小に伴い初回 `open` が `0.005〜0.031 ms` 短縮しました。定常状態の `OverheadBenchmark` 中央値の比較を以下に示します。
+
+| ART ワークロード | `rust-stack64k` 未適用 | `rust-stack64k` `-Os` | `rust-talc` 未適用 | `rust-talc` `-Os` | `rust-lolalloc` 未適用 | `rust-lolalloc` `-Os` | `rust-bump` 未適用 | `rust-bump` `-Os` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `add` | 9.34 ns | 8.61 ns | 7.99 ns | 7.91 ns | 7.88 ns | 7.99 ns | 8.06 ns | 7.91 ns |
+| `lcg-sum` 100 万回 | 312.87 µs | 313.17 µs | 320.08 µs | 316.75 µs | 313.30 µs | 313.26 µs | 312.65 µs | 313.08 µs |
+| `checksum-bytes` 16 B | 128.30 ns | 49.65 ns | 105.40 ns | 105.01 ns | 71.13 ns | 48.41 ns | 56.45 ns | 30.67 ns |
+| `transform-bytes` 16 B | 86.62 ns | 171.91 ns | 139.52 ns | 134.46 ns | 91.93 ns | 86.01 ns | 54.57 ns | 51.62 ns |
+| `uppercase-ascii` 16 B | 145.64 ns | 143.48 ns | 203.36 ns | 201.05 ns | 132.59 ns | 127.54 ns | 115.97 ns | 113.96 ns |
+
+同一エミュレーター上の比較基準として、`wat-aot` の中央値は `add` が `8.20 ns`、`lcg-sum` 100 万回が `960.22 µs`、`checksum-bytes` 16 B が `28.40 ns`、`transform-bytes` 16 B が `52.82 ns`、`uppercase-ascii` 16 B が `111.97 ns` でした。純 Kotlin の中央値は `add` が `0.75 ns`、`lcg-sum` 100 万回が `978.34 µs`、`checksum-bytes` 16 B が `5.80 ns`、`transform-bytes` 16 B が `11.23 ns`、`uppercase-ascii` 16 B が `36.28 ns` です。
+
+`rust-stack64k` については `lcg-sum` 100 万回の `-Oz` が `313.04 µs`、`-O3` が `312.40 µs` であり、ART 上でも `-Oz` によるループ劣化は見られませんでした。64 KiB と 4 KiB の比較では、`rust-stack64k` と `rust-bump` のいずれも `LinearMemory` の読み書きが支配的なため適用前後で同等でした。具体的には `checksum-bytes` 64 KiB が `62.41 µs` から `62.07 µs` および `61.38 µs` から `62.02 µs` となり、`transform-bytes` 64 KiB が `41.19 µs` から `39.56 µs` および `36.94 µs` から `38.28 µs`、`uppercase-ascii` 4 KiB が `14.06 µs` から `14.02 µs` および `14.84 µs` から `14.91 µs` となりました。
+
+一方、16 B 小サイズ入力の `checksum-bytes` では `wasm-opt` による命令簡約化により ART 上の呼び出し時間が短縮しました。`rust-stack64k` は空の `__wasm_call_ctors` 呼び出し除去により `128.30 ns` から `49.65 ns` へ短縮し、`rust-lolalloc` は `71.13 ns` から `48.41 ns` へ下がっています。`rust-bump` も `i32.const 0` とオフセット指定ロードの畳み込みおよび分岐簡約化により `56.45 ns` から `30.67 ns` へ短縮し、`wat-aot` の `28.40 ns` に近づきました。なお、`transform-bytes` 16 B の `rust-stack64k-wasmopt-aot` は最小値 `78.40 ns` で未適用時の最小値 `78.63 ns` と同等だった一方、エミュレーター上の 50 回計測では後半のばらつきにより中央値が `171.91 ns` となりました。
+
+---
+
+## 17. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可

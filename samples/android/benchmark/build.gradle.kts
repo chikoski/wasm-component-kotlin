@@ -74,9 +74,34 @@ wasm2kt {
             packageName.set("com.example.wasm2kt.bench.overhead_rust_stack64k")
             backend.set(Wasm2KtBackend.AOT)
         }
+        register("overhead-rust-stack64k-wasmopt") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-stack64k-wasmopt.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-stack64k-wasmopt-oz") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-stack64k-wasmopt-oz.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-stack64k-wasmopt-o3") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-stack64k-wasmopt-o3.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3")
+            backend.set(Wasm2KtBackend.AOT)
+        }
         register("overhead-rust-talc") {
             source.set(rootProject.file("../../fixtures/overhead-rust-talc.wasm"))
             packageName.set("com.example.wasm2kt.bench.overhead_rust_talc")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-talc-wasmopt") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-talc-wasmopt.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_talc_wasmopt")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-talc-wasmopt-o3") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-talc-wasmopt-o3.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3")
             backend.set(Wasm2KtBackend.AOT)
         }
         register("overhead-rust-lolalloc") {
@@ -84,9 +109,24 @@ wasm2kt {
             packageName.set("com.example.wasm2kt.bench.overhead_rust_lolalloc")
             backend.set(Wasm2KtBackend.AOT)
         }
+        register("overhead-rust-lolalloc-wasmopt") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-lolalloc-wasmopt.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-lolalloc-wasmopt-oz") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-lolalloc-wasmopt-oz.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz")
+            backend.set(Wasm2KtBackend.AOT)
+        }
         register("overhead-rust-bump") {
             source.set(rootProject.file("../../fixtures/overhead-rust-bump.wasm"))
             packageName.set("com.example.wasm2kt.bench.overhead_rust_bump")
+            backend.set(Wasm2KtBackend.AOT)
+        }
+        register("overhead-rust-bump-wasmopt") {
+            source.set(rootProject.file("../../fixtures/overhead-rust-bump-wasmopt.wasm"))
+            packageName.set("com.example.wasm2kt.bench.overhead_rust_bump_wasmopt")
             backend.set(Wasm2KtBackend.AOT)
         }
     }

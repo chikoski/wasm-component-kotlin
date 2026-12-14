@@ -4,10 +4,18 @@
 #   1. kotlin-only        (pure KotlinOverhead, no wasm2kt plugin/runtime)
 #   2. wat-aot            (fixtures/overhead-wat.wasm with Wasm2KtBackend.AOT)
 #   3. rust-aot           (fixtures/overhead-rust.wasm with Wasm2KtBackend.AOT)
-#   4. rust-stack64k-aot  (fixtures/overhead-rust-stack64k.wasm with Wasm2KtBackend.AOT)
-#   5. rust-talc-aot      (fixtures/overhead-rust-talc.wasm with Wasm2KtBackend.AOT)
-#   6. rust-lolalloc-aot  (fixtures/overhead-rust-lolalloc.wasm with Wasm2KtBackend.AOT)
-#   7. rust-bump-aot      (fixtures/overhead-rust-bump.wasm with Wasm2KtBackend.AOT)
+#   4. rust-stack64k-aot         (fixtures/overhead-rust-stack64k.wasm with Wasm2KtBackend.AOT)
+#   5. rust-stack64k-wasmopt-aot (fixtures/overhead-rust-stack64k-wasmopt.wasm with Wasm2KtBackend.AOT)
+#   6. rust-stack64k-wasmopt-oz-aot  (fixtures/overhead-rust-stack64k-wasmopt-oz.wasm with Wasm2KtBackend.AOT)
+#   7. rust-stack64k-wasmopt-o3-aot  (fixtures/overhead-rust-stack64k-wasmopt-o3.wasm with Wasm2KtBackend.AOT)
+#   8. rust-talc-aot             (fixtures/overhead-rust-talc.wasm with Wasm2KtBackend.AOT)
+#   9. rust-talc-wasmopt-aot     (fixtures/overhead-rust-talc-wasmopt.wasm with Wasm2KtBackend.AOT)
+#  10. rust-talc-wasmopt-o3-aot  (fixtures/overhead-rust-talc-wasmopt-o3.wasm with Wasm2KtBackend.AOT)
+#  11. rust-lolalloc-aot         (fixtures/overhead-rust-lolalloc.wasm with Wasm2KtBackend.AOT)
+#  12. rust-lolalloc-wasmopt-aot (fixtures/overhead-rust-lolalloc-wasmopt.wasm with Wasm2KtBackend.AOT)
+#  13. rust-lolalloc-wasmopt-oz-aot (fixtures/overhead-rust-lolalloc-wasmopt-oz.wasm with Wasm2KtBackend.AOT)
+#  14. rust-bump-aot             (fixtures/overhead-rust-bump.wasm with Wasm2KtBackend.AOT)
+#  15. rust-bump-wasmopt-aot     (fixtures/overhead-rust-bump-wasmopt.wasm with Wasm2KtBackend.AOT)
 # Builds inside <repo>/.tmp/r8-overhead-size and cleans it up on exit.
 set -euo pipefail
 
@@ -25,9 +33,17 @@ mkdir -p "$WORK_DIR/kotlin-only/src/main/kotlin/com/example/size" \
          "$WORK_DIR/wat-aot/src/main/kotlin/com/example/size" \
          "$WORK_DIR/rust-aot/src/main/kotlin/com/example/size" \
          "$WORK_DIR/rust-stack64k-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-stack64k-wasmopt-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-stack64k-wasmopt-oz-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-stack64k-wasmopt-o3-aot/src/main/kotlin/com/example/size" \
          "$WORK_DIR/rust-talc-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-talc-wasmopt-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-talc-wasmopt-o3-aot/src/main/kotlin/com/example/size" \
          "$WORK_DIR/rust-lolalloc-aot/src/main/kotlin/com/example/size" \
-         "$WORK_DIR/rust-bump-aot/src/main/kotlin/com/example/size"
+         "$WORK_DIR/rust-lolalloc-wasmopt-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-lolalloc-wasmopt-oz-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-bump-aot/src/main/kotlin/com/example/size" \
+         "$WORK_DIR/rust-bump-wasmopt-aot/src/main/kotlin/com/example/size"
 
 cat > "$WORK_DIR/gradle.properties" <<'EOF'
 android.useAndroidX=true
@@ -55,13 +71,13 @@ dependencyResolutionManagement {
 
 rootProject.name = "overhead-r8-size"
 includeBuild("$REPO_ROOT")
-include(":kotlin-only", ":wat-aot", ":rust-aot", ":rust-stack64k-aot", ":rust-talc-aot", ":rust-lolalloc-aot", ":rust-bump-aot")
+include(":kotlin-only", ":wat-aot", ":rust-aot", ":rust-stack64k-aot", ":rust-stack64k-wasmopt-aot", ":rust-stack64k-wasmopt-oz-aot", ":rust-stack64k-wasmopt-o3-aot", ":rust-talc-aot", ":rust-talc-wasmopt-aot", ":rust-talc-wasmopt-o3-aot", ":rust-lolalloc-aot", ":rust-lolalloc-wasmopt-aot", ":rust-lolalloc-wasmopt-oz-aot", ":rust-bump-aot", ":rust-bump-wasmopt-aot")
 EOF
 
 cat > "$WORK_DIR/build.gradle.kts" <<'EOF'
 plugins {
-    id("com.android.application") version "9.5.2" apply false
-    id("org.jetbrains.kotlin.jvm") version "2.4.21" apply false
+    id("com.android.application") version "9.5.3" apply false
+    id("org.jetbrains.kotlin.jvm") version "2.5.0" apply false
 }
 EOF
 
@@ -260,13 +276,24 @@ EOF
 write_aot_module "$WORK_DIR/wat-aot" "com.example.size.wat" "overhead-wat.wasm" "OverheadWatComponent" "overhead-wat" "wat-aot"
 write_aot_module "$WORK_DIR/rust-aot" "com.example.size.rust" "overhead-rust.wasm" "OverheadRustComponent" "overhead-rust" "rust-aot"
 write_aot_module "$WORK_DIR/rust-stack64k-aot" "com.example.size.ruststack64k" "overhead-rust-stack64k.wasm" "OverheadRustStack64kComponent" "overhead-rust-stack64k" "rust-stack64k-aot"
+write_aot_module "$WORK_DIR/rust-stack64k-wasmopt-aot" "com.example.size.ruststack64kwasmopt" "overhead-rust-stack64k-wasmopt.wasm" "OverheadRustStack64kWasmoptComponent" "overhead-rust-stack64k-wasmopt" "rust-stack64k-wasmopt-aot"
+write_aot_module "$WORK_DIR/rust-stack64k-wasmopt-oz-aot" "com.example.size.ruststack64kwasmoptoz" "overhead-rust-stack64k-wasmopt-oz.wasm" "OverheadRustStack64kWasmoptOzComponent" "overhead-rust-stack64k-wasmopt-oz" "rust-stack64k-wasmopt-oz-aot"
+write_aot_module "$WORK_DIR/rust-stack64k-wasmopt-o3-aot" "com.example.size.ruststack64kwasmopto3" "overhead-rust-stack64k-wasmopt-o3.wasm" "OverheadRustStack64kWasmoptO3Component" "overhead-rust-stack64k-wasmopt-o3" "rust-stack64k-wasmopt-o3-aot"
 write_aot_module "$WORK_DIR/rust-talc-aot" "com.example.size.rusttalc" "overhead-rust-talc.wasm" "OverheadRustTalcComponent" "overhead-rust-talc" "rust-talc-aot"
+write_aot_module "$WORK_DIR/rust-talc-wasmopt-aot" "com.example.size.rusttalcwasmopt" "overhead-rust-talc-wasmopt.wasm" "OverheadRustTalcWasmoptComponent" "overhead-rust-talc-wasmopt" "rust-talc-wasmopt-aot"
+write_aot_module "$WORK_DIR/rust-talc-wasmopt-o3-aot" "com.example.size.rusttalcwasmopto3" "overhead-rust-talc-wasmopt-o3.wasm" "OverheadRustTalcWasmoptO3Component" "overhead-rust-talc-wasmopt-o3" "rust-talc-wasmopt-o3-aot"
 write_aot_module "$WORK_DIR/rust-lolalloc-aot" "com.example.size.rustlolalloc" "overhead-rust-lolalloc.wasm" "OverheadRustLolallocComponent" "overhead-rust-lolalloc" "rust-lolalloc-aot"
+write_aot_module "$WORK_DIR/rust-lolalloc-wasmopt-aot" "com.example.size.rustlolallocwasmopt" "overhead-rust-lolalloc-wasmopt.wasm" "OverheadRustLolallocWasmoptComponent" "overhead-rust-lolalloc-wasmopt" "rust-lolalloc-wasmopt-aot"
+write_aot_module "$WORK_DIR/rust-lolalloc-wasmopt-oz-aot" "com.example.size.rustlolallocwasmoptoz" "overhead-rust-lolalloc-wasmopt-oz.wasm" "OverheadRustLolallocWasmoptOzComponent" "overhead-rust-lolalloc-wasmopt-oz" "rust-lolalloc-wasmopt-oz-aot"
 write_aot_module "$WORK_DIR/rust-bump-aot" "com.example.size.rustbump" "overhead-rust-bump.wasm" "OverheadRustBumpComponent" "overhead-rust-bump" "rust-bump-aot"
+write_aot_module "$WORK_DIR/rust-bump-wasmopt-aot" "com.example.size.rustbumpwasmopt" "overhead-rust-bump-wasmopt.wasm" "OverheadRustBumpWasmoptComponent" "overhead-rust-bump-wasmopt" "rust-bump-wasmopt-aot"
 
 "$REPO_ROOT/gradlew" -p "$WORK_DIR" --no-daemon \
     :kotlin-only:assembleRelease :wat-aot:assembleRelease :rust-aot:assembleRelease \
-    :rust-stack64k-aot:assembleRelease :rust-talc-aot:assembleRelease :rust-lolalloc-aot:assembleRelease :rust-bump-aot:assembleRelease
+    :rust-stack64k-aot:assembleRelease :rust-stack64k-wasmopt-aot:assembleRelease :rust-stack64k-wasmopt-oz-aot:assembleRelease :rust-stack64k-wasmopt-o3-aot:assembleRelease \
+    :rust-talc-aot:assembleRelease :rust-talc-wasmopt-aot:assembleRelease :rust-talc-wasmopt-o3-aot:assembleRelease \
+    :rust-lolalloc-aot:assembleRelease :rust-lolalloc-wasmopt-aot:assembleRelease :rust-lolalloc-wasmopt-oz-aot:assembleRelease \
+    :rust-bump-aot:assembleRelease :rust-bump-wasmopt-aot:assembleRelease
 
 python3 - "$WORK_DIR" "$REPO_ROOT" <<'PY'
 import os
@@ -280,9 +307,17 @@ configs = [
     ("wat-aot", os.path.join(repo_root, "fixtures", "overhead-wat.wasm")),
     ("rust-aot", os.path.join(repo_root, "fixtures", "overhead-rust.wasm")),
     ("rust-stack64k-aot", os.path.join(repo_root, "fixtures", "overhead-rust-stack64k.wasm")),
+    ("rust-stack64k-wasmopt-aot", os.path.join(repo_root, "fixtures", "overhead-rust-stack64k-wasmopt.wasm")),
+    ("rust-stack64k-wasmopt-oz-aot", os.path.join(repo_root, "fixtures", "overhead-rust-stack64k-wasmopt-oz.wasm")),
+    ("rust-stack64k-wasmopt-o3-aot", os.path.join(repo_root, "fixtures", "overhead-rust-stack64k-wasmopt-o3.wasm")),
     ("rust-talc-aot", os.path.join(repo_root, "fixtures", "overhead-rust-talc.wasm")),
+    ("rust-talc-wasmopt-aot", os.path.join(repo_root, "fixtures", "overhead-rust-talc-wasmopt.wasm")),
+    ("rust-talc-wasmopt-o3-aot", os.path.join(repo_root, "fixtures", "overhead-rust-talc-wasmopt-o3.wasm")),
     ("rust-lolalloc-aot", os.path.join(repo_root, "fixtures", "overhead-rust-lolalloc.wasm")),
+    ("rust-lolalloc-wasmopt-aot", os.path.join(repo_root, "fixtures", "overhead-rust-lolalloc-wasmopt.wasm")),
+    ("rust-lolalloc-wasmopt-oz-aot", os.path.join(repo_root, "fixtures", "overhead-rust-lolalloc-wasmopt-oz.wasm")),
     ("rust-bump-aot", os.path.join(repo_root, "fixtures", "overhead-rust-bump.wasm")),
+    ("rust-bump-wasmopt-aot", os.path.join(repo_root, "fixtures", "overhead-rust-bump-wasmopt.wasm")),
 ]
 forbidden_wire = (
     "wasm2kt.runtime.WitWriter ",
