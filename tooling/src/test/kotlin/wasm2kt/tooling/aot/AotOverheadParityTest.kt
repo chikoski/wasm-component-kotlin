@@ -20,9 +20,17 @@ class AotOverheadParityTest {
         val wat = AotComponentBuild.run(fixtures.resolve("overhead-wat.wasm"), "overhead-wat", "com.example.aot.ow", dir.resolve("ow"))
         val rust = AotComponentBuild.run(fixtures.resolve("overhead-rust.wasm"), "overhead-rust", "com.example.aot.or", dir.resolve("or"))
         val rustStack64k = AotComponentBuild.run(fixtures.resolve("overhead-rust-stack64k.wasm"), "overhead-rust-stack64k", "com.example.aot.ors", dir.resolve("ors"))
+        val rustStack64kWasmopt = AotComponentBuild.run(fixtures.resolve("overhead-rust-stack64k-wasmopt.wasm"), "overhead-rust-stack64k-wasmopt", "com.example.aot.orsw", dir.resolve("orsw"))
+        val rustStack64kWasmoptOz = AotComponentBuild.run(fixtures.resolve("overhead-rust-stack64k-wasmopt-oz.wasm"), "overhead-rust-stack64k-wasmopt-oz", "com.example.aot.orswz", dir.resolve("orswz"))
+        val rustStack64kWasmoptO3 = AotComponentBuild.run(fixtures.resolve("overhead-rust-stack64k-wasmopt-o3.wasm"), "overhead-rust-stack64k-wasmopt-o3", "com.example.aot.orsw3", dir.resolve("orsw3"))
         val rustTalc = AotComponentBuild.run(fixtures.resolve("overhead-rust-talc.wasm"), "overhead-rust-talc", "com.example.aot.ort", dir.resolve("ort"))
+        val rustTalcWasmopt = AotComponentBuild.run(fixtures.resolve("overhead-rust-talc-wasmopt.wasm"), "overhead-rust-talc-wasmopt", "com.example.aot.ortw", dir.resolve("ortw"))
+        val rustTalcWasmoptO3 = AotComponentBuild.run(fixtures.resolve("overhead-rust-talc-wasmopt-o3.wasm"), "overhead-rust-talc-wasmopt-o3", "com.example.aot.ortw3", dir.resolve("ortw3"))
         val rustLolalloc = AotComponentBuild.run(fixtures.resolve("overhead-rust-lolalloc.wasm"), "overhead-rust-lolalloc", "com.example.aot.orl", dir.resolve("orl"))
+        val rustLolallocWasmopt = AotComponentBuild.run(fixtures.resolve("overhead-rust-lolalloc-wasmopt.wasm"), "overhead-rust-lolalloc-wasmopt", "com.example.aot.orlw", dir.resolve("orlw"))
+        val rustLolallocWasmoptOz = AotComponentBuild.run(fixtures.resolve("overhead-rust-lolalloc-wasmopt-oz.wasm"), "overhead-rust-lolalloc-wasmopt-oz", "com.example.aot.orlwz", dir.resolve("orlwz"))
         val rustBump = AotComponentBuild.run(fixtures.resolve("overhead-rust-bump.wasm"), "overhead-rust-bump", "com.example.aot.orb", dir.resolve("orb"))
+        val rustBumpWasmopt = AotComponentBuild.run(fixtures.resolve("overhead-rust-bump-wasmopt.wasm"), "overhead-rust-bump-wasmopt", "com.example.aot.orbw", dir.resolve("orbw"))
 
         val harness = dir.resolve("OverheadParityHarness.kt")
         Files.writeString(
@@ -33,9 +41,17 @@ class AotOverheadParityTest {
             import com.example.aot.ow.OverheadWatComponent
             import com.example.aot.or.OverheadRustComponent
             import com.example.aot.ors.OverheadRustStack64kComponent
+            import com.example.aot.orsw.OverheadRustStack64kWasmoptComponent
+            import com.example.aot.orswz.OverheadRustStack64kWasmoptOzComponent
+            import com.example.aot.orsw3.OverheadRustStack64kWasmoptO3Component
             import com.example.aot.ort.OverheadRustTalcComponent
+            import com.example.aot.ortw.OverheadRustTalcWasmoptComponent
+            import com.example.aot.ortw3.OverheadRustTalcWasmoptO3Component
             import com.example.aot.orl.OverheadRustLolallocComponent
+            import com.example.aot.orlw.OverheadRustLolallocWasmoptComponent
+            import com.example.aot.orlwz.OverheadRustLolallocWasmoptOzComponent
             import com.example.aot.orb.OverheadRustBumpComponent
+            import com.example.aot.orbw.OverheadRustBumpWasmoptComponent
             import kotlin.random.Random
 
             // Mirrors `KotlinOverhead` in `samples/android/benchmark` (separate composite build).
@@ -180,9 +196,17 @@ class AotOverheadParityTest {
                 val owSession = com.example.aot.ow.openSession(OverheadWatComponent)
                 val orSession = com.example.aot.or.openSession(OverheadRustComponent)
                 val orsSession = com.example.aot.ors.openSession(OverheadRustStack64kComponent)
+                val orswSession = com.example.aot.orsw.openSession(OverheadRustStack64kWasmoptComponent)
+                val orswzSession = com.example.aot.orswz.openSession(OverheadRustStack64kWasmoptOzComponent)
+                val orsw3Session = com.example.aot.orsw3.openSession(OverheadRustStack64kWasmoptO3Component)
                 val ortSession = com.example.aot.ort.openSession(OverheadRustTalcComponent)
+                val ortwSession = com.example.aot.ortw.openSession(OverheadRustTalcWasmoptComponent)
+                val ortw3Session = com.example.aot.ortw3.openSession(OverheadRustTalcWasmoptO3Component)
                 val orlSession = com.example.aot.orl.openSession(OverheadRustLolallocComponent)
+                val orlwSession = com.example.aot.orlw.openSession(OverheadRustLolallocWasmoptComponent)
+                val orlwzSession = com.example.aot.orlwz.openSession(OverheadRustLolallocWasmoptOzComponent)
                 val orbSession = com.example.aot.orb.openSession(OverheadRustBumpComponent)
+                val orbwSession = com.example.aot.orbw.openSession(OverheadRustBumpWasmoptComponent)
 
                 val targets = listOf(
                     Triple(
@@ -263,6 +287,110 @@ class AotOverheadParityTest {
                         2,
                         3,
                     ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-stack64k-wasmopt",
+                            orswSession,
+                            { a, b -> context(orswSession) { com.example.aot.orsw.add(a, b) } },
+                            { s, n -> context(orswSession) { com.example.aot.orsw.lcgSum(s, n) } },
+                            { d -> context(orswSession) { com.example.aot.orsw.checksumBytes(d) } },
+                            { d -> context(orswSession) { com.example.aot.orsw.transformBytes(d) } },
+                            { s -> context(orswSession) { com.example.aot.orsw.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-stack64k-wasmopt-oz",
+                            orswzSession,
+                            { a, b -> context(orswzSession) { com.example.aot.orswz.add(a, b) } },
+                            { s, n -> context(orswzSession) { com.example.aot.orswz.lcgSum(s, n) } },
+                            { d -> context(orswzSession) { com.example.aot.orswz.checksumBytes(d) } },
+                            { d -> context(orswzSession) { com.example.aot.orswz.transformBytes(d) } },
+                            { s -> context(orswzSession) { com.example.aot.orswz.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-stack64k-wasmopt-o3",
+                            orsw3Session,
+                            { a, b -> context(orsw3Session) { com.example.aot.orsw3.add(a, b) } },
+                            { s, n -> context(orsw3Session) { com.example.aot.orsw3.lcgSum(s, n) } },
+                            { d -> context(orsw3Session) { com.example.aot.orsw3.checksumBytes(d) } },
+                            { d -> context(orsw3Session) { com.example.aot.orsw3.transformBytes(d) } },
+                            { s -> context(orsw3Session) { com.example.aot.orsw3.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-talc-wasmopt",
+                            ortwSession,
+                            { a, b -> context(ortwSession) { com.example.aot.ortw.add(a, b) } },
+                            { s, n -> context(ortwSession) { com.example.aot.ortw.lcgSum(s, n) } },
+                            { d -> context(ortwSession) { com.example.aot.ortw.checksumBytes(d) } },
+                            { d -> context(ortwSession) { com.example.aot.ortw.transformBytes(d) } },
+                            { s -> context(ortwSession) { com.example.aot.ortw.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-talc-wasmopt-o3",
+                            ortw3Session,
+                            { a, b -> context(ortw3Session) { com.example.aot.ortw3.add(a, b) } },
+                            { s, n -> context(ortw3Session) { com.example.aot.ortw3.lcgSum(s, n) } },
+                            { d -> context(ortw3Session) { com.example.aot.ortw3.checksumBytes(d) } },
+                            { d -> context(ortw3Session) { com.example.aot.ortw3.transformBytes(d) } },
+                            { s -> context(ortw3Session) { com.example.aot.ortw3.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-lolalloc-wasmopt",
+                            orlwSession,
+                            { a, b -> context(orlwSession) { com.example.aot.orlw.add(a, b) } },
+                            { s, n -> context(orlwSession) { com.example.aot.orlw.lcgSum(s, n) } },
+                            { d -> context(orlwSession) { com.example.aot.orlw.checksumBytes(d) } },
+                            { d -> context(orlwSession) { com.example.aot.orlw.transformBytes(d) } },
+                            { s -> context(orlwSession) { com.example.aot.orlw.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-lolalloc-wasmopt-oz",
+                            orlwzSession,
+                            { a, b -> context(orlwzSession) { com.example.aot.orlwz.add(a, b) } },
+                            { s, n -> context(orlwzSession) { com.example.aot.orlwz.lcgSum(s, n) } },
+                            { d -> context(orlwzSession) { com.example.aot.orlwz.checksumBytes(d) } },
+                            { d -> context(orlwzSession) { com.example.aot.orlwz.transformBytes(d) } },
+                            { s -> context(orlwzSession) { com.example.aot.orlwz.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        null,
+                    ),
+                    Triple(
+                        TargetOps(
+                            "overhead-rust-bump-wasmopt",
+                            orbwSession,
+                            { a, b -> context(orbwSession) { com.example.aot.orbw.add(a, b) } },
+                            { s, n -> context(orbwSession) { com.example.aot.orbw.lcgSum(s, n) } },
+                            { d -> context(orbwSession) { com.example.aot.orbw.checksumBytes(d) } },
+                            { d -> context(orbwSession) { com.example.aot.orbw.transformBytes(d) } },
+                            { s -> context(orbwSession) { com.example.aot.orbw.uppercaseAscii(s) } },
+                        ),
+                        2,
+                        3,
+                    ),
                 )
 
                 for ((target, initPages, exactStressPages) in targets) {
@@ -275,7 +403,22 @@ class AotOverheadParityTest {
 
         val compiledOut = dir.resolve("compiled-harness")
         Files.createDirectories(compiledOut)
-        val outputs = listOf(wat, rust, rustStack64k, rustTalc, rustLolalloc, rustBump)
+        val outputs = listOf(
+            wat,
+            rust,
+            rustStack64k,
+            rustStack64kWasmopt,
+            rustStack64kWasmoptOz,
+            rustStack64kWasmoptO3,
+            rustTalc,
+            rustTalcWasmopt,
+            rustTalcWasmoptO3,
+            rustLolalloc,
+            rustLolallocWasmopt,
+            rustLolallocWasmoptOz,
+            rustBump,
+            rustBumpWasmopt,
+        )
         val ktFiles = outputs.flatMap { out ->
             Files.walk(out.kotlinDir).use { stream -> stream.filter { it.name.endsWith(".kt") }.toList() }
         } + listOf(harness)

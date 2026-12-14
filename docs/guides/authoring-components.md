@@ -177,35 +177,52 @@ wit_bindgen::generate!({
 
 ### `wasm-opt` によるバイナリ最適化
 
-Binaryen の `wasm-opt` が導入されている環境では、`cargo build` が出力した Core Wasm モジュールに対して `wasm-tools component new` の前に最適化パスを適用できます。サイズ優先の `-Oz` や速度とサイズの均衡を取る `-Os` を用いると、冗長なスタック操作や未使用命令を削減するパスを適用できます。
+Binaryen の `wasm-opt` が導入されている環境では、`cargo build` が出力した Core Wasm モジュールに対して `wasm-tools component new` の前段で最適化パスを適用できます。Rust 1.100.1 の `wasm32-unknown-unknown` 出力には `memory.copy` 命令が含まれるため、`wasm-opt` version 134 では `--enable-bulk-memory-opt` の指定が必須です。本リポジトリの再現ビルドでは、さらに標準的な Wasm 命令を扱う `--enable-multivalue`、`--enable-mutable-globals`、`--enable-nontrapping-float-to-int`、および `--enable-sign-ext` を併用しています。なお、通常の Gradle ビルドや CI は `wasm-opt` を前提としません。
 
 ```bash
 wasm-opt -Os --strip-debug \
+  --enable-bulk-memory-opt --enable-multivalue --enable-mutable-globals \
+  --enable-nontrapping-float-to-int --enable-sign-ext \
   target/wasm32-unknown-unknown/release/my_opt_component.wasm \
   -o target/wasm32-unknown-unknown/release/my_opt_component.opt.wasm
 wasm-tools component new \
   target/wasm32-unknown-unknown/release/my_opt_component.opt.wasm \
   -o my-opt-component.wasm
+wasm-tools validate my-opt-component.wasm
 ```
 
-なお、本ガイドの初期検証環境には `wasm-opt` が導入されていなかったため、`wasm-opt` 適用前後の実測差分は未計測です。検証済みバイナリはすべて `rustc` 1.100.1 と `wasm-tools` 1.258.0 のみで生成しています。
+`overhead-rust-opt` の全 4 構成と同一ツールチェインで再ビルドした標準 `std` 構成に対し、`wasm-opt` version 134 で `-Os`、`-Oz`、および `-O3` に `--strip-debug` を組み合わせて検証しました。`-Os` と `-Oz` は今回の小規模コンポーネントでは大半の構成で同一または 2 B 差の結果となり、`no_std` 構成でも `.wasm` サイズが約 5〜7%、R8 縮小後の非圧縮 DEX が約 5% 縮小しました。`talc`、`lol_alloc`、およびリセット型バンプアロケータでは未使用の関数テーブルと `elem` セグメントが削除されるため、AOT 生成物から間接呼び出しテーブル用クラスが消えて DEX クラス数が 18 件から 16 件へ減ります。
+
+標準 `std` を維持した `rust-stack64k` では、`.wasm` サイズが `17,547 B` から `14,970 B` へ、コア関数数が 50 件から 37 件へ、`.data` サイズが `1,117 B` から `657 B` へ縮小しました。さらに空の `__wasm_call_ctors` 呼び出しがインライン化により関数本体から消えるため、Host JVM の `uppercase-ascii` 4 KiB が `10.04 µs` から `6.67 µs` へ短縮し、Android ART の `checksum-bytes` 16 B も `128.30 ns` から `49.65 ns` へ短縮しました。
+
+最適化レベルの使い分けは以下の 3 通りを基準にしてください。
+
+* コードサイズと境界速度を両立する既定選択の `-Os`
+* コードサイズ最小化を優先する `-Oz`
+* 実行速度優先でインライン化を強める `-O3`
+
+今回の計測では、`-Oz` を選んでも `lcg-sum` 100 万回や 64 KiB バイト列処理のループ速度は Host JVM と ART の双方で低下しませんでした。ただし、複雑な制御構造や分岐を含む大きなコンポーネントでは `-Oz` がループ展開や分岐展開を抑える場合があるため、サイズと速度の均衡を重視する通常用途では `-Os` を推奨します。サイズ最優先で数バイト単位の削減を求める場合は `-Oz`、命令数増加を許容して分岐や小関数のインライン化を優先する場合は `-O3` を選んでください。また、AOT バックエンドが未対応の `simd128` や `tail-call`、例外処理命令の生成を避けるため、`--all-features` ではなく必要な機能フラグのみを明示することを推奨します。比較構成の再現コマンドは `fixtures/src/overhead-rust-opt/build.sh --with-wasm-opt` です。
 
 ### 構成ごとの実測サイズと出力一致
 
-`overhead.wit` の 5 関数を同一仕様で実装し、`AotOverheadParityTest` と `OverheadParityTest` で純 Kotlin、手書き WAT、および標準 Rust との全入力一致を確認しました。あわせて 64 KiB 入力の 500 回反復時に線形メモリページ数が増加しないこと、および 128 KiB 入力時に `memory.grow` が正しく動作することも検証しています。以下の表は `#217` 統合後の `origin/main` 基準における `.wasm` サイズと R8 縮小後サイズの実測値です。
+`overhead.wit` の 5 関数を同一仕様で実装し、`AotOverheadParityTest` と `OverheadParityTest` で純 Kotlin、手書き WAT、標準 Rust、および `wasm-opt` 適用済み各構成との全入力一致を確認しました。あわせて 64 KiB 入力の 500 回反復時に線形メモリページ数が増加しないこと、および 128 KiB 入力時に `memory.grow` が正しく動作することも検証しています。以下の表は `#217` 統合後の `origin/main` 基準における `.wasm` サイズと R8 縮小後サイズの実測値です。`wasm-opt` 適用欄の数値は `wasm-opt` version 134 による `-Os` と `--strip-debug` の適用結果です。
 
 | 構成 | `.wasm` サイズ | コア関数数 | `.data` サイズ | 初期ページ数 | R8 APK サイズ | 非圧縮 DEX サイズ | DEX メソッド数 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `wat-aot` | 1,419 B | 7 件 | 0 B | 2 ページ | 29,043 B | 16,240 B | 117 件 |
 | `rust-aot` | 12,444 B | 25 件 | 186 B | 17 ページ | 41,080 B | 37,096 B | 176 件 |
 | `rust-stack64k-aot` | 17,547 B | 50 件 | 1,117 B | 2 ページ | 45,321 B | 45,804 B | 205 件 |
+| `rust-stack64k-wasmopt-aot` | 14,970 B | 37 件 | 657 B | 2 ページ | 45,244 B | 45,540 B | 204 件 |
 | `rust-talc-aot` | 4,868 B | 11 件 | 12 B | 2 ページ | 34,173 B | 25,156 B | 161 件 |
+| `rust-talc-wasmopt-aot` | 4,522 B | 11 件 | 9 B | 2 ページ | 33,824 B | 23,872 B | 152 件 |
 | `rust-lolalloc-aot` | 4,051 B | 11 件 | 23 B | 2 ページ | 33,265 B | 23,944 B | 157 件 |
+| `rust-lolalloc-wasmopt-aot` | 3,860 B | 10 件 | 20 B | 2 ページ | 32,756 B | 22,664 B | 147 件 |
 | `rust-bump-aot` | 2,542 B | 8 件 | 12 B | 2 ページ | 31,617 B | 20,812 B | 146 件 |
+| `rust-bump-wasmopt-aot` | 2,414 B | 8 件 | 9 B | 2 ページ | 31,204 B | 19,724 B | 139 件 |
 
-標準ベースラインの `overhead-rust.wasm` を現在の `rustc` 1.100.1 で再ビルドすると `std` のパニック周辺コードが増えます。再ビルド結果は `17,550 B`、50 関数、`.data` `1,119 B`、初期 17 ページとなります。`rust-stack64k-aot` は別クレートである `overhead-rust-opt` 側で `std` フィーチャと `panic = "abort"` を含むリリースプロファイルを用いて `-zstack-size=65536` を適用した構成であり、サイズは同一ツールチェインで再ビルドしたベースラインとほぼ同等です。スタック縮小単体で初期メモリが 17 ページから 2 ページへ下がる一方、`dlmalloc` と `std` のコードサイズ自体は残ります。
+標準ベースラインの `overhead-rust.wasm` を現在の `rustc` 1.100.1 で再ビルドすると `std` のパニック周辺コードが増えます。再ビルド結果は `17,550 B`、50 関数、`.data` `1,119 B`、初期 17 ページとなります。これに `wasm-opt -Os --strip-debug` を適用すると `15,358 B`、37 関数、`.data` `659 B` へ減りました。`rust-stack64k-aot` は別クレートである `overhead-rust-opt` 側で `std` フィーチャと `panic = "abort"` を含むリリースプロファイルを用いて `-zstack-size=65536` を適用した構成であり、サイズは同一ツールチェインで再ビルドしたベースラインとほぼ同等です。スタック縮小単体で初期メモリが 17 ページから 2 ページへ下がる一方、`dlmalloc` と `std` のコードサイズ自体は残ります。
 
-これに対し、`no_std` と軽量アロケータおよび初期化ガード省略を組み合わせた `rust-talc-aot` では、同一 `rustc` 1.100.1 基準の `rust-stack64k-aot` 比較で `.wasm` が `17,547 B` から `4,868 B` へ、非圧縮 DEX が `45,804 B` から `25,156 B` へ縮小しました。古いツールチェインで事前ビルドされた `rust-aot` との比較でも `.wasm` は `12,444 B` から `4,868 B` へ、非圧縮 DEX は `37,096 B` から `25,156 B` へ減少しています。`rust-bump-aot` では `.wasm` が `2,542 B`、非圧縮 DEX が `20,812 B`、メソッド数が 146 件まで下がりました。また、Host JVM 上の `:benchmarks:benchOverhead` では、`open-close-session` が `rust-aot` の `28.74 µs` から全 2 ページ構成で `19.67〜20.22 µs` へ短縮しました。16 B 小サイズ呼び出しや `4 KiB` 文字列変換を含む Host JVM の比較詳細は [性能とサイズ](../explanation/performance.md) に記載しています。なお、本検証環境には Android エミュレーターおよび実機が接続されていないため、Android ART 上のベンチマーク実測値は未取得です。
+これに対し、`no_std` と軽量アロケータおよび初期化ガード省略を組み合わせた `rust-talc-aot` では、同一 `rustc` 1.100.1 基準の `rust-stack64k-aot` 比較で `.wasm` が `17,547 B` から `4,868 B` へ、非圧縮 DEX が `45,804 B` から `25,156 B` へ縮小しました。さらに `wasm-opt -Os --strip-debug` を併用した `rust-bump-wasmopt-aot` では `.wasm` が `2,414 B`、非圧縮 DEX が `19,724 B`、DEX クラス数が 16 件、メソッド数が 139 件まで下がっています。また、Host JVM 上の `:benchmarks:benchOverhead` では、`open-close-session` が `rust-aot` の `28.96 µs` から全 2 ページ構成で `19.90〜21.17 µs` へ短縮しました。`-Oz` と `-O3` の差分および ARM64 Android 16 エミュレーター上の ART ベンチマーク比較の詳細は [性能とサイズ](../explanation/performance.md) 第 16 節に記載しています。
 
 ### 構成の選び方
 

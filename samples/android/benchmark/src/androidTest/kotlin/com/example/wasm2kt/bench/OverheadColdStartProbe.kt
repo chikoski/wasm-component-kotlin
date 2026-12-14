@@ -4,9 +4,14 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.wasm2kt.bench.overhead_rust.OverheadRustComponent
 import com.example.wasm2kt.bench.overhead_rust_bump.OverheadRustBumpComponent
+import com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.OverheadRustBumpWasmoptComponent
 import com.example.wasm2kt.bench.overhead_rust_lolalloc.OverheadRustLolallocComponent
+import com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.OverheadRustLolallocWasmoptComponent
 import com.example.wasm2kt.bench.overhead_rust_stack64k.OverheadRustStack64kComponent
+import com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.OverheadRustStack64kWasmoptComponent
+import com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.OverheadRustStack64kWasmoptOzComponent
 import com.example.wasm2kt.bench.overhead_rust_talc.OverheadRustTalcComponent
+import com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.OverheadRustTalcWasmoptComponent
 import com.example.wasm2kt.bench.overhead_wat.OverheadWatComponent
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -103,5 +108,40 @@ class OverheadColdStartProbe {
         "overhead-rust-bump-aot",
         open = { com.example.wasm2kt.bench.overhead_rust_bump.openSession(OverheadRustBumpComponent) },
         call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_bump.lcgSum(seed, n) } },
+    )
+
+    @Test
+    fun overheadRustStack64kWasmoptAot() = probeSession(
+        "overhead-rust-stack64k-wasmopt-aot",
+        open = { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.openSession(OverheadRustStack64kWasmoptComponent) },
+        call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.lcgSum(seed, n) } },
+    )
+
+    @Test
+    fun overheadRustStack64kWasmoptOzAot() = probeSession(
+        "overhead-rust-stack64k-wasmopt-oz-aot",
+        open = { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.openSession(OverheadRustStack64kWasmoptOzComponent) },
+        call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.lcgSum(seed, n) } },
+    )
+
+    @Test
+    fun overheadRustTalcWasmoptAot() = probeSession(
+        "overhead-rust-talc-wasmopt-aot",
+        open = { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.openSession(OverheadRustTalcWasmoptComponent) },
+        call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.lcgSum(seed, n) } },
+    )
+
+    @Test
+    fun overheadRustLolallocWasmoptAot() = probeSession(
+        "overhead-rust-lolalloc-wasmopt-aot",
+        open = { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.openSession(OverheadRustLolallocWasmoptComponent) },
+        call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.lcgSum(seed, n) } },
+    )
+
+    @Test
+    fun overheadRustBumpWasmoptAot() = probeSession(
+        "overhead-rust-bump-wasmopt-aot",
+        open = { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.openSession(OverheadRustBumpWasmoptComponent) },
+        call = { s, seed, n -> context(s) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.lcgSum(seed, n) } },
     )
 }

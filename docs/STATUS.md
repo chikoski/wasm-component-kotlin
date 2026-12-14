@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-13。対象ブランチは `perf/233-rust-guest-optimization`。主な変更点は、[#233](https://github.com/chikoski/wasm-component-kotlin/issues/233) に基づく Rust ゲスト側ビルド最適化の検証、`fixtures/src/overhead-rust-opt` の比較構成追加、および [コンポーネント作者向けガイド](guides/authoring-components.md) の整備です。
+> 最終更新: 2026-12-14。対象ブランチは `perf/236-wasm-opt-comparison`。主な変更点は、[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) に基づく Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較、8 つの比較フィクスチャ追加、および ART・Host JVM・R8 実測値の記録です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -57,6 +57,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ARM64 ART 計算系ベンチマークと非同期・WASI 0.3 計測: `Medium_Phone_API_36.1` で `lcgSum1e6`・`regexCount16B`・`regexCount14KiB`・`jsonRoundtrip13KiB`・`sortBytes64KiB` の 5 組が完了し、全項目で Phase 2 `AOT` が `CHICORY` より短い中央値を記録しました。あわせて Phase 3 の `async-stream`、`async-pipeline`、および `wasi-03` について Host JVM の定常・初回起動計測と Android R8 リリース APK サイズ計測を完了しています。詳細は [performance.md](explanation/performance.md) の 8.3 節と 9 節にまとめています。
 * [#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) の `LinearMemory` と `AOT` 最適化の検証を完了しました。Host JVM の 1 ページずつ 255 回連続 `grow` 比較では `54,256.36 µs` から `606.84 µs` へ、ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 1 KiB と 64 KiB の Rust 版・WAT 版および `checksum-bytes` で実行時間が短縮しました。詳細は [performance.md](explanation/performance.md) 第 11 節にまとめています。
 * [#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) の直接境界コピー削減と純粋ループ配列巻き上げの検証を完了しました。ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 64 KiB が Rust 版で `102.90 µs` から `39.62 µs` へ、`checksum-bytes` 64 KiB が WAT 版で `113.71 µs` から `64.97 µs` へ短縮し、`uppercase-ascii` のアロケーション回数も 3 回から 1 回へ減りました。詳細は [performance.md](explanation/performance.md) 第 12 節にまとめています。
+* [#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) の Rust 製 Wasm コンポーネント向け `wasm-opt` 適用比較を完了しました。既存の比較フィクスチャを保持したまま `wasm-opt` version 134 による `-Os`、`-Oz`、および `-O3` 適用構成を追加し、`AotOverheadParityTest` と `OverheadParityTest` で出力一致と線形メモリ上限維持を確認しました。`measure-overhead-r8-size.sh`、`:benchmarks:benchOverhead`、および ARM64 Android 16 エミュレーター上の `OverheadColdStartProbe` と `OverheadBenchmark` を計測し、未使用テーブル除去による DEX クラス数 18 件から 16 件への削減や `checksum-bytes` 16 B の ART 短縮などの結果を [authoring-components.md](guides/authoring-components.md) 第 5 節および [performance.md](explanation/performance.md) 第 16 節へ反映しています。
 * [#233](https://github.com/chikoski/wasm-component-kotlin/issues/233) の Rust 製 Wasm コンポーネント向けゲスト側ビルド最適化検証を完了しました。既存の `fixtures/overhead-rust.wasm` を保持したまま `fixtures/src/overhead-rust-opt` に `rust-stack64k`、`rust-talc`、`rust-lolalloc`、`rust-bump` の 4 比較構成を追加し、`AotOverheadParityTest` と `OverheadParityTest` で出力一致と反復時の線形メモリ上限維持を確認しました。`#217` 統合後の `measure-overhead-r8-size.sh` と Host JVM の `:benchmarks:benchOverhead` を計測し、[authoring-components.md](guides/authoring-components.md) 第 5 節および [performance.md](explanation/performance.md) 第 15 節へ手順・実測値・トレードオフを反映しています。なお、本環境には `wasm-opt` が未導入かつ Android エミュレーター・実機が未接続のため、`wasm-opt` の実測差分と ART 上のベンチマーク再計測は未実施です。
 * [#217](https://github.com/chikoski/wasm-component-kotlin/issues/217) の `wit-bindgen` 境界およびホスト側 AOT 呼び出し最適化について、`DirectAotComponentEmitter` での `cabi_realloc` 直接静的呼び出し化と未使用 `AotRealloc` 除去、単一 `guardGuest` への統合、および `canLeave` 判定による `withoutLeaving` 省略を実装しました。`./gradlew check`、`animalsnifferMain`、Phase 2 適合・厳密・差分テスト、Android ユニットテストおよび R8 リリースビルド、Host JVM ベンチマーク、および `measure-overhead-r8-size.sh` による前後比較を完了しています。なお、本環境には Android エミュレーターおよび実機が未接続のため、ART 上のベンチマーク再計測は未実施です。詳細は [performance.md](explanation/performance.md) 第 14 節にまとめています。
 * [#215](https://github.com/chikoski/wasm-component-kotlin/issues/215) の AOT 定常呼び出し固定オーバーヘッド削減について、`ComponentGuard` の `stateFlags` 統合、`enterDirectNoSync` と `exitDirectNoSync` の導入、非トラップフラットリフトの第 2 `guardGuest` 省略、および `guardGuest` 例外処理のコールドパス分離を実装し、`./gradlew check`、Phase 2 適合・厳密・差分テスト、Android ユニットテストおよびリリースビルド、Host JVM ベンチマークを完了しました。Android エミュレーター未接続環境での実行のため、ART エミュレーター計測と R8 サイズ前後計測は未実施です。詳細は [performance.md](explanation/performance.md) 第 13 節にまとめています。
@@ -130,6 +131,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較と ART・Host JVM・R8 計測の文書化
 * `:runtime-api` への Pitest 試験導入とフェーズ 1 の実測および境界テスト補強
 * `wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ `samples/android-wasi-fs` の追加
 * Android ART 上の `AOT` バックエンドにおける Kotlin・手書き WAT・Rust 製 Wasm コンポーネントのオーバーヘッド比較計測
@@ -157,6 +159,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) では、`overhead-rust-opt` の 4 構成および同一 `rustc` 1.100.1 で再ビルドした標準 `std` 構成に対して Binaryen `wasm-opt` version 134 を適用し、バイナリ構造、R8 リリースサイズ、Host JVM 定常速度、および Android ART 性能を比較しました。`wasm-opt` の `--enable-bulk-memory-opt` を含む再現手順を `fixtures/src/overhead-rust-opt/build.sh --with-wasm-opt` へ組み込み、8 つの比較フィクスチャを追加しています。全構成で `AotOverheadParityTest` と `OverheadParityTest` の出力一致を確認し、`no_std` 構成における未使用テーブル除去による DEX 縮小と、`std` 構成の `__wasm_call_ctors` インライン化による配列巻き上げおよび ART 小サイズ境界の短縮を [authoring-components.md](guides/authoring-components.md) と [performance.md](explanation/performance.md) へ記録しました。
 
 [#167](https://github.com/chikoski/wasm-component-kotlin/issues/167) のフェーズ 1 として、`:runtime-api` の `WitWire.kt`、`HostResources.kt`、および `Linker.kt` を対象に `info.solidsoft.pitest` `1.19.0` と PIT `1.30.2` を試験導入しました。`addJUnitPlatformLauncher = false` と `avoidCallsTo` の設定により、Gradle `9.9.3` と JUnit `6.1.3` 環境および設定キャッシュ上で約 10 秒から 16 秒で動作し、`:runtime-api:check` や公開 POM には影響しません。初期実測で見つかった境界・異常系のテスト不足に対して 11 件の単体テストを補強した結果、283 変異体のうち `KILLED` は 230 件から 265 件へ増え、純粋な等価変異体やコンパイラ生成ノイズは 7 件、例外メッセージを含めても 10 件にとどまりました。詳細とフェーズ 2 へ向けた条件整理は [kotlin-pitest-phase1-evaluation.md](notes/kotlin-pitest-phase1-evaluation.md) に記録しています。
 

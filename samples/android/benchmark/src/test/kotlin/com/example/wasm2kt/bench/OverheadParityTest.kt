@@ -2,9 +2,17 @@ package com.example.wasm2kt.bench
 
 import com.example.wasm2kt.bench.overhead_rust.OverheadRustComponent
 import com.example.wasm2kt.bench.overhead_rust_bump.OverheadRustBumpComponent
+import com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.OverheadRustBumpWasmoptComponent
 import com.example.wasm2kt.bench.overhead_rust_lolalloc.OverheadRustLolallocComponent
+import com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.OverheadRustLolallocWasmoptComponent
+import com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.OverheadRustLolallocWasmoptOzComponent
 import com.example.wasm2kt.bench.overhead_rust_stack64k.OverheadRustStack64kComponent
+import com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.OverheadRustStack64kWasmoptComponent
+import com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.OverheadRustStack64kWasmoptO3Component
+import com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.OverheadRustStack64kWasmoptOzComponent
 import com.example.wasm2kt.bench.overhead_rust_talc.OverheadRustTalcComponent
+import com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.OverheadRustTalcWasmoptComponent
+import com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.OverheadRustTalcWasmoptO3Component
 import com.example.wasm2kt.bench.overhead_wat.OverheadWatComponent
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -75,9 +83,17 @@ class OverheadParityTest {
         val watSession = com.example.wasm2kt.bench.overhead_wat.openSession(OverheadWatComponent)
         val rustSession = com.example.wasm2kt.bench.overhead_rust.openSession(OverheadRustComponent)
         val stack64kSession = com.example.wasm2kt.bench.overhead_rust_stack64k.openSession(OverheadRustStack64kComponent)
+        val stack64kWasmoptSession = com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.openSession(OverheadRustStack64kWasmoptComponent)
+        val stack64kWasmoptOzSession = com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.openSession(OverheadRustStack64kWasmoptOzComponent)
+        val stack64kWasmoptO3Session = com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.openSession(OverheadRustStack64kWasmoptO3Component)
         val talcSession = com.example.wasm2kt.bench.overhead_rust_talc.openSession(OverheadRustTalcComponent)
+        val talcWasmoptSession = com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.openSession(OverheadRustTalcWasmoptComponent)
+        val talcWasmoptO3Session = com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.openSession(OverheadRustTalcWasmoptO3Component)
         val lolSession = com.example.wasm2kt.bench.overhead_rust_lolalloc.openSession(OverheadRustLolallocComponent)
+        val lolWasmoptSession = com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.openSession(OverheadRustLolallocWasmoptComponent)
+        val lolWasmoptOzSession = com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.openSession(OverheadRustLolallocWasmoptOzComponent)
         val bumpSession = com.example.wasm2kt.bench.overhead_rust_bump.openSession(OverheadRustBumpComponent)
+        val bumpWasmoptSession = com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.openSession(OverheadRustBumpWasmoptComponent)
 
         val targets = listOf(
             TargetOps(
@@ -145,6 +161,94 @@ class OverheadParityTest {
                 checksumBytes = { d -> context(bumpSession) { com.example.wasm2kt.bench.overhead_rust_bump.checksumBytes(d) } },
                 transformBytes = { d -> context(bumpSession) { com.example.wasm2kt.bench.overhead_rust_bump.transformBytes(d) } },
                 uppercaseAscii = { s -> context(bumpSession) { com.example.wasm2kt.bench.overhead_rust_bump.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-stack64k-wasmopt",
+                stack64kWasmoptSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(stack64kWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.add(a, b) } },
+                lcgSum = { s, n -> context(stack64kWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.lcgSum(s, n) } },
+                checksumBytes = { d -> context(stack64kWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.checksumBytes(d) } },
+                transformBytes = { d -> context(stack64kWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.transformBytes(d) } },
+                uppercaseAscii = { s -> context(stack64kWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-stack64k-wasmopt-oz",
+                stack64kWasmoptOzSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(stack64kWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.add(a, b) } },
+                lcgSum = { s, n -> context(stack64kWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.lcgSum(s, n) } },
+                checksumBytes = { d -> context(stack64kWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.checksumBytes(d) } },
+                transformBytes = { d -> context(stack64kWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.transformBytes(d) } },
+                uppercaseAscii = { s -> context(stack64kWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_oz.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-stack64k-wasmopt-o3",
+                stack64kWasmoptO3Session,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(stack64kWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.add(a, b) } },
+                lcgSum = { s, n -> context(stack64kWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.lcgSum(s, n) } },
+                checksumBytes = { d -> context(stack64kWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.checksumBytes(d) } },
+                transformBytes = { d -> context(stack64kWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.transformBytes(d) } },
+                uppercaseAscii = { s -> context(stack64kWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_stack64k_wasmopt_o3.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-talc-wasmopt",
+                talcWasmoptSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(talcWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.add(a, b) } },
+                lcgSum = { s, n -> context(talcWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.lcgSum(s, n) } },
+                checksumBytes = { d -> context(talcWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.checksumBytes(d) } },
+                transformBytes = { d -> context(talcWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.transformBytes(d) } },
+                uppercaseAscii = { s -> context(talcWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-talc-wasmopt-o3",
+                talcWasmoptO3Session,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(talcWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.add(a, b) } },
+                lcgSum = { s, n -> context(talcWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.lcgSum(s, n) } },
+                checksumBytes = { d -> context(talcWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.checksumBytes(d) } },
+                transformBytes = { d -> context(talcWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.transformBytes(d) } },
+                uppercaseAscii = { s -> context(talcWasmoptO3Session) { com.example.wasm2kt.bench.overhead_rust_talc_wasmopt_o3.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-lolalloc-wasmopt",
+                lolWasmoptSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(lolWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.add(a, b) } },
+                lcgSum = { s, n -> context(lolWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.lcgSum(s, n) } },
+                checksumBytes = { d -> context(lolWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.checksumBytes(d) } },
+                transformBytes = { d -> context(lolWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.transformBytes(d) } },
+                uppercaseAscii = { s -> context(lolWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-lolalloc-wasmopt-oz",
+                lolWasmoptOzSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = null,
+                add = { a, b -> context(lolWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.add(a, b) } },
+                lcgSum = { s, n -> context(lolWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.lcgSum(s, n) } },
+                checksumBytes = { d -> context(lolWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.checksumBytes(d) } },
+                transformBytes = { d -> context(lolWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.transformBytes(d) } },
+                uppercaseAscii = { s -> context(lolWasmoptOzSession) { com.example.wasm2kt.bench.overhead_rust_lolalloc_wasmopt_oz.uppercaseAscii(s) } },
+            ),
+            TargetOps(
+                "rust-bump-wasmopt",
+                bumpWasmoptSession,
+                expectedInitPages = 2,
+                expectedExactStressPages = 3,
+                add = { a, b -> context(bumpWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.add(a, b) } },
+                lcgSum = { s, n -> context(bumpWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.lcgSum(s, n) } },
+                checksumBytes = { d -> context(bumpWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.checksumBytes(d) } },
+                transformBytes = { d -> context(bumpWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.transformBytes(d) } },
+                uppercaseAscii = { s -> context(bumpWasmoptSession) { com.example.wasm2kt.bench.overhead_rust_bump_wasmopt.uppercaseAscii(s) } },
             ),
         )
 
