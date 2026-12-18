@@ -8,7 +8,6 @@ import com.example.wasm2kt.sample.roundtrip.Permissions
 import com.example.wasm2kt.sample.roundtrip.Priority
 import com.example.wasm2kt.sample.roundtrip.RoundtripComponent
 import com.example.wasm2kt.sample.roundtrip.WitOption
-import com.example.wasm2kt.sample.roundtrip.WitResult
 import com.example.wasm2kt.sample.roundtrip.checkEven
 import com.example.wasm2kt.sample.roundtrip.describeCode
 import com.example.wasm2kt.sample.roundtrip.echoU64
@@ -41,7 +40,7 @@ object ComponentDemo {
                 "math-api.scale(7) = ${scale(7)}",
                 "describe-code(\"ERR\", 404) = ${describeCode("ERR", 404u)}",
                 "transform-summary(add-count 5).count = ${summary.count}",
-                "check-even(84) = ${(checkEven(84) as WitResult.Ok).value}",
+                "check-even(84) = ${checkEven(84).getOrThrow()}",
                 "nested-option(none) is none = ${nestedOption(WitOption.None) is WitOption.None}",
                 "echo-u64(max) = ${echoU64(ULong.MAX_VALUE)}",
             )

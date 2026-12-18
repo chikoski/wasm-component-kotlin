@@ -1,7 +1,7 @@
 # wasm2kt Android サンプル
 
 Gradle プラグイン `io.github.wasm2kt` を使い、ビルド時にコンパイルした WebAssembly コンポーネント（`roundtrip`、`counter`）を
-Activity から呼び出すサンプルです。このリポジトリのプラグインとランタイムを composite build で使います。
+Activity から呼び出すサンプルです。このリポジトリのプラグインとランタイムを composite build で使います。既定のバックエンドとして `AOT` を使用します。
 
 ## 準備
 
@@ -86,3 +86,4 @@ android emulator stop
 | :--- | :--- | :--- | :--- |
 | 2026-10-31 | ヘッドレスエミュレーター（medium_phone） | `connectedAndroidTest`（debug） | 成功 |
 | 2026-10-31 | ヘッドレスエミュレーター（medium_phone） | release（R8 縮小）を `android run` で起動 | 成功（`took 2 ms`）。先頭の行がタイトルバーに隠れる表示崩れがあり、修正済み |
+| 2026-12-18 | ヘッドレスエミュレーター Medium_Phone_API_36.1 | 既定 AOT バックエンドでのベースラインプロファイル再生成、`connectedAndroidTest`、および R8 release ビルド | 成功 |

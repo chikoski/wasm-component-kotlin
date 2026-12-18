@@ -11,6 +11,10 @@ updates:
     directory: "/samples/android"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "gradle"
+    directory: "/samples/android-wasi-fs"
+    schedule:
+      interval: "weekly"
   - package-ecosystem: "cargo"
     directory: "/decomposer"
     schedule:

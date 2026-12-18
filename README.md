@@ -17,7 +17,7 @@ WebAssembly コンポーネントから Kotlin のホストバインディング
 
 ## クイックスタート
 
-* **Android アプリから使う**: [Android クイックスタート](docs/tutorials/android-quickstart.md)（実例: [`samples/android`](samples/android/README.md)、カメラアプリ例: [chikoski/pixelfray](https://github.com/chikoski/pixelfray)）
+* **Android アプリから使う**: [Android クイックスタート](docs/tutorials/android-quickstart.md)（実例: [`samples/android`](samples/android/README.md) / [`samples/android-wasi-fs`](samples/android-wasi-fs/README.md)、カメラアプリ例: [chikoski/pixelfray](https://github.com/chikoski/pixelfray)）
 * **Kotlin/JVM から Gradle プラグインで使う（純 JVM）**: [Kotlin/JVM クイックスタート](docs/tutorials/jvm-quickstart.md)
 * **Wasmtime と CLI で使う（ネイティブ実行）**: [Wasmtime クイックスタート](docs/tutorials/wasmtime-quickstart.md)（実例: [`examples/`](examples/)）
 
@@ -103,7 +103,7 @@ withSession(CounterComponent) {
 | :--- | :--- | :--- |
 | ビルド時の JDK | JDK 21 以上（Gradle デーモン） | JDK 21 以上 |
 | 実行時の環境 | JVM 17 以上 / Android `minSdk 26` 以上 | JVM 21 以上（FFM は `--enable-preview --enable-native-access=ALL-UNNAMED`） |
-| Kotlin | 2.4.21 で検証 | 2.4.21 で検証 |
+| Kotlin | 2.5.0 で検証 | 2.5.0 で検証 |
 | Rust / `cargo` | 不要 | 必要（`rust-bridge` または型付きブリッジのビルド） |
 | `wasm-tools` | 不要（分解ツールを wasm として同梱） | 必要（`.wit` / `.wasm` から JSON AST を抽出） |
 

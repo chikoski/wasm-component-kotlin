@@ -3,13 +3,13 @@
 このガイドでは、Gradle プラグイン `io.github.wasm2kt` を使って `.wasm` コンポーネントをビルド時に JVM バイトコードへコンパイルし、Android アプリから呼び出す手順を説明します。
 実行には純 JVM で動作する既定の `AOT` バックエンドを使うため、JNI やネイティブライブラリは不要です。未対応の Core Wasm 機能を含むコンポーネントでは、`Wasm2KtBackend.CHICORY` を選択して `Chicory` ランタイムへ切り替えられます。
 
-動くサンプル一式は [`samples/android`](../../samples/android/README.md) にあります。`png-glitch-component.wasm` を使ったカメラアプリの実例は、独立リポジトリ [chikoski/pixelfray](https://github.com/chikoski/pixelfray) で公開しています。
+動くサンプル一式は [`samples/android`](../../samples/android/README.md) と [`samples/android-wasi-fs`](../../samples/android-wasi-fs/README.md) にあります。`png-glitch-component.wasm` を使ったカメラアプリの実例は、独立リポジトリ [chikoski/pixelfray](https://github.com/chikoski/pixelfray) で公開しています。
 
 ## 前提条件
 
 * **Gradle デーモン用の JDK 21 以上**: ビルド時のツール群（`tooling` と `gradle-plugin`）が JDK 21 向けにコンパイルされているためです。`gradle/gradle-daemon-jvm.properties` に `toolchainVersion=21` を指定しておくと、シェルの `JAVA_HOME` に関わらず JDK 21 が使われます
 * **Android `minSdk 26` 以上**、アプリの `compileOptions` / `jvmTarget` は **Java 17 以上**
-* Kotlin 2.4.21 で検証済みです。ルートプロジェクトの `plugins` ブロックに `id("org.jetbrains.kotlin.jvm") version "2.4.21" apply false` を配置すると、AGP 9 のビルトイン Kotlin とバージョンを揃えられます
+* Kotlin 2.5.0 で検証済みです。ルートプロジェクトの `plugins` ブロックに `id("org.jetbrains.kotlin.jvm") version "2.5.0" apply false` を配置すると、AGP 9 のビルトイン Kotlin とバージョンを揃えられます
 * Rust ツールチェーンや `wasm-tools` は不要です（コンポーネント分解ツールは WebAssembly としてプラグインに同梱されています）
 
 ## 1. リポジトリの取り込み（未公開のため）
