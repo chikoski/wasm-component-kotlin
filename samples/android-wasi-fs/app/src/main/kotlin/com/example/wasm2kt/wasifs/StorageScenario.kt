@@ -31,8 +31,7 @@ import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.prob
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.readBytes
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.writeBytes
 import com.example.wasm2kt.wasifs.probe.imports
-import com.example.wasm2kt.wasifs.probe.withSession
-import kotlinx.coroutines.runBlocking
+import com.example.wasm2kt.wasifs.probe.withSessionBlocking
 import wasm2kt.wasi.wasi.filesystem.types.ErrorCode
 import wasm2kt.wasi.wasi03Imports
 import java.io.Closeable
@@ -416,35 +415,33 @@ object WasiProbeRunner {
 
             // Combine wasi03Imports with the generated `imports(base = ...)` overload (ADR-0022).
             val appImports = imports(base = wasiBase)
-            return withSession(WasiFsProbeComponent, appImports) {
-                runBlocking {
-                    val preopened = listMounts()
-                    val reports = targets.map { t ->
-                        probeMount(t.guestPath, t.capability, t.probeFile)
-                    }
-                    val compressedOffsetErr = readBytes("/assets", "compressed.txt", 4uL, 16u).errorOrNull()
-                    val uncompressedOffset = readBytes("/assets", "uncompressed.bin", 5uL, 12u).getOrNull()
-                    val roWriteErr = if (config.mountMode == MountMode.FORCED && config.fileProviderReadUri != null) {
-                        writeBytes(
-                            "/fileprovider/ro-mismatch",
-                            "shared_ro.txt",
-                            0uL,
-                            "blocked".encodeToByteArray(),
-                            create = false,
-                            truncate = false,
-                        ).errorOrNull()
-                    } else {
-                        null
-                    }
-                    ProbeSuiteExecution(
-                        mode = config.mountMode,
-                        preopenedMounts = preopened,
-                        reports = reports,
-                        compressedAssetSeekError = compressedOffsetErr,
-                        uncompressedAssetOffsetBytes = uncompressedOffset,
-                        roUriWriteError = roWriteErr,
-                    )
+            return withSessionBlocking(WasiFsProbeComponent, appImports) {
+                val preopened = listMounts()
+                val reports = targets.map { t ->
+                    probeMount(t.guestPath, t.capability, t.probeFile)
                 }
+                val compressedOffsetErr = readBytes("/assets", "compressed.txt", 4uL, 16u).errorOrNull()
+                val uncompressedOffset = readBytes("/assets", "uncompressed.bin", 5uL, 12u).getOrNull()
+                val roWriteErr = if (config.mountMode == MountMode.FORCED && config.fileProviderReadUri != null) {
+                    writeBytes(
+                        "/fileprovider/ro-mismatch",
+                        "shared_ro.txt",
+                        0uL,
+                        "blocked".encodeToByteArray(),
+                        create = false,
+                        truncate = false,
+                    ).errorOrNull()
+                } else {
+                    null
+                }
+                ProbeSuiteExecution(
+                    mode = config.mountMode,
+                    preopenedMounts = preopened,
+                    reports = reports,
+                    compressedAssetSeekError = compressedOffsetErr,
+                    uncompressedAssetOffsetBytes = uncompressedOffset,
+                    roUriWriteError = roWriteErr,
+                )
             }
         } finally {
             cleanup.forEach { runCatching { it.close() } }

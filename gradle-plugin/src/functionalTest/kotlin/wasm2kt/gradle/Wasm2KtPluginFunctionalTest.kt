@@ -260,8 +260,8 @@ class Wasm2KtPluginFunctionalTest {
     }
 
     @Test
-    fun `example 05-chicory-gradle-plugin builds and runs with the plugin`(@TempDir dir: File) {
-        val result = runExample(dir, "05-chicory-gradle-plugin", "roundtrip.wasm")
+    fun `example 05-aot-gradle-plugin builds and runs with the plugin`(@TempDir dir: File) {
+        val result = runExample(dir, "05-aot-gradle-plugin", "roundtrip.wasm")
         assertTrue("scaled = 42, tag = ERR#404, count = 15" in result.output, "unexpected output:\n${result.output}")
         assertEquals(TaskOutcome.SUCCESS, result.task(":wasm2ktCompileRoundtrip")?.outcome)
     }

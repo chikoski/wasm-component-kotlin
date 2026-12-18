@@ -8,7 +8,7 @@ wasm2kt {
     components {
         register("roundtrip") {
             source.set(file("roundtrip.wasm"))
-            packageName.set("com.example.chicory")
+            packageName.set("com.example.aot")
         }
     }
 }
@@ -21,5 +21,5 @@ kotlin {
 }
 
 application {
-    mainClass.set("com.example.chicory.MainKt")
+    mainClass.set("com.example.aot.MainKt")
 }

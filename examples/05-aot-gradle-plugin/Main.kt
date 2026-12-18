@@ -1,7 +1,7 @@
-package com.example.chicory
+package com.example.aot
 
-import com.example.chicory.example.roundtrip.env_provider.EnvProvider
-import com.example.chicory.exports.example.roundtrip.math_api.scale
+import com.example.aot.example.roundtrip.env_provider.EnvProvider
+import com.example.aot.exports.example.roundtrip.math_api.scale
 
 fun main() {
     val hostImports = imports(

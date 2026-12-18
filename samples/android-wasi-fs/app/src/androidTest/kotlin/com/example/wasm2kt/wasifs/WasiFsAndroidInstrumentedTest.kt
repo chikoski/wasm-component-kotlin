@@ -18,8 +18,7 @@ import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.Chec
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.readBytes
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.writeBytes
 import com.example.wasm2kt.wasifs.probe.imports
-import com.example.wasm2kt.wasifs.probe.withSession
-import kotlinx.coroutines.runBlocking
+import com.example.wasm2kt.wasifs.probe.withSessionBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -178,13 +177,11 @@ class WasiFsAndroidInstrumentedTest {
                 custom("/pipe") { UriCollectionDescriptor.createRoot(backend, readOnly = true) }
             }
         }
-        withSession(WasiFsProbeComponent, imports(base = wasiBase)) {
-            runBlocking {
-                assertEquals(ErrorCode.InvalidSeek, readBytes("/pipe", "pipe.dat", 4uL, 8u).errorOrNull())
-                val bytes = readBytes("/pipe", "pipe.dat", 0uL, 32u).getOrThrow()
-                assertEquals("KERNEL-PIPE-PAYLOAD", bytes.decodeToString())
-                assertEquals(ErrorCode.ReadOnly, writeBytes("/pipe", "pipe.dat", 0uL, byteArrayOf(1), false, false).errorOrNull())
-            }
+        withSessionBlocking(WasiFsProbeComponent, imports(base = wasiBase)) {
+            assertEquals(ErrorCode.InvalidSeek, readBytes("/pipe", "pipe.dat", 4uL, 8u).errorOrNull())
+            val bytes = readBytes("/pipe", "pipe.dat", 0uL, 32u).getOrThrow()
+            assertEquals("KERNEL-PIPE-PAYLOAD", bytes.decodeToString())
+            assertEquals(ErrorCode.ReadOnly, writeBytes("/pipe", "pipe.dat", 0uL, byteArrayOf(1), false, false).errorOrNull())
         }
     }
 

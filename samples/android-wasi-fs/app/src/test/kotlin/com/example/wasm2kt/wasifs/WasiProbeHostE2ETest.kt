@@ -27,8 +27,7 @@ import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.prob
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.readBytes
 import com.example.wasm2kt.wasifs.probe.exports.example.wasi_fs_probe.probe.writeBytes
 import com.example.wasm2kt.wasifs.probe.imports
-import com.example.wasm2kt.wasifs.probe.withSession
-import kotlinx.coroutines.runBlocking
+import com.example.wasm2kt.wasifs.probe.withSessionBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -166,33 +165,31 @@ class WasiProbeHostE2ETest {
                 }
             }
             val appImports = imports(base = wasiBase)
-            withSession(WasiFsProbeComponent, appImports) {
-                runBlocking {
-                    val mounts = listMounts()
-                    assertEquals(8, mounts.size)
-                    assertEquals(ErrorCode.NotPermitted, mounts.first { it.guestPath == "/denied" }.error)
+            withSessionBlocking(WasiFsProbeComponent, appImports) {
+                val mounts = listMounts()
+                assertEquals(8, mounts.size)
+                assertEquals(ErrorCode.NotPermitted, mounts.first { it.guestPath == "/denied" }.error)
 
-                    val suites = listOf(
-                        probeMount("/path/rw", MountCapability.FULL_READ_WRITE, null),
-                        probeMount("/path/ro", MountCapability.READ_ONLY, "ro.txt"),
-                        probeMount("/zip", MountCapability.READ_ONLY, "hello.txt"),
-                        probeMount("/mem", MountCapability.FULL_READ_WRITE, null),
-                        probeMount("/seq", MountCapability.READ_ONLY, "compressed.txt"),
-                        probeMount("/denied", MountCapability.DENIED_OR_REVOKED, "secret.txt"),
-                        probeMount("/doc-tree", MountCapability.FULL_READ_WRITE, null),
-                        probeMount("/mediastore", MountCapability.VIRTUAL_WRITABLE, "pending.txt"),
+                val suites = listOf(
+                    probeMount("/path/rw", MountCapability.FULL_READ_WRITE, null),
+                    probeMount("/path/ro", MountCapability.READ_ONLY, "ro.txt"),
+                    probeMount("/zip", MountCapability.READ_ONLY, "hello.txt"),
+                    probeMount("/mem", MountCapability.FULL_READ_WRITE, null),
+                    probeMount("/seq", MountCapability.READ_ONLY, "compressed.txt"),
+                    probeMount("/denied", MountCapability.DENIED_OR_REVOKED, "secret.txt"),
+                    probeMount("/doc-tree", MountCapability.FULL_READ_WRITE, null),
+                    probeMount("/mediastore", MountCapability.VIRTUAL_WRITABLE, "pending.txt"),
+                )
+                for (report in suites) {
+                    val failures = report.checks.filter { it.outcome == CheckOutcome.FAILED }
+                    assertTrue(
+                        "Failures in ${report.guestPath}: $failures",
+                        failures.isEmpty(),
                     )
-                    for (report in suites) {
-                        val failures = report.checks.filter { it.outcome == CheckOutcome.FAILED }
-                        assertTrue(
-                            "Failures in ${report.guestPath}: $failures",
-                            failures.isEmpty(),
-                        )
-                    }
-                    assertTrue("MediaStore IS_PENDING commit must execute", msCommitted)
-                    assertEquals(ErrorCode.InvalidSeek, readBytes("/seq", "compressed.txt", 4uL, 16u).errorOrNull())
-                    assertEquals(ErrorCode.NotPermitted, writeBytes("/denied", "secret.txt", 0uL, byteArrayOf(1), false, false).errorOrNull())
                 }
+                assertTrue("MediaStore IS_PENDING commit must execute", msCommitted)
+                assertEquals(ErrorCode.InvalidSeek, readBytes("/seq", "compressed.txt", 4uL, 16u).errorOrNull())
+                assertEquals(ErrorCode.NotPermitted, writeBytes("/denied", "secret.txt", 0uL, byteArrayOf(1), false, false).errorOrNull())
             }
         }
     }

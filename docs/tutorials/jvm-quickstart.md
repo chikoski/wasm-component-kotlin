@@ -6,7 +6,7 @@
 ## 前提条件
 
 * **Gradle デーモン用の JDK 21 以上**（ビルド時ツールが JDK 21 向けのため。生成されたアプリの実行自体は JVM 17 以上で動きます）
-* Kotlin 2.4.21 で検証済みです
+* Kotlin 2.5.0 で検証済みです
 
 ## 1. リポジトリの取り込み（未公開のため）
 
@@ -36,7 +36,7 @@ includeBuild("/path/to/wasm-component-kotlin")
 ```kotlin
 // build.gradle.kts
 plugins {
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     id("io.github.wasm2kt")
 }
 
@@ -78,7 +78,7 @@ fun main() {
 
 ## 次のステップ
 
-* 実行可能なサンプルコード：[Example 05: Gradle プラグインと既定 AOT バックエンド](../../examples/05-chicory-gradle-plugin/README.md)
+* 実行可能なサンプルコード：[Example 05: Gradle プラグインと既定 AOT バックエンド](../../examples/05-aot-gradle-plugin/README.md)
 * Wasmtime（ネイティブ）との違いを確認する：[バックエンドの選び方](../guides/choosing-a-backend.md)
 * プラグインの設定項目とキャッシュの挙動：[Gradle プラグイン リファレンス](../reference/gradle-plugin.md)
 * ホスト import の実装方法：[ホスト import と interface の共有](../guides/host-imports.md)

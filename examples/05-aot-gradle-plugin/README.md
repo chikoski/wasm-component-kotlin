@@ -29,7 +29,7 @@ wasm2kt {
     components {
         register("roundtrip") {
             source.set(file("roundtrip.wasm"))
-            packageName.set("com.example.chicory")
+            packageName.set("com.example.aot")
         }
     }
 }
@@ -42,10 +42,10 @@ wasm2kt {
 Wasmtime バックエンドと同じ DSL（`withSession` / `imports`）を使い、第 1 引数に生成された `RoundtripComponent` を渡します。
 
 ```kotlin
-package com.example.chicory
+package com.example.aot
 
-import com.example.chicory.example.roundtrip.env_provider.EnvProvider
-import com.example.chicory.exports.example.roundtrip.math_api.scale
+import com.example.aot.example.roundtrip.env_provider.EnvProvider
+import com.example.aot.exports.example.roundtrip.math_api.scale
 
 fun main() {
     val hostImports = imports(

@@ -41,7 +41,7 @@ class ExamplesBuildTest {
             "02-host-imports",
             "03-counter-resource",
             "04-algebraic-types-and-mock",
-            "05-chicory-gradle-plugin",
+            "05-aot-gradle-plugin",
             "06-async-streams",
             "07-wasi-cli",
         )
@@ -99,7 +99,7 @@ class ExamplesBuildTest {
         }
 
         // 05: Gradle plugin example on default AOT backend
-        val output05 = runPluginExample(tempDir, "05-chicory-gradle-plugin", "roundtrip.wasm", "roundtrip", "com.example.chicory")
+        val output05 = runPluginExample(tempDir, "05-aot-gradle-plugin", "roundtrip.wasm", "roundtrip", "com.example.aot")
         assertTrue("scaled = 42, tag = ERR#404, count = 15" in output05, "05 output:\n$output05")
 
         // 06: Async streams, futures, and suspending host imports on default AOT backend
