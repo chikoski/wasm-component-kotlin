@@ -13,6 +13,10 @@ WebAssembly コンポーネントから Kotlin のホストバインディング
 
 選択の目安は [バックエンドの選び方](docs/guides/choosing-a-backend.md) を参照してください。
 
+## 利用前提と受付方針
+
+本リポジトリは実験的な個人開発プロジェクトです。成果物は Maven Central や Gradle Plugin Portal に未公開です。利用時は `includeBuild` による取り込みを前提としています。外部からのプルリクエストは受け付けておらず、GitHub 上の作成権限もコラボレーター限定です。一方で Issue は開放しており、不具合報告や質問を受け付けています。
+
 ---
 
 ## クイックスタート
@@ -127,3 +131,13 @@ withSession(CounterComponent) {
 * **リファレンス**: [WIT 型マッピングと DSL](docs/reference/type-mapping.md) / [Gradle プラグイン](docs/reference/gradle-plugin.md) / [CLI](docs/reference/cli.md) / [機能の対応表](docs/reference/feature-support.md) / [互換性とバージョン要件](docs/reference/compatibility.md)
 * **仕組みと計測**: [アーキテクチャ](docs/explanation/architecture.md) / [ビルドの順序](docs/explanation/build-pipeline.md) / [呼び出しの経路](docs/explanation/call-path.md) / [性能とサイズ](docs/explanation/performance.md)
 * **開発・現状**: [サンプル集 (`examples/`)](examples/README.md) / [CONTRIBUTING.md](CONTRIBUTING.md) / [プロジェクトの現状 (`STATUS.md`)](docs/STATUS.md) / [設計判断 (`adr/`)](docs/adr/README.md) / [変更履歴 (`CHANGELOG.md`)](CHANGELOG.md)
+
+---
+
+## ライセンス
+
+本リポジトリ独自のコードおよびドキュメントは Apache License 2.0 で提供します。著作権表示は Copyright 2026 N. Shimizu であり、全文は [LICENSE](LICENSE) に置いています。
+
+同梱している `decomposer/dist/wasm2kt-decompose.wasm` のサードパーティライセンス一覧は、`decomposer/dist/THIRD_PARTY_LICENSES.txt` に記載します。また `conformance/` 配下は外部テストスイートの写しであり、各サブディレクトリにある上流のライセンスに従います。
+
+`conformance/component-model/` は Apache License 2.0 の `LICENSE` と `LICENSE-APACHE` を維持しています。`conformance/core-wasm/spec/` には上流の `test/` 配下にあるテストファイルのみを取り込んでおり、`document/` や `papers/` は含めていません。適用条件は同ディレクトリの `LICENSE` に従って Apache License 2.0 です。

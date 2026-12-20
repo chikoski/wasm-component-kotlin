@@ -17,6 +17,7 @@ too_many_arguments = "allow"
 name = "wasm2kt-wasmtime-bridge"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 
 [lib]
 name = "wasm2kt_wasmtime_bridge"
