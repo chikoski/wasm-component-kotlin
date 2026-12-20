@@ -2,7 +2,7 @@
 name = "wasm2kt-decomposer"
 version = "0.1.0"
 edition = "2021"
-description = "Decomposes a WebAssembly component into core modules plus an instantiation plan for wasm2kt's Chicory backend"
+description = "Decomposes a WebAssembly component into core modules plus an instantiation plan for wasm2kt's pure-JVM backends (AOT and Chicory)"
 license = "Apache-2.0"
 
 [[bin]]

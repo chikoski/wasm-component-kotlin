@@ -6,7 +6,7 @@
 
 ## プロジェクト
 
-WebAssembly コンポーネント（WIT）から Kotlin ホストバインディングを生成します。実行バックエンドは 2 つあります。
+WebAssembly コンポーネント（WIT）から Kotlin ホストバインディングを生成します。実行バックエンドは 3 つあります。
 Wasmtime（`rust-bridge` + FFM / JNI）、AOT（純 JVM 既定。自作コンパイラで静的 JVM バイトコードを生成し、Android 対応）、および Chicory（オプトアウト・検証用の純 JVM バックエンド）です。
 
 ## モジュール
@@ -20,13 +20,14 @@ Wasmtime（`rust-bridge` + FFM / JNI）、AOT（純 JVM 既定。自作コンパ
 * `runtime-canonical`: Chicory 非依存の共通 Canonical ABI 層。JVM 17 と Android API 26 互換を維持
 * `runtime-aot`: 自作 Core Wasm コンパイラ向けの純 JVM と Android 実行時基盤。JVM 17 と Android API 26 互換を維持
 * `runtime-chicory`: Chicory バックエンド。JVM 17 を維持
+* `runtime-wasi`: WASI 0.3 の純 JVM と Android 向けホスト実装。JVM 17 と Android API 26 互換を維持
 * `tooling`: 分解（`Decomposer`）、AOT コンパイル（`CoreModuleCompiler`）、生成（`ComponentCodegen`）、一括実行（`ComponentBuild`）、型付きブリッジのクレートの生成と `cargo build`（`TypedBridge`、ADR-0016）
 * `gradle-plugin`: `io.github.wasm2kt`
 * `decomposer/`: Rust（ツールチェーンは `rust-toolchain.toml` で固定）。`dist/wasm2kt-decompose.wasm` は tooling のリソースとして同梱
 * `rust-bridge/`: Rust のワークスペース。`core/`（`wasm2kt-bridge-core`: セッション、形式、C ABI / JNI を `export_bridge!` で公開）と、汎用ブリッジの cdylib（`src/`）。`core/` と `Cargo.lock` は tooling のリソースとして型付きブリッジに同梱される
 * `test-support`: テスト専用。plan.json の型に沿って JSON とバイナリ形式を変換し、テストを JSON で書けるようにする
 * `integration-tests`: CLI で生成 → コンパイル → Wasmtime / Chicory で実行する E2E テストと差分テスト（テストの作業ディレクトリはリポジトリルート）
-* `conformance/`: Component Model の公式テストスイートの写し（`component-model/`）と既知の失敗（`skip.txt`、`skip-aot.txt`）。`ConformanceTest` が Chicory、`AotConformanceTest` が AOT で実行する（ADR-0017）
+* `conformance/`: Component Model の公式テストスイートの写し `component-model/`、Core Wasm 2.0 適合テスト `core-wasm/`、および既知の失敗 `skip.txt` と `skip-aot.txt`。`ConformanceTest` が Chicory、`AotConformanceTest` が AOT で実行する。詳細は ADR-0017 を参照
 * `fixtures/`: テスト用のコンポーネント（`.wasm` / `.wit`）。integration-tests、tooling、gradle-plugin、decomposer で共有
 * `samples/android`: composite build。ルートの wrapper で `./gradlew -p samples/android ...`
 * `samples/android-wasi-fs`: composite build。`wasi:filesystem@0.3.0` の Android ストレージ統合検証アプリ（`./gradlew -p samples/android-wasi-fs ...`）
@@ -68,7 +69,7 @@ JDK 21 がインストールされていれば、Gradle が自動で見つけま
 
 ## 守ること
 
-* `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-chicory` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android の API 26 にない API も使わない（`check` の `animalsnifferMain` が検査する。#80）
+* `runtime-api`、`runtime-canonical`、`runtime-aot`、`runtime-chicory`、および `runtime-wasi` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android の API 26 にない API も使わない。`check` の `animalsnifferMain` が検査する。関連する課題は `#80`
 * `plan.json` の形式を変えるときは、`decomposer/src/main.rs` の `PLAN_VERSION`、`ComponentPlan.SUPPORTED_VERSION`、および `BuildPlan.SUPPORTED_VERSION` を同時に上げる。
   `decomposer/regenerate-fixtures.sh` で `runtime-chicory/src/test/resources/components/` の分解結果も再生成する
 * gradle-plugin では、設定時（configuration time）に tooling のクラスを参照しない（ADR-0004）。Kotlin プラグインの型も直接使わない

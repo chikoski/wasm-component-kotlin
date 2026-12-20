@@ -41,7 +41,7 @@ gradlePlugin {
             id = "io.github.wasm2kt"
             implementationClass = "wasm2kt.gradle.Wasm2KtPlugin"
             displayName = "wasm2kt"
-            description = "Kotlin host bindings for WebAssembly components, running on Chicory with core modules compiled at build time"
+            description = "Kotlin host bindings for WebAssembly components, running on the pure-JVM AOT backend by default with optional Chicory fallback"
         }
     }
 }
