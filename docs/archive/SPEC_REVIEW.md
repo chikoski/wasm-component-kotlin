@@ -3,7 +3,7 @@
 > **過去の記録です。** プロジェクト初期の仕様レビュー記録です。最新の仕様と構成は [docs/index.md](../index.md) と [docs/STATUS.md](../STATUS.md) を参照してください。
 
 提供いただいた初期仕様書に対するレビュー項目について、これまでの議論で**決定・解決した事項（✅ 解決済み）**と、実装フェーズで順次詳細化する**残課題・留意点（📌 実装時検討）**に整理して更新しました。
-決定事項はすべて最新の [SPEC.md](file:///Users/chikoski/wssm-component-kotin/SPEC.md) に反映済みです。
+決定事項はすべて最新の `docs/archive/SPEC.md` に反映済みです。
 
 ---
 
@@ -49,7 +49,7 @@
 ### 2.3 プリミティブ表記の統一 (`f32` / `f64`)
 * **ステータス**: ✅ **解決済み**
 * **決定内容**:
-  * [SPEC.md](file:///Users/chikoski/wssm-component-kotin/SPEC.md) の Section 5.2 にて WIT 標準の `f32` / `f64` 表記に統一済み。
+  * `docs/archive/SPEC.md` の Section 5.2 にて WIT 標準の `f32` / `f64` 表記に統一済み。
 
 ### 2.4 エッジケースの扱い（📌 実装時の詳細ルール）
 * **ステータス**: 📌 **基本方針設定済み（Phase 1〜3 で実装）**
