@@ -22,7 +22,7 @@
 ### チュートリアル (`tutorials/`)
 
 * [Android クイックスタート](tutorials/android-quickstart.md): Gradle プラグインで `.wasm` をビルド時にコンパイルし、Android アプリから呼び出す
-* [Kotlin/JVM クイックスタート](tutorials/jvm-quickstart.md): Gradle プラグインと Chicory バックエンドで、Kotlin/JVM から呼び出す
+* [Kotlin/JVM クイックスタート](tutorials/jvm-quickstart.md): Gradle プラグインと既定の `AOT` バックエンドで、Kotlin/JVM から呼び出す
 * [Wasmtime クイックスタート](tutorials/wasmtime-quickstart.md): `wasm2kt` CLI でバインディングを生成し、Wasmtime ブリッジで実行する
 * [機能別サンプル集 (`examples/`)](../examples/README.md): 四則演算、ホスト import、`resource`、単体テスト、Gradle プラグイン、非同期ストリーム、WASI 0.3 CLI の実行可能なサンプルコード
 
@@ -32,7 +32,7 @@
 * [ホスト import と interface の共有](guides/host-imports.md): `imports(...)`、`Linker`、ホスト定義 `resource`、既存パッケージへの対応付け（`with`）
 * [リソースと所有権](guides/resources-and-ownership.md): コンポーネント定義 `resource`、`own` と `borrow`、`AutoCloseable`
 * [エラーとトラップ](guides/errors-and-traps.md): `ComponentTrapException`、インスタンスの poison、ホスト側の引数エラーとの違い
-* [テストの書き方](guides/testing.md): `InMemoryWasmtimeSession` と `ChicoryComponent.fromDirectory`
+* [テストの書き方](guides/testing.md): Gradle プラグイン生成物を使う単体テスト、`InMemoryWasmtimeSession`、`ChicoryComponent.fromDirectory`
 * [コンポーネント作者向けガイド](guides/authoring-components.md): 対応する WIT 機能、Rust でのビルド、未対応機能の事前検査
 * [トラブルシューティング](guides/troubleshooting.md): JDK・Gradle デーモン、ネイティブブリッジの探索、大きな wasm 関数など
 
@@ -46,9 +46,9 @@
 
 ### 仕組みと計測 (`explanation/`)
 
-* [アーキテクチャ](explanation/architecture.md): モジュール構成、コード生成、Chicory バックエンド、Wasmtime ブリッジの全体像
+* [アーキテクチャ](explanation/architecture.md): モジュール構成、コード生成、`AOT` と `CHICORY` の純 JVM バックエンド、Wasmtime ブリッジの全体像
 * [ビルドの順序](explanation/build-pipeline.md): 分解・AOT コンパイル・コード生成・型付きブリッジのビルドパイプライン
-* [呼び出しの経路](explanation/call-path.md): Kotlin の関数呼び出しからバイナリ形式（`WitWriter` / `WitReader`）を経て wasm 関数に至る経路
+* [呼び出しの経路](explanation/call-path.md): 既定 `AOT` 同期の `DirectCanonicalAbi` 直接結合経路と、バイナリ形式 `WitWriter` / `WitReader` を経る経路
 * [性能とサイズ](explanation/performance.md): JVM と ART での呼び出し時間、初回インスタンス化、APK サイズの計測結果
 
 ### 記録 (`adr/`・`notes/`・`archive/`)

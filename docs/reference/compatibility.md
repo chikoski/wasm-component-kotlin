@@ -4,13 +4,13 @@
 
 ## 1. 利用者側の要件
 
-| 項目 | Chicory + Gradle プラグイン | Wasmtime + CLI | 備考 |
+| 項目 | AOT / CHICORY + Gradle プラグイン | Wasmtime + CLI | 備考 |
 | :--- | :--- | :--- | :--- |
 | ビルド時の JDK | JDK 21 | JDK 21 | `tooling` や `gradle-plugin` などが JVM 21 を対象とするため、`gradle/gradle-daemon-jvm.properties` で JDK 21 を指定しています |
-| **実行時の JVM / Android** | **JVM 17 以上** / **Android `minSdk 26` 以上** | **JVM 21 以上** | `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-chicory` は JVM 17 ターゲットかつ `animalsniffer` で Android API 26 のシグネチャに対して検査済み（[#80](https://github.com/chikoski/wasm-component-kotlin/issues/80)）。Wasmtime の FFM には `--enable-preview --enable-native-access=ALL-UNNAMED` が必要 |
-| Kotlin | 2.4.21 で検証 | 2.4.21 で検証 | 生成コードはコンテキストパラメータを使用します。成果物は Kotlin 2.4 メタデータで出力されるため、利用側も Kotlin 2.3 以上が必要です |
-| Gradle | 9.9.1 で検証 | 9.9.1 で検証 | Kotlin/JVM および Android 向け `functionalTest` とサンプルビルドで設定キャッシュ再利用を確認済みです |
-| Android Gradle Plugin | 9.5.1 で検証 | — | `gradle-api` 9.5.1 に対してビルドしました。ビルトイン Kotlin 構成のサンプルと `functionalTest` で動作を確認済みです。AGP 8 系は検証対象外です |
+| **実行時の JVM / Android** | **JVM 17 以上** / **Android `minSdk 26` 以上** | **JVM 21 以上** | `runtime-api`、`runtime-canonical`、`runtime-aot`、`runtime-chicory`、および `runtime-wasi` は JVM 17 ターゲットかつ `animalsniffer` で Android API 26 のシグネチャに対して検査済みです。関連する課題は [#80](https://github.com/chikoski/wasm-component-kotlin/issues/80) です。Wasmtime の FFM には `--enable-preview --enable-native-access=ALL-UNNAMED` が必要 |
+| Kotlin | 2.5.0 で検証 | 2.5.0 で検証 | 生成コードはコンテキストパラメータを使用します。`apiVersion` 未固定の Kotlin 2.5.0 でビルドするため成果物は Kotlin 2.5 メタデータで出力されます。利用側も Kotlin 2.4 以上が必要です |
+| Gradle | 9.9.4 で検証 | 9.9.4 で検証 | Kotlin/JVM および Android 向け `functionalTest` とサンプルビルドで設定キャッシュ再利用を確認済みです |
+| Android Gradle Plugin | `gradle-api` 9.5.1、サンプル 9.5.3 で検証 | — | プラグイン本体は `gradle-api` 9.5.1 に対してビルドしています。`samples/android` と `samples/android-wasi-fs` は AGP 9.5.3 のビルトイン Kotlin 構成です。AGP 8 系は検証対象外です |
 
 ## 2. コンポーネント処理・ネイティブツールチェーンのバージョン
 
@@ -26,6 +26,9 @@
 | モジュール | JVM ターゲット | Android API 26 検査 |
 | :--- | :--- | :--- |
 | `runtime-api` | 17 | あり（`animalsnifferMain`） |
+| `runtime-canonical` | 17 | あり（`animalsnifferMain`） |
+| `runtime-aot` | 17 | あり（`animalsnifferMain`） |
 | `runtime-chicory` | 17 | あり（`animalsnifferMain`） |
+| `runtime-wasi` | 17 | あり（`animalsnifferMain`） |
 | `ast` / `generator` / `cli` / `tooling` / `gradle-plugin` | 21 | —（ビルド時・ホスト専用） |
 | `runtime-wasmtime` | 21（`--enable-preview`） | — |

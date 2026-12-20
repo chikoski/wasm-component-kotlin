@@ -13,7 +13,7 @@ include(":runtime-wasmtime")
 include(":runtime-chicory")
 include(":runtime-wasi")
 
-// Chicory build pipeline and Gradle plugin
+// Pure-JVM build pipeline (AOT default and Chicory) and Gradle plugin
 include(":tooling")
 include(":gradle-plugin")
 
