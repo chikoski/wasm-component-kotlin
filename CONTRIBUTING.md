@@ -1,6 +1,7 @@
 # Contributing to `wasm2kt`
 
 `wasm2kt` の開発環境・ビルドとテストの手順・開発時のルールをまとめています。
+外部からのプルリクエストは受け付けておらず、本ファイルはコラボレーター向けの開発メモとして維持しています。
 プロジェクトの現在の状態と優先課題は [docs/STATUS.md](docs/STATUS.md)、設計判断の理由は [docs/adr/](docs/adr/README.md)、全体構造は [docs/explanation/architecture.md](docs/explanation/architecture.md) を参照してください。
 
 ## 1. 必要なツール

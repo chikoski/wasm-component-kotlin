@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 // The Component Model's concurrency (the async ABI, #16, ADR-0018), ported from the Canonical ABI's
-// reference definitions (`design/mvp/canonical-abi/definitions.py`): component instances, threads,
+// reference definitions in WebAssembly/component-model
+// (`design/mvp/canonical-abi/definitions.py`, Apache License 2.0): component instances, threads,
 // tasks, waitables and waitable sets, subtasks, and the ends of streams and futures.
 //
 // The reference implements stack switching with one Python thread per continuation, of which
