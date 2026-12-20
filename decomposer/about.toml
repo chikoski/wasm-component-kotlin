@@ -1,0 +1,56 @@
+# Offline license gathering configuration for decomposer/dist/wasm2kt-decompose.wasm.
+#
+# Run via decomposer/generate-licenses.sh (invoked by decomposer/build-wasm.sh), which passes
+# `--frozen --fail` to `cargo-about` so no network calls (including remote git fetches) are made.
+#
+# NOTE: cargo-about's `ignore-build-dependencies` ignores `build.rs` dependencies, while Cargo
+# classifies proc-macro crates as normal dependencies. decomposer/generate-licenses.sh filters
+# cargo-about's JSON output against `cargo tree --locked --target wasm32-wasip1 -e normal,no-proc-macro`
+# so only third-party crates linked into the wasm32-wasip1 binary appear in THIRD_PARTY_LICENSES.txt.
+
+targets = ["wasm32-wasip1"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Prefer MIT over Apache-2.0 for dual-licensed crates because most Rust crates place their
+# copyright holder notice in LICENSE-MIT rather than LICENSE-APACHE.
+accepted = [
+    "MIT",
+    "Apache-2.0 WITH LLVM-exception",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+]
+
+private = { ignore = true }
+
+# libm bundles upstream musl, CORE-MATH, Sun, and Arm copyright notices in LICENSE.txt.
+# Clarifying it prevents cargo-about from falling back to a generic MIT template without notices.
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+# cranelift-bitset, wasmtime-internal-component-util, and wasmtime-internal-core omit the
+# workspace root LICENSE file from their published crates.io tarballs. Point offline at the
+# pinned sibling wasmtime-environ crate's LICENSE (identical SHA-256 to bytecodealliance/wasmtime's
+# root LICENSE) so generation works with `--frozen` and fails loudly if the version changes.
+[cranelift-bitset.clarify]
+license = "Apache-2.0 WITH LLVM-exception"
+[[cranelift-bitset.clarify.files]]
+path = "../wasmtime-environ-48.0.11/LICENSE"
+checksum = "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+
+[wasmtime-internal-component-util.clarify]
+license = "Apache-2.0 WITH LLVM-exception"
+[[wasmtime-internal-component-util.clarify.files]]
+path = "../wasmtime-environ-48.0.11/LICENSE"
+checksum = "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+
+[wasmtime-internal-core.clarify]
+license = "Apache-2.0 WITH LLVM-exception"
+[[wasmtime-internal-core.clarify.files]]
+path = "../wasmtime-environ-48.0.11/LICENSE"
+checksum = "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"

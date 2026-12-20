@@ -51,9 +51,13 @@ java {
     targetCompatibility = JavaVersion.VERSION_21
 }
 
-// The decomposer ships as WebAssembly (built by decomposer/build-wasm.sh).
+// The decomposer ships as WebAssembly (built by decomposer/build-wasm.sh) alongside its
+// third-party license notices for redistribution inside the tooling JAR.
 tasks.processResources {
     from(rootProject.file("decomposer/dist/wasm2kt-decompose.wasm")) {
+        into("wasm2kt/tooling")
+    }
+    from(rootProject.file("decomposer/dist/THIRD_PARTY_LICENSES.txt")) {
         into("wasm2kt/tooling")
     }
 }

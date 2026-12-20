@@ -34,3 +34,5 @@ cargo build --locked --release --target wasm32-wasip1
 mkdir -p dist
 cp target/wasm32-wasip1/release/wasm2kt-decompose.wasm dist/
 if command -v sha256sum >/dev/null; then sha256sum dist/wasm2kt-decompose.wasm; else shasum -a 256 dist/wasm2kt-decompose.wasm; fi
+
+"${here}/generate-licenses.sh"

@@ -53,6 +53,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: decomposer
+      # Pinned so decomposer/dist/THIRD_PARTY_LICENSES.txt is generated reproducibly across OSes.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
       - name: Lint and test the decomposer
         working-directory: decomposer
         run: |
