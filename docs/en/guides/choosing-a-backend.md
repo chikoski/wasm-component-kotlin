@@ -17,7 +17,7 @@ Choose the backend that fits your target runtime, build-time tool requirements, 
 | **64 KiB `list<u8>` round trip** | JVM ~12–27 µs / ART ~0.3 ms | JVM ~3.4–5.7 ms | JVM ~29 µs |
 | **Compute (small functions)** | ~1.1–3x Wasmtime | Baseline (1x) | Baseline (1x) |
 | **Large wasm functions** | Automatically split at 7,500-byte targets at build time; functions >64 KB fall back to interpreter; methods >8,000 bytes after splitting need a HotSpot flag | Unaffected | Unaffected |
-| **async / WASI 0.3** | Supported on pure JVM ([ADR-0018](../../adr/0018-async-abi-on-chicory.md), Japanese; WASI 0.3 tracked in [#13](https://github.com/chikoski/wasm-component-kotlin/issues/13)) | Not planned (maintained as sync reference; [ADR-0005](../../adr/0005-async-and-wasi03-chicory-only.md), Japanese) | Not planned |
+| **async / WASI 0.3** | Both async and WASI 0.3 supported ([ADR-0018](../../adr/0018-async-abi-on-chicory.md), [ADR-0022](../../adr/0022-wasi03-scope-and-host-configuration.md), Japanese; see [Feature Support Matrix](../reference/feature-support.md)) | Not planned (maintained as sync reference; [ADR-0005](../../adr/0005-async-and-wasi03-chicory-only.md), Japanese) | Not planned |
 
 Benchmark methodology and breakdowns are in [Performance and Size](../explanation/performance.md).
 

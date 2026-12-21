@@ -1,6 +1,6 @@
 # AGENTS.md
 
-エージェント向けの作業メモは [CLAUDE.md](CLAUDE.md) にまとめています。プロジェクト固有のビルド手順や設計・実装の不変条件は [CLAUDE.md](CLAUDE.md) と [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+エージェント向けの作業メモは [CLAUDE.md](CLAUDE.md) にまとめています。プロジェクト固有のビルド手順や設計・実装の不変条件は [CLAUDE.md](CLAUDE.md) と [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) を参照してください。
 
 ## ソフトウェア工場パイプライン
 

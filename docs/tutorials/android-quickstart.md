@@ -115,7 +115,7 @@ fun runCounter(): Int =
     }
 ```
 
-> 初回の `openSession` / `withSession` では、コンパイル済みクラスと静的データセグメントのロードが行われます。コンポーネントの大きさに応じて初期化時間が変わるため、Android アプリでは初回の呼び出しをメインスレッドの外、たとえば `Dispatchers.Default` 上で行うことを推奨します（[性能とサイズ](../explanation/performance.md#4-初回のインスタンス化)）。
+> 初回の `openSession` / `withSession` では、コンパイル済みクラスと静的データセグメントのロードが行われます。コンポーネントの大きさに応じて初期化時間が変わるため、Android アプリでは初回の呼び出しをメインスレッドの外、たとえば `Dispatchers.Default` 上で行うことを推奨します（[性能とサイズ](../explanation/performance.md#5-初回のインスタンス化)）。
 
 ## 次のステップ
 

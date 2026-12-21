@@ -35,7 +35,7 @@ cargo build --release --manifest-path rust-bridge/Cargo.toml
 
 # Android サンプルのテスト・ビルド
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
-# エミュレーター（ART）での connectedAndroidTest 手順は samples/android/README.md を参照
+# エミュレーター（ART）での connectedAndroidTest 手順は samples/android/README.ja.md を参照
 
 # decomposer を変更したとき（両方とも実行してコミットに含める）
 decomposer/build-wasm.sh                        # dist/wasm2kt-decompose.wasm を更新（再現可能ビルド）

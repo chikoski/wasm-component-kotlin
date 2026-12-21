@@ -3,7 +3,7 @@
 > 最終更新: 2026-12-14。対象ブランチは `perf/236-wasm-opt-comparison`。主な変更点は、[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) に基づく Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較、8 つの比較フィクスチャ追加、および ART・Host JVM・R8 実測値の記録です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
-> 使い方の説明は [README](../README.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
+> 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
 
 ## 1. 全体像
 
@@ -75,7 +75,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * decomposer の出力は決定的（exports と canonical options の順序）。各フィクスチャを繰り返し分解して同じ plan になることを `cargo test` で確認
 * Gradle プラグイン機能テストでの Kotlin/JVM と Android ビルド、設定キャッシュ再利用、およびタスクキャッシュ動作の確認
 * 性能とサイズ（[performance.md](explanation/performance.md)、#19。バイナリ形式のあとは 3.1 節と 8 節）: 64 KiB の `list<u8>` の往復は JVM（Chicory AOT）12 µs / Wasmtime FFM 3.5 ms / ART 0.3 ms（JSON 境界のときは 6.6 ms / 16.5 ms / 52 ms）。Wasmtime の型付きブリッジでは 29 µs（同じランナーの汎用ブリッジは 5.7 ms。3.2 節）。整数だけの呼び出しは JVM 0.19 µs / ART 2〜6 µs。小さな関数の計算は Wasmtime と同等です。大きな wasm 関数に対しては `JvmMethodSplitter` による 7,500 バイト単位の自動分割を導入済みで、詳細と `cyber_sort` の比較は [performance.md](explanation/performance.md) と [ADR-0021](adr/0021-split-large-chicory-methods.md) にあります。初回の `openSession` は ART で 57〜239 ms。APK はランタイムで +181 KB
-* Android サンプル: ホスト JVM のユニットテスト、ART（ヘッドレスエミュレーター）での `connectedAndroidTest`、R8 で縮小した release 版の起動がいずれも成功（初回実行 2 ms）。手順は [samples/android/README.md](../samples/android/README.md)
+* Android サンプル: ホスト JVM のユニットテスト、ART（ヘッドレスエミュレーター）での `connectedAndroidTest`、R8 で縮小した release 版の起動がいずれも成功（初回実行 2 ms）。手順は [samples/android/README.ja.md](../samples/android/README.ja.md)
 
 ### 未検証・既知の制約
 
@@ -91,7 +91,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * async の制約（[ADR-0018](adr/0018-async-abi-on-chicory.md)、[ADR-0019](adr/0019-suspending-async-boundary.md)）: async の export と import は `suspend fun` だが、ゲストの wasm を実行している間は中断しない（取り消しは、ゲストが次にホストを待つか yield したときに届く）。ホストが受け渡せる stream / future は、要素に resource / stream / future 自体を含まないもの。同じインスタンスや祖先のインスタンスへの再入は、wasmtime-environ 48 がトラップにする
 * Gradle デーモンの JDK 21 指定。`tooling` と `gradle-plugin` が JVM 21 を対象とするため、`gradle/gradle-daemon-jvm.properties` で指定しています
 * 成果物はまだどこにも公開していない（functionalTest 用のローカル `build/test-repo` のみ）。当面は公開しない方針
-* 実行時間とメモリの上限、実行中の中断はない。読み込むコンポーネントは信頼できるものに限る（[README](../README.md) の「安全性の前提」、#77）
+* 実行時間とメモリの上限、実行中の中断はない。読み込むコンポーネントは信頼できるものに限る（[README](../README.ja.md) の「安全性の前提」、#77）
 * integration-tests には `wasm-tools`（CI は 1.258.0 に固定）と、ビルド済みの `rust-bridge` が必要
 
 ## 3. アクションアイテム
@@ -164,7 +164,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 [#167](https://github.com/chikoski/wasm-component-kotlin/issues/167) のフェーズ 1 として、`:runtime-api` の `WitWire.kt`、`HostResources.kt`、および `Linker.kt` を対象に `info.solidsoft.pitest` `1.19.0` と PIT `1.30.2` を試験導入しました。`addJUnitPlatformLauncher = false` と `avoidCallsTo` の設定により、Gradle `9.9.3` と JUnit `6.1.3` 環境および設定キャッシュ上で約 10 秒から 16 秒で動作し、`:runtime-api:check` や公開 POM には影響しません。初期実測で見つかった境界・異常系のテスト不足に対して 11 件の単体テストを補強した結果、283 変異体のうち `KILLED` は 230 件から 265 件へ増え、純粋な等価変異体やコンパイラ生成ノイズは 7 件、例外メッセージを含めても 10 件にとどまりました。詳細とフェーズ 2 へ向けた条件整理は [kotlin-pitest-phase1-evaluation.md](notes/kotlin-pitest-phase1-evaluation.md) に記録しています。
 
-[#218](https://github.com/chikoski/wasm-component-kotlin/issues/218) では、`samples/android-wasi-fs` に `wasi:filesystem@0.3.0` の Android ストレージ統合を検証する独立プロジェクトを追加しました。アプリ内部に `AssetManager`、`res/raw`、ZIP アーカイブ、インメモリ、`ContentResolver` URI、SAF ドキュメントツリー、および `MediaStore` コレクション向けのカスタム `Descriptor` 群を配置し、`wasi03Imports` と生成済み `imports` の `base` オーバーロードで結合しています。あわせて共通の Rust 製 WASI 0.3 ゲストコンポーネント `wasi-fs-probe.wasm` を作成し、ホスト JVM ユニットテスト、`isMinifyEnabled = true` の R8 リリースビルド、および API 34 エミュレータ向け `connectedAndroidTest` と CI ワークフローへ組み込みました。この過程で判明した、ゲストから読み取り専用 `WasiPathDescriptor` へ `write-via-stream` を呼ぶ際に生じる `AsyncAbi.drain` の再入デッドロック検知も修正しています。手順は [samples/android-wasi-fs/README.md](../samples/android-wasi-fs/README.md) にまとめています。
+[#218](https://github.com/chikoski/wasm-component-kotlin/issues/218) では、`samples/android-wasi-fs` に `wasi:filesystem@0.3.0` の Android ストレージ統合を検証する独立プロジェクトを追加しました。アプリ内部に `AssetManager`、`res/raw`、ZIP アーカイブ、インメモリ、`ContentResolver` URI、SAF ドキュメントツリー、および `MediaStore` コレクション向けのカスタム `Descriptor` 群を配置し、`wasi03Imports` と生成済み `imports` の `base` オーバーロードで結合しています。あわせて共通の Rust 製 WASI 0.3 ゲストコンポーネント `wasi-fs-probe.wasm` を作成し、ホスト JVM ユニットテスト、`isMinifyEnabled = true` の R8 リリースビルド、および API 34 エミュレータ向け `connectedAndroidTest` と CI ワークフローへ組み込みました。この過程で判明した、ゲストから読み取り専用 `WasiPathDescriptor` へ `write-via-stream` を呼ぶ際に生じる `AsyncAbi.drain` の再入デッドロック検知も修正しています。手順は [samples/android-wasi-fs/README.ja.md](../samples/android-wasi-fs/README.ja.md) にまとめています。
 
 [#212](https://github.com/chikoski/wasm-component-kotlin/issues/212) では、Android ART 上で既定の自作 `AOT` バックエンドを使った場合のオーバーヘッドを、純 Kotlin、手書き WAT コンポーネント、および Rust 製 `std` コンポーネントの 3 者で比較計測しました。5 種類の共通ワークロードを実装して出力一致を確認した上で、`Medium_Phone_API_36.1` 上での定常実行時間・アロケーション回数・初回起動時間および R8 縮小後の APK・DEX サイズとメソッド数を測定しました。結果は [performance.md](explanation/performance.md) にまとめています。
 
@@ -279,12 +279,12 @@ QC レビュー（2026-10-31）で見つかったもの:
 
 | ファイル / ディレクトリ | 位置づけ |
 | :--- | :--- |
-| `README.md`、`docs/index.md` | 概要・読者別の入口 |
+| `README.md` / `README.ja.md`、`docs/index.md` / `docs/en/index.md` | 概要・読者別の入口 |
 | `docs/tutorials/`（`android-quickstart.md`、`jvm-quickstart.md`、`wasmtime-quickstart.md`） | チュートリアル（バックエンド・環境別の導入手順） |
 | `docs/guides/`（`choosing-a-backend.md`、`host-imports.md`、`resources-and-ownership.md`、`errors-and-traps.md`、`testing.md`、`authoring-components.md`、`troubleshooting.md`） | 目的別のハウツーガイド |
 | `docs/reference/`（`type-mapping.md`、`gradle-plugin.md`、`cli.md`、`feature-support.md`、`compatibility.md`） | リファレンス（型対応表、DSL、CLI、対応機能、バージョン要件） |
 | `docs/explanation/`（`architecture.md`、`build-pipeline.md`、`call-path.md`、`performance.md`） | 内部構造・ビルド順序・呼び出し経路・性能とサイズの計測結果 |
-| `CONTRIBUTING.md`、`CHANGELOG.md` | 開発手順・不変条件（人間向け）、および破壊的変更・主要変更の記録 |
+| `CONTRIBUTING.md` / `CONTRIBUTING.ja.md`、`CHANGELOG.md` | 開発手順・不変条件（人間向け）、および破壊的変更・主要変更の記録 |
 | `docs/adr/` | 設計判断の記録（追記のみ） |
 | `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ |
 | `docs/archive/`（`SPEC.md`、`SPEC_REVIEW.md`、`ANDROID_INTEGRATION_PLAN.md`、`CODE_REVIEW.md`、`TEST_PROPOSALS.md`） | 過去の記録（プロジェクト初期の仕様書・レビュー記録） |
