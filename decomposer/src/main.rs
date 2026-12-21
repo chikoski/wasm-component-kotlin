@@ -505,8 +505,16 @@ impl Ctx<'_, '_> {
             }),
             Trampoline::TaskCancel { instance } => simple("task-cancel", instance),
             Trampoline::WaitableSetNew { instance } => simple("waitable-set-new", instance),
-            Trampoline::WaitableSetWait { instance, options } => with(simple("waitable-set-wait", instance), "options", json!(options.as_u32())),
-            Trampoline::WaitableSetPoll { instance, options } => with(simple("waitable-set-poll", instance), "options", json!(options.as_u32())),
+            Trampoline::WaitableSetWait { instance, options } => with(
+                with(simple("waitable-set-wait", instance), "options", json!(options.as_u32())),
+                "cancellable",
+                json!(self.component.options[*options].cancellable),
+            ),
+            Trampoline::WaitableSetPoll { instance, options } => with(
+                with(simple("waitable-set-poll", instance), "options", json!(options.as_u32())),
+                "cancellable",
+                json!(self.component.options[*options].cancellable),
+            ),
             Trampoline::WaitableSetDrop { instance } => simple("waitable-set-drop", instance),
             Trampoline::WaitableJoin { instance } => simple("waitable-join", instance),
             Trampoline::SubtaskDrop { instance } => simple("subtask-drop", instance),

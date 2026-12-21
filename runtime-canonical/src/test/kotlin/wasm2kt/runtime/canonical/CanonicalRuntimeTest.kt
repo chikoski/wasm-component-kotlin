@@ -393,4 +393,214 @@ class CanonicalRuntimeTest {
         assertThrows<ClassNotFoundException> { Class.forName("com.dylibso.chicory.runtime.Memory", false, loader) }
         assertThrows<ClassNotFoundException> { Class.forName("kotlinx.serialization.json.Json", false, loader) }
     }
+
+    @Test
+    fun `Lowerer and Lifter enforce UTF-16 string byte limit and zero-sized list limits (#280)`() {
+        val mem = ArrayCanonicalMemory(1)
+        val cx = testContext(mem, StringEncoding.UTF16)
+        val unitsOver = (CanonicalAbi.MAX_STRING_BYTE_LENGTH / 2 + 1).toInt()
+        val buf = ByteArray(4 + unitsOver)
+        buf[0] = unitsOver.toByte()
+        buf[1] = (unitsOver ushr 8).toByte()
+        buf[2] = (unitsOver ushr 16).toByte()
+        buf[3] = (unitsOver ushr 24).toByte()
+        buf.fill('a'.code.toByte(), 4, buf.size)
+        // UTF16 path rejects byteLen = 2 * unitsOver > MAX_STRING_BYTE_LENGTH before realloc.
+        assertThrows<IllegalArgumentException> {
+            Lowerer(cx, wasm2kt.runtime.WitReader(buf)).lowerFlat(WitType.Str, LongArray(2), 0)
+        }
+        // LATIN1_UTF16 path rejects non-Latin-1 string whose UTF-16 byteLen exceeds MAX_STRING_BYTE_LENGTH.
+        val cxCompact = testContext(mem, StringEncoding.LATIN1_UTF16)
+        val nonLatinBuf = ByteArray(4 + unitsOver + 2)
+        val nonLatinLen = unitsOver + 2
+        nonLatinBuf[0] = nonLatinLen.toByte()
+        nonLatinBuf[1] = (nonLatinLen ushr 8).toByte()
+        nonLatinBuf[2] = (nonLatinLen ushr 16).toByte()
+        nonLatinBuf[3] = (nonLatinLen ushr 24).toByte()
+        nonLatinBuf.fill('a'.code.toByte(), 4, nonLatinBuf.size - 3)
+        // U+3042 (HIRAGANA A) is 3 bytes in UTF-8: E3 81 82
+        nonLatinBuf[nonLatinBuf.size - 3] = 0xE3.toByte()
+        nonLatinBuf[nonLatinBuf.size - 2] = 0x81.toByte()
+        nonLatinBuf[nonLatinBuf.size - 1] = 0x82.toByte()
+        assertThrows<IllegalArgumentException> {
+            Lowerer(cxCompact, wasm2kt.runtime.WitReader(nonLatinBuf)).lowerFlat(WitType.Str, LongArray(2), 0)
+        }
+
+        // Zero-sized element lists enforce element count limits on both DirectCanonicalAbi and Lowerer/Lifter.
+        val over = (CanonicalAbi.MAX_LIST_BYTE_LENGTH + 1).toInt()
+        assertEquals(0, DirectCanonicalAbi.checkLowerListLength(0, 0))
+        assertEquals(0, DirectCanonicalAbi.checkLowerListLength(1, 0))
+        assertThrows<IllegalArgumentException> { DirectCanonicalAbi.checkLowerListLength(over, 0) }
+        assertThrows<IllegalArgumentException> { DirectCanonicalAbi.checkLowerListLength(Int.MAX_VALUE, 0) }
+        assertThrows<IllegalArgumentException> { DirectCanonicalAbi.checkLowerListLength(-1, 0) }
+
+        assertEquals(0, DirectCanonicalAbi.checkLiftList(mem, 0, 0, 0, 1))
+        assertEquals(3, DirectCanonicalAbi.checkLiftList(mem, 0, 3, 0, 1))
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.checkLiftList(mem, 0, over, 0, 1) }
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.checkLiftList(mem, 0, Int.MAX_VALUE, 0, 1) }
+        assertThrows<ComponentTrapException> { DirectCanonicalAbi.checkLiftList(mem, 0, -1, 0, 1) }
+
+        val emptyTupleList = WitType.ListOf(WitType.Tuple(emptyList()))
+        assertThrows<IllegalArgumentException> {
+            Lowerer(cx, WitWriter().apply { int(over) }.toReader()).lowerFlat(emptyTupleList, LongArray(2), 0)
+        }
+        assertThrows<ComponentTrapException> {
+            Lifter(cx, WitWriter()).liftFlat(emptyTupleList, Lifter.FlatReader(longArrayOf(0L, over.toLong())))
+        }
+        assertThrows<ComponentTrapException> {
+            Lifter(cx, WitWriter()).liftFlat(emptyTupleList, Lifter.FlatReader(longArrayOf(0L, -1L)))
+        }
+        val emptyOut = LongArray(2)
+        Lowerer(cx, WitWriter().apply { length(5) }.toReader()).lowerFlat(emptyTupleList, emptyOut, 0)
+        val liftedEmpty = WitWriter()
+        Lifter(cx, liftedEmpty).liftFlat(emptyTupleList, Lifter.FlatReader(emptyOut))
+        assertEquals(5, liftedEmpty.toReader().length())
+    }
+
+    @Test
+    fun `Transcoder and flags handle all encodings, partial passes, and bit widths (#282)`() {
+        val backing = object : CanonicalMemory {
+            val data = ByteArray(4096)
+            override val byteSize: Long get() = data.size.toLong()
+            override fun backingByteArrayOrNull(): ByteArray = data
+            override fun readByte(addr: Int): Byte = data[addr]
+            override fun readShort(addr: Int): Short = ((data[addr].toInt() and 0xFF) or (data[addr + 1].toInt() shl 8)).toShort()
+            override fun readInt(addr: Int): Int =
+                (data[addr].toInt() and 0xFF) or ((data[addr + 1].toInt() and 0xFF) shl 8) or
+                    ((data[addr + 2].toInt() and 0xFF) shl 16) or (data[addr + 3].toInt() shl 24)
+            override fun readLong(addr: Int): Long = (readInt(addr).toLong() and 0xFFFF_FFFFL) or (readInt(addr + 4).toLong() shl 32)
+            override fun readBytes(addr: Int, len: Int): ByteArray = if (len == 0) ByteArray(0) else data.copyOfRange(addr, addr + len)
+            override fun readBytesInto(addr: Int, dst: ByteArray, dstOffset: Int, len: Int) {
+                if (len > 0) System.arraycopy(data, addr, dst, dstOffset, len)
+            }
+            override fun writeByte(addr: Int, value: Byte) { data[addr] = value }
+            override fun writeShort(addr: Int, value: Short) { data[addr] = value.toByte(); data[addr + 1] = (value.toInt() ushr 8).toByte() }
+            override fun writeInt(addr: Int, value: Int) {
+                data[addr] = value.toByte(); data[addr + 1] = (value ushr 8).toByte()
+                data[addr + 2] = (value ushr 16).toByte(); data[addr + 3] = (value ushr 24).toByte()
+            }
+            override fun writeLong(addr: Int, value: Long) { writeInt(addr, value.toInt()); writeInt(addr + 4, (value ushr 32).toInt()) }
+            override fun writeBytes(addr: Int, src: ByteArray, srcOffset: Int, len: Int) {
+                if (len > 0) System.arraycopy(src, srcOffset, data, addr, len)
+            }
+        }
+        val toNonBacking = ArrayCanonicalMemory(1)
+
+        // UTF8_TO_LATIN1 stops at first code point > U+00FF
+        val srcUtf8 = "hi\u00e9\u3042x".encodeToByteArray()
+        backing.writeBytes(0, srcUtf8)
+        val r1 = Transcoder(TranscodeOp.UTF8_TO_LATIN1, backing, toNonBacking).apply(longArrayOf(0, srcUtf8.size.toLong(), 0))!!
+        assertEquals(4L, r1[0]) // "hi" (2) + U+00E9 (2)
+        assertEquals(3L, r1[1])
+        assertEquals("hi\u00e9", String(toNonBacking.readBytes(0, 3), Charsets.ISO_8859_1))
+
+        // UTF8_TO_COMPACT_UTF16 widens latin1 prefix and appends remaining units
+        backing.writeBytes(100, "hi".toByteArray(Charsets.ISO_8859_1))
+        val tail = "\u3042\uD83D\uDE00".encodeToByteArray()
+        backing.writeBytes(200, tail)
+        val r2 = Transcoder(TranscodeOp.UTF8_TO_COMPACT_UTF16, backing, backing).apply(longArrayOf(200, tail.size.toLong(), 100, 10, 2))!!
+        assertEquals(5L, r2[0])
+        assertEquals("hi\u3042\uD83D\uDE00", DirectCanonicalAbi.liftString(backing, 100, 5, StringEncoding.UTF16))
+
+        // UTF16_TO_UTF16 validates surrogates and copies directly
+        val sample16 = DirectCanonicalAbi.encodeUtf16Le("A\u00e9\u3042\uD83D\uDE00")
+        backing.writeBytes(300, sample16)
+        assertNull(Transcoder(TranscodeOp.UTF16_TO_UTF16, backing, toNonBacking).apply(longArrayOf(300, (sample16.size / 2).toLong(), 64)))
+        assertArrayEquals(sample16, toNonBacking.readBytes(64, sample16.size))
+        backing.writeShort(400, 0xD800.toShort())
+        assertThrows<ComponentTrapException> {
+            Transcoder(TranscodeOp.UTF16_TO_UTF16, backing, toNonBacking).apply(longArrayOf(400, 1, 64))
+        }
+
+        // UTF16_TO_UTF8 partial (firstPass = true stops at non-ASCII; firstPass = false stops when dst full)
+        val r3 = Transcoder(TranscodeOp.UTF16_TO_UTF8, backing, toNonBacking).apply(longArrayOf(300, (sample16.size / 2).toLong(), 128, 32, 1))!!
+        assertEquals(1L, r3[0])
+        assertEquals(1L, r3[1])
+        assertEquals("A", String(toNonBacking.readBytes(128, 1), Charsets.UTF_8))
+        val r4 = Transcoder(TranscodeOp.UTF16_TO_UTF8, backing, toNonBacking).apply(longArrayOf(300, (sample16.size / 2).toLong(), 128, 5, 0))!!
+        assertEquals(2L, r4[0]) // "A" (1) + U+00E9 (2) = 3 bytes; next is U+3042 (3 bytes) which doesn't fit in 5
+        assertEquals(3L, r4[1])
+        assertEquals("A\u00e9", String(toNonBacking.readBytes(128, 3), Charsets.UTF_8))
+
+        // LATIN1_TO_UTF8 partial (firstPass = true/false)
+        val l1 = byteArrayOf('a'.code.toByte(), 0xE9.toByte(), 'z'.code.toByte())
+        backing.writeBytes(500, l1)
+        val r5 = Transcoder(TranscodeOp.LATIN1_TO_UTF8, backing, toNonBacking).apply(longArrayOf(500, l1.size.toLong(), 256, 10, 1))!!
+        assertEquals(1L, r5[0])
+        assertEquals(1L, r5[1])
+        val r6 = Transcoder(TranscodeOp.LATIN1_TO_UTF8, backing, toNonBacking).apply(longArrayOf(500, l1.size.toLong(), 256, 2, 0))!!
+        assertEquals(1L, r6[0])
+        assertEquals(1L, r6[1])
+        val r7 = Transcoder(TranscodeOp.LATIN1_TO_UTF8, backing, toNonBacking).apply(longArrayOf(500, l1.size.toLong(), 256, 4, 0))!!
+        assertEquals(3L, r7[0])
+        assertEquals(4L, r7[1])
+        assertEquals("a\u00e9z", String(toNonBacking.readBytes(256, 4), Charsets.UTF_8))
+
+        // UTF16_TO_LATIN1 rejects high-bit unsigned 32-bit lengths with ComponentTrapException instead of wrapping negative.
+        assertThrows<ComponentTrapException> {
+            Transcoder(TranscodeOp.UTF16_TO_LATIN1, backing, toNonBacking).apply(longArrayOf(0L, 0x8000_0000L, 0L))
+        }
+        assertThrows<ComponentTrapException> {
+            Transcoder(TranscodeOp.UTF16_TO_LATIN1, backing, toNonBacking).apply(longArrayOf(0L, 0xFFFF_FFFFL, 0L))
+        }
+
+        // UTF16_TO_UTF8 and LATIN1_TO_UTF8 handle large unsigned dstLen with firstPass safely.
+        val r8 = Transcoder(TranscodeOp.UTF16_TO_UTF8, backing, toNonBacking).apply(longArrayOf(300, (sample16.size / 2).toLong(), 128, 0xFFFF_FFFFL, 1))!!
+        assertEquals(1L, r8[0])
+        assertEquals(1L, r8[1])
+        val r9 = Transcoder(TranscodeOp.LATIN1_TO_UTF8, backing, toNonBacking).apply(longArrayOf(500, l1.size.toLong(), 256, 0xFFFF_FFFFL, 1))!!
+        assertEquals(1L, r9[0])
+        assertEquals(1L, r9[1])
+
+        // Flags roundtrip across all word sizes (0, 1, 8, 9, 16, 17, 32, 33, 64) for both flat and memory paths
+        val cx = testContext(backing, StringEncoding.UTF8)
+        for (count in listOf(0, 1, 8, 9, 16, 17, 32, 33, 64)) {
+            val ft = WitType.Flags((1..count).map { "f$it" })
+            val wordsCount = (count + 31) / 32
+            val w = WitWriter()
+            when {
+                count == 0 -> Unit
+                count <= 8 -> w.byte((1 shl minOf(count, 3)) - 1)
+                count <= 16 -> w.short(0x0101)
+                count <= 32 -> w.int(if (count == 32) -1 else ((1 shl (count - 1)) or 1))
+                else -> repeat(wordsCount) { idx -> w.int(if (idx == 0) 0x55 else 1) }
+            }
+            val expectedBytes = w.toByteArray()
+            val flat = LongArray(wordsCount)
+            Lowerer(cx, w.toReader()).lowerFlat(ft, flat, 0)
+            val liftedFlat = WitWriter()
+            Lifter(cx, liftedFlat).liftFlat(ft, Lifter.FlatReader(flat))
+            assertArrayEquals(expectedBytes, liftedFlat.toByteArray(), "flat flags count=$count")
+
+            val memPtr = Lowerer(cx, w.toReader()).storeTuple(WitType.Tuple(listOf(ft)))
+            val liftedMem = WitWriter()
+            Lifter(cx, liftedMem).loadTuple(memPtr, WitType.Tuple(listOf(ft)))
+            assertArrayEquals(expectedBytes, liftedMem.toByteArray(), "memory flags count=$count")
+
+            if (count in 1..31) {
+                if (count != 8 && count != 16) {
+                    val bad = WitWriter().apply {
+                        when {
+                            count < 8 -> byte(1 shl count)
+                            count < 16 -> short(1 shl count)
+                            else -> int(1 shl count)
+                        }
+                    }
+                    assertThrows<IllegalArgumentException>("upper bit must fail for flags count=$count") {
+                        Lowerer(cx, bad.toReader()).lowerFlat(ft, LongArray(1), 0)
+                    }
+                }
+                val maskedOut = WitWriter()
+                Lifter(cx, maskedOut).liftFlat(ft, Lifter.FlatReader(longArrayOf(-1L)))
+                val expectedMask = (1 shl count) - 1
+                val mr = maskedOut.toReader()
+                val actual = when {
+                    count <= 8 -> mr.byte().toInt() and 0xFF
+                    count <= 16 -> mr.short().toInt() and 0xFFFF
+                    else -> mr.int()
+                }
+                assertEquals(expectedMask, actual, "lift must mask upper bits for flags count=$count")
+            }
+        }
+    }
 }

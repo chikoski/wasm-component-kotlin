@@ -63,10 +63,12 @@ import wasm2kt.runtime.canonical.Lifter
 import wasm2kt.runtime.canonical.Lowerer
 import wasm2kt.runtime.canonical.ResourceHandle
 import wasm2kt.runtime.canonical.ResourceTable
+import wasm2kt.runtime.canonical.StackSwitching
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.Transcoder
 import wasm2kt.runtime.canonical.UnsupportedAsyncIntrinsicException
 import wasm2kt.runtime.canonical.UnsupportedWitTypeException
+import wasm2kt.runtime.canonical.checkRange
 import wasm2kt.runtime.canonical.shortInterfaceName
 import wasm2kt.runtime.canonical.trap
 import wasm2kt.runtime.canonical.unsigned
@@ -191,6 +193,7 @@ internal class ChicoryComponentInstance(
             },
             async = opts.async,
             instance = opts.instance,
+            cancellable = opts.cancellable,
         )
     }
 
@@ -257,7 +260,7 @@ internal class ChicoryComponentInstance(
                 if (funcIdx < 0) trap("thread.new-indirect: uninitialized table element $fi")
                 val owner = table.instance(fi)
                 val type = owner.type(owner.functionType(funcIdx))
-                if (type.params().size != 1 || type.returns().isNotEmpty()) {
+                if (type.params().size != 1 || type.params()[0] != ValType.I32 || type.returns().isNotEmpty()) {
                     trap("thread.new-indirect: the start function has the wrong type")
                 }
                 { owner.getMachine().call(funcIdx, longArrayOf(closure)) }
@@ -462,7 +465,7 @@ internal class ChicoryComponentInstance(
         checkUsable()
         val h = hostHandles[handle] ?: throw IllegalStateException("Resource handle $handle not found or already consumed")
         check(h.lends == 0) { "Resource handle $handle is borrowed by a call in progress and cannot be dropped" }
-        if (guard.entered && hasDestructor(h.table)) {
+        if ((guard.entered || StackSwitching.currentHandler() != null) && hasDestructor(h.table)) {
             poison("Cannot reenter component instance: dropping resource handle $handle runs its destructor during another call")
         }
         hostHandles.remove(handle)
@@ -815,37 +818,56 @@ internal class ChicoryComponentInstance(
         val paramTypes = type.paramTypes
         val flatParamCount = mapChicoryUnsupported { type.flatParamCount }
         val flatResultCount = mapChicoryUnsupported { type.flatResultCount }
-
-        mapChicoryUnsupported {
-            if (flatParamCount > CanonicalAbi.MAX_FLAT_PARAMS) {
-                lifter.loadTuple(coreArgs[0].toInt(), type.paramTuple)
-            } else if (paramTypes.isNotEmpty()) {
-                val reader = Lifter.FlatReader(coreArgs)
-                for (pt in paramTypes) lifter.liftFlat(pt, reader)
+        val retPtr = if (flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS) {
+            // The caller passed a return pointer as the last core argument.
+            val p = coreArgs[coreArgs.size - 1].toInt()
+            mapChicoryUnsupported {
+                val resultTuple = type.resultTuple
+                checkRange(cx.memory, p, resultTuple.size.toLong(), resultTuple.align, "return pointer")
             }
+            p
+        } else {
+            null
         }
 
-        val results = WitWriter()
-        bind { guard.hostImport { (fn ?: hostFunction(import.dispatchKey)).call(args.toReader(), results) } }
-        val reader = results.toReader()
-
-        val lowerer = Lowerer(cx, reader)
-        val lowered = mapChicoryUnsupported {
-            if (flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS) {
-                // The caller passed a return pointer as the last core argument.
-                val retPtr = coreArgs[coreArgs.size - 1].toInt()
-                lowerer.storeTupleAt(type.resultTuple, retPtr)
-                null
-            } else if (type.results.isEmpty()) {
-                null
-            } else {
-                val out = LongArray(flatResultCount)
-                lowerer.lowerFlat(type.results[0], out, 0)
-                out
+        return try {
+            mapChicoryUnsupported {
+                if (flatParamCount > CanonicalAbi.MAX_FLAT_PARAMS) {
+                    lifter.loadTuple(coreArgs[0].toInt(), type.paramTuple)
+                } else if (paramTypes.isNotEmpty()) {
+                    val reader = Lifter.FlatReader(coreArgs)
+                    for (pt in paramTypes) lifter.liftFlat(pt, reader)
+                }
             }
+
+            val results = WitWriter()
+            bind { guard.hostImport { (fn ?: hostFunction(import.dispatchKey)).call(args.toReader(), results) } }
+            val reader = results.toReader()
+
+            val lowerer = Lowerer(cx, reader)
+            try {
+                val lowered = mapChicoryUnsupported {
+                    if (retPtr != null) {
+                        lowerer.storeTupleAt(type.resultTuple, retPtr)
+                        null
+                    } else if (type.results.isEmpty()) {
+                        null
+                    } else {
+                        val out = LongArray(flatResultCount)
+                        lowerer.lowerFlat(type.results[0], out, 0)
+                        out
+                    }
+                }
+                if (reader.remaining != 0) throw IllegalStateException("${reader.remaining} unread bytes after the results of host import '${import.dispatchKey}'")
+                cx.commitMoves()
+                lowered
+            } catch (e: Throwable) {
+                cx.rollbackLowering()
+                throw e
+            }
+        } finally {
+            cx.releaseLends()
         }
-        if (reader.remaining != 0) throw IllegalStateException("${reader.remaining} unread bytes after the results of host import '${import.dispatchKey}'")
-        return lowered
     }
 
     // ---------------------------------------------------------------- resources
@@ -916,6 +938,9 @@ internal class ChicoryComponentInstance(
         /** Host handles passed as `borrow` in this call; released when the call returns. */
         private var lent: MutableList<HostHandle>? = null
 
+        /** Guest handles lent as `borrow` to a host import; released when the call or subtask completes. */
+        private var guestLends: MutableList<ResourceHandle>? = null
+
         /** Borrow handles of host resources created in the guest for this call: (table, handle, slot). */
         private var borrowsIn: MutableList<Triple<Int, Int, ResourceHandle>>? = null
 
@@ -979,6 +1004,17 @@ internal class ChicoryComponentInstance(
         override fun releaseLends() {
             lent?.let { list ->
                 for (h in list) h.lends--
+                list.clear()
+            }
+            guestLends?.let { list ->
+                for (h in list) h.numLends--
+                list.clear()
+            }
+        }
+
+        override fun takeGuestLenders(target: (ResourceHandle) -> Unit) {
+            guestLends?.let { list ->
+                for (i in list.indices) target(list[i])
                 list.clear()
             }
         }
@@ -1057,7 +1093,13 @@ internal class ChicoryComponentInstance(
         override fun lowerErrorContext(id: Int): Int = async.lowerErrorContextFromHost(opts.instance, id, onRollback = ::recordRollback)
 
         override fun liftBorrow(table: Int, handle: Int): Int {
-            if (isImported(table)) return table(table).rep(handle)
+            if (isImported(table)) {
+                val slot = table(table).slotOrNull(handle) ?: trap("Unknown resource handle $handle")
+                slot.numLends++
+                val list = guestLends ?: ArrayList<ResourceHandle>(2).also { guestLends = it }
+                list.add(slot)
+                return slot.rep
+            }
             throw UnsupportedOperationException("Host imports receiving borrow<T> of a component-defined resource are not supported by the Chicory backend yet")
         }
 

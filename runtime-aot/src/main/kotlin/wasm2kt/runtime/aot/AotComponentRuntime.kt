@@ -191,11 +191,13 @@ open class AotComponentRuntime(
 
     open fun dropResource(handle: Int) = dropHostHandle(handle)
 
+    protected open fun isCallInProgress(): Boolean = guard.entered
+
     protected fun dropHostHandle(handle: Int) {
         guard.checkUsable()
         val h = hostHandles[handle] ?: throw IllegalStateException("Resource handle $handle not found or already consumed")
         check(h.lends == 0) { "Resource handle $handle is borrowed by a call in progress and cannot be dropped" }
-        if (guard.entered && hasDestructor(h.table)) {
+        if (isCallInProgress() && hasDestructor(h.table)) {
             guard.poison("Cannot reenter component instance: dropping resource handle $handle runs its destructor during another call", ::onPoison)
         }
         hostHandles.remove(handle)
@@ -216,7 +218,7 @@ open class AotComponentRuntime(
     // ---------------------------------------------------------------- trampoline & intrinsic helpers
 
     fun resourceNew(tableIndex: Int, rep: Int): Int {
-        guard.checkMayLeave("resource.new")
+        guard.checkMayLeave("resource.new", ::onPoison)
         return resourceTable(tableIndex).insert(rep)
     }
 
@@ -224,7 +226,7 @@ open class AotComponentRuntime(
         resourceTable(tableIndex).rep(handle)
 
     fun resourceDrop(tableIndex: Int, guestHandle: Int) {
-        guard.checkMayLeave("resource.drop")
+        guard.checkMayLeave("resource.drop", ::onPoison)
         val t = resourceTable(tableIndex)
         val slot = t.slotOrNull(guestHandle) ?: trap("Unknown resource handle $guestHandle")
         if (slot.numLends != 0) trap("Cannot drop resource handle $guestHandle while it is lent to a call in progress")
@@ -342,6 +344,7 @@ open class AotComponentRuntime(
         private var moves: LinkedHashSet<Int>? = null
         private var hostMoves: MutableList<Int>? = null
         private var lent: MutableList<HostHandle>? = null
+        private var guestLends: MutableList<ResourceHandle>? = null
         private var borrowsIn: MutableList<Triple<Int, Int, ResourceHandle>>? = null
         private var inserted: MutableList<Pair<Int, Int>>? = null
         private var rollbackActions: MutableList<() -> Unit>? = null
@@ -408,6 +411,17 @@ open class AotComponentRuntime(
         fun releaseLends() {
             lent?.let { list ->
                 for (i in list.indices) list[i].lends--
+                list.clear()
+            }
+            guestLends?.let { list ->
+                for (i in list.indices) list[i].numLends--
+                list.clear()
+            }
+        }
+
+        fun takeGuestLenders(target: (ResourceHandle) -> Unit) {
+            guestLends?.let { list ->
+                for (i in list.indices) target(list[i])
                 list.clear()
             }
         }
@@ -498,7 +512,13 @@ open class AotComponentRuntime(
         }
 
         fun liftBorrow(table: Int, handle: Int): Int {
-            if (isImported(table)) return resourceTable(table).rep(handle)
+            if (isImported(table)) {
+                val slot = resourceTable(table).slotOrNull(handle) ?: trap("Unknown resource handle $handle")
+                slot.numLends++
+                val list = guestLends ?: ArrayList<ResourceHandle>(2).also { guestLends = it }
+                list.add(slot)
+                return slot.rep
+            }
             throw UnsupportedOperationException("Host imports receiving borrow<T> of a component-defined resource are not supported by the AOT backend yet")
         }
 
