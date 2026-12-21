@@ -1,5 +1,7 @@
 # エラーとトラップ
 
+> [English](../en/guides/errors-and-traps.md)
+
 このガイドでは、コンポーネント呼び出し時に発生する例外の種類と、発生後のセッション（インスタンス）の扱いについて説明します。
 設計の詳細は [ADR-0007](../adr/0007-canonical-abi-validation.md) に記録しています。
 

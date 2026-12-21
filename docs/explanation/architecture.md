@@ -1,5 +1,7 @@
 # アーキテクチャ
 
+> [English](../en/explanation/architecture.md)
+
 このドキュメントでは、`wasm2kt` のモジュール構成と、コード生成、`AOT` と `CHICORY` の純 JVM バックエンド、および `Wasmtime` ブリッジの全体構造を説明します。
 ビルド順序の詳細は [ビルドの順序](build-pipeline.md)、関数呼び出し時の処理は [呼び出しの経路](call-path.md)、個別の設計判断は [ADR](../adr/README.md) を参照してください。
 

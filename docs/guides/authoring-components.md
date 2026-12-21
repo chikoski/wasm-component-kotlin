@@ -1,5 +1,7 @@
 # コンポーネント作者向けガイド
 
+> [English](../en/guides/authoring-components.md)
+
 このガイドでは、Rust などで WebAssembly コンポーネント（`.wasm`）を作成し、`wasm2kt` のホストから呼び出す際の条件と注意点を説明します。
 
 ## 1. コンポーネントの条件

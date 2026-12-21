@@ -1,5 +1,7 @@
 # Kotlin から wasm の関数を呼び出す経路
 
+> [English](../en/explanation/call-path.md)
+
 このドキュメントでは、生成された Kotlin 関数から既定の `AOT` 直接結合経路、およびバイナリ形式（[ADR-0015](../adr/0015-binary-value-boundary.md)）を経由する `AOT` 非同期、`CHICORY`、または `Wasmtime` の呼び出し経路を説明します。
 各経路の実行時間は [性能とサイズ](performance.md) にあります。
 

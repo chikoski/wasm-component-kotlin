@@ -1,10 +1,12 @@
-# Example 01: 基本的な四則演算コンポーネントの実行 (`arithmetic`)
+# Example 01: Calling a Basic Arithmetic Component (`arithmetic`)
 
-インポートを持たない最小構成の WIT (`arithmetic.wit`) から Kotlin ホストバインディングを生成し、ネイティブ Wasmtime 上で四則演算（`add`, `sub`, `mul`, `div`）を実行するサンプルです。
+> [日本語](README.ja.md)
+
+Generates Kotlin host bindings from a minimal WIT file with no imports (`arithmetic.wit`) and runs four arithmetic operations (`add`, `sub`, `mul`, `div`) on native Wasmtime.
 
 ---
 
-## 1. WIT 定義 ([arithmetic.wit](../../fixtures/arithmetic.wit))
+## 1. WIT Definition ([arithmetic.wit](../../fixtures/arithmetic.wit))
 
 ```wit
 package example:arithmetic@0.1.0;
@@ -20,13 +22,14 @@ world arithmetic {
 
 ---
 
-## 2. バインディングの生成コマンド
+## 2. Generate Bindings
 
 ```bash
 ./gradlew run --args="fixtures/arithmetic.wit -o build/examples/01-arithmetic -p com.example.arithmetic"
 ```
 
-### 生成される `ArithmeticWorld.kt`（抜粋）
+### Generated `ArithmeticWorld.kt` (excerpt)
+
 ```kotlin
 package com.example.arithmetic
 
@@ -59,9 +62,9 @@ fun add(a: Int, b: Int): Int =
 
 ---
 
-## 3. ホスト側からの呼び出しコード (`Main.kt`)
+## 3. Calling from Host Code (`Main.kt`)
 
-[Main.kt](Main.kt) にある通り、`withSession(wasmPath)` のブロック内で `add(...)` などの拡張関数を直接呼び出せます。
+As shown in [Main.kt](Main.kt), call `add(...)` and sibling functions directly inside `withSession(wasmPath)`:
 
 ```kotlin
 package com.example.arithmetic

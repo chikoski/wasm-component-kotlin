@@ -1,22 +1,24 @@
-# Example 05: Gradle プラグインと既定 AOT バックエンドによる Pure JVM 実行 (`roundtrip`)
+# Example 05: Pure-JVM Execution with the Gradle Plugin and Default AOT Backend (`roundtrip`)
 
-`io.github.wasm2kt` Gradle プラグインを使って `.wasm` コンポーネントをビルド時に分解・静的 JVM バイトコードへコンパイルし、ネイティブライブラリ（JNI / FFM）を使わずに Pure JVM（既定の `AOT` バックエンド）上で実行するサンプルです。`backend.set(Wasm2KtBackend.CHICORY)` によるオプトアウトにも対応します。
+> [日本語](README.ja.md)
 
----
-
-## 1. WIT 定義 ([roundtrip.wit](../../fixtures/roundtrip.wit))
-
-`import env-provider`（ホストインターフェースのインポート）、`export math-api`（インターフェースのエクスポート）、および `flags` / `enum` / `record` / `variant` を含むコンポーネントです。
+Uses the `io.github.wasm2kt` Gradle plugin to decompose a `.wasm` component and compile it to static JVM bytecode at build time, running on pure JVM (default `AOT` backend) without native libraries (JNI / FFM). Also supports opting out via `backend.set(Wasm2KtBackend.CHICORY)`.
 
 ---
 
-## 2. Gradle ビルド設定 ([build.gradle.kts](build.gradle.kts))
+## 1. WIT Definition ([roundtrip.wit](../../fixtures/roundtrip.wit))
 
-`wasm2kt` ブロックに `.wasm` コンポーネントと出力先パッケージ名を登録すると、ビルド時に以下のタスクが自動実行されます。
+Defines `import env-provider`, `export math-api`, and `flags` / `enum` / `record` / `variant` types.
 
-1. `wasm2ktDecomposeRoundtrip`: コンポーネントをコアモジュール・`plan.json`・`wit.json` に分解します。
-2. `wasm2ktCompileRoundtrip`: コアモジュールを選択されたバックエンド、既定では `AOT` バックエンドで静的 JVM バイトコードへコンパイルします。
-3. `wasm2ktGenerateRoundtrip`: Kotlin ホストバインディングと `RoundtripComponent` エントリポイントを生成します。
+---
+
+## 2. Gradle Build Configuration ([build.gradle.kts](build.gradle.kts))
+
+Registering a `.wasm` component and package name inside the `wasm2kt` block automatically wires up:
+
+1. `wasm2ktDecomposeRoundtrip`: Decomposes the component into core modules, `plan.json`, and `wit.json`.
+2. `wasm2ktCompileRoundtrip`: Compiles core modules to static JVM bytecode using the selected backend (default `AOT`).
+3. `wasm2ktGenerateRoundtrip`: Generates Kotlin host bindings and the `RoundtripComponent` entry point.
 
 ```kotlin
 plugins {
@@ -37,9 +39,9 @@ wasm2kt {
 
 ---
 
-## 3. ホスト側からの呼び出しコード ([Main.kt](Main.kt))
+## 3. Calling from Host Code ([Main.kt](Main.kt))
 
-Wasmtime バックエンドと同じ DSL（`withSession` / `imports`）を使い、第 1 引数に生成された `RoundtripComponent` を渡します。
+Uses the same DSL (`withSession` / `imports`) as the Wasmtime backend, passing the generated `RoundtripComponent` as the first argument.
 
 ```kotlin
 package com.example.aot

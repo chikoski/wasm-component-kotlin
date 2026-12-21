@@ -1,5 +1,7 @@
 # リソースと所有権
 
+> [English](../en/guides/resources-and-ownership.md)
+
 このガイドでは、コンポーネントがエクスポートする `resource`（ゲスト定義リソース）のライフサイクルと、`borrow<T>` / `own<T>` の所有権管理について説明します。
 コンポーネントが import する `resource`（ホスト定義リソース）については、[ホスト import と interface の共有](host-imports.md#3-ホスト定義-resourceimport-された-resource)を参照してください。
 

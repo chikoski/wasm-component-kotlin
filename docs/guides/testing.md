@@ -1,5 +1,7 @@
 # テストの書き方
 
+> [English](../en/guides/testing.md)
+
 このガイドでは、`wasm2kt` で生成したバインディングを使うコードをテストする 3 つの方法を説明します。
 
 ## 1. Gradle プラグインの生成物をそのまま単体テストで動かす（推奨）
@@ -74,7 +76,7 @@ class MockArithmeticTest {
 }
 ```
 
-リソースのコンストラクタ（`[constructor]counter`）やメソッド（`[method]counter.increment`）、ホスト import の呼び出しを含む例は [`examples/04-algebraic-types-and-mock`](../../examples/04-algebraic-types-and-mock/README.md) を参照してください。
+リソースのコンストラクタ（`[constructor]counter`）やメソッド（`[method]counter.increment`）、ホスト import の呼び出しを含む例は [`examples/04-algebraic-types-and-mock`](../../examples/04-algebraic-types-and-mock/README.ja.md) を参照してください。
 
 ## 3. `ChicoryComponent.fromDirectory` で分解結果をインタプリタ実行する
 

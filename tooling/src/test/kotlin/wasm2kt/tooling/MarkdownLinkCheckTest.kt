@@ -19,7 +19,9 @@ class MarkdownLinkCheckTest {
 
     private val topLevelFiles = listOf(
         "README.md",
+        "README.ja.md",
         "CONTRIBUTING.md",
+        "CONTRIBUTING.ja.md",
         "CHANGELOG.md",
         "CLAUDE.md",
         "AGENTS.md",

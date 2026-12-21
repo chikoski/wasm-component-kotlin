@@ -1,5 +1,7 @@
 # Wasmtime クイックスタート
 
+> [English](../en/tutorials/wasmtime-quickstart.md)
+
 このガイドでは、`wasm2kt` CLI で `.wit` または `.wasm` から Kotlin バインディングを生成し、Rust 製の Wasmtime ブリッジ（Java 21 FFM API または JNI）を使ってネイティブ実行する手順を説明します。
 
 純 JVM や Android で動かしたい場合は、[Android クイックスタート](android-quickstart.md) または [Kotlin/JVM クイックスタート](jvm-quickstart.md) を参照してください。

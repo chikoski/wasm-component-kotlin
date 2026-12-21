@@ -1,5 +1,7 @@
 # バックエンドの選び方
 
+> [English](../en/guides/choosing-a-backend.md)
+
 `wasm2kt` は、同じ生成コードのワールド DSL に対して純 JVM バックエンドの `AOT` と `CHICORY`、および `Wasmtime` の汎用ブリッジと型付きブリッジを提供します。Gradle プラグインでは既定が `AOT` であり、オプトアウト設定で `CHICORY` へ切り替えられます。
 実行環境、ビルド時のツール要件、コンポーネントの特性に合わせて選んでください。
 

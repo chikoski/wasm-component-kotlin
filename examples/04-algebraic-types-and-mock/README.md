@@ -1,10 +1,12 @@
-# Example 04: 代数的データ型 (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) と `InMemoryWasmtimeSession` による単体テスト
+# Example 04: Algebraic Data Types (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) and Unit Testing with `InMemoryWasmtimeSession`
 
-WIT の豊富な型システム（`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`）の操作方法と、`.wasm` バイナリがなくても `InMemoryWasmtimeSession` を使ってホストアプリのロジックやリソース解放漏れを単体テストする方法を示すサンプルです。
+> [日本語](README.ja.md)
+
+Demonstrates WIT's type system (`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`) and how to unit-test host logic and resource disposal with `InMemoryWasmtimeSession` without a `.wasm` binary.
 
 ---
 
-## 1. WIT 定義 ([calculator.wit](../../fixtures/calculator.wit))
+## 1. WIT Definition ([calculator.wit](../../fixtures/calculator.wit))
 
 ```wit
 package example:calc@0.1.0;
@@ -44,7 +46,7 @@ world calculator {
 
 ---
 
-## 2. バインディングの生成コマンド
+## 2. Generate Bindings
 
 ```bash
 ./gradlew run --args="fixtures/calculator.wit -o build/examples/04-algebraic-types-and-mock -p com.example.wasm"
@@ -52,9 +54,9 @@ world calculator {
 
 ---
 
-## 3. `InMemoryWasmtimeSession` を使った実行・テストコード ([Main.kt](Main.kt))
+## 3. Running and Testing with `InMemoryWasmtimeSession` ([Main.kt](Main.kt))
 
-`WasmtimeSession.factory` に `InMemoryWasmtimeSession` を設定することで、ネイティブライブラリや `.wasm` バイナリを使わずにすべての型とリソースライフサイクルをテストできます。
+Assign `InMemoryWasmtimeSession` to `WasmtimeSession.factory` to exercise all types and resource lifecycles without native libraries or a `.wasm` file.
 
 ```kotlin
 package com.example.wasm

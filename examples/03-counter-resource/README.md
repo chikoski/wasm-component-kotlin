@@ -1,10 +1,12 @@
-# Example 03: Resource のライフサイクルと `borrow` / `own` 所有権 (`counter`)
+# Example 03: Resource Lifecycle and `borrow` / `own` Ownership (`counter`)
 
-WebAssembly Component Model の中核機能である **`resource`（ステートフルなハンドル参照）** を Kotlin の `AutoCloseable` と Context Parameters で扱うサンプルです。
+> [日本語](README.ja.md)
+
+Demonstrates handling WebAssembly Component Model **`resource`s (stateful handle references)** in Kotlin using `AutoCloseable` and context parameters.
 
 ---
 
-## 1. WIT 定義 ([counter.wit](../../fixtures/counter.wit))
+## 1. WIT Definition ([counter.wit](../../fixtures/counter.wit))
 
 ```wit
 package example:counter@0.1.0;
@@ -27,7 +29,7 @@ world counter-world {
 
 ---
 
-## 2. バインディングの生成コマンド
+## 2. Generate Bindings
 
 ```bash
 ./gradlew run --args="fixtures/counter.wit -o build/examples/03-counter-resource -p com.example.counter"
@@ -35,7 +37,7 @@ world counter-world {
 
 ---
 
-## 3. ホスト側からの呼び出しコード ([Main.kt](Main.kt))
+## 3. Calling from Host Code ([Main.kt](Main.kt))
 
 ```kotlin
 package com.example.counter
@@ -47,7 +49,7 @@ fun main() {
     val wasmPath = Paths.get("fixtures/counter.wasm")
 
     withSession(wasmPath) {
-        // 1. リソースの生成: companion object の invoke が Context Parameter から Session を受け取る
+        // 1. Construct a resource: companion object invoke receives Session via context parameter
         Counter(10).use { c1 ->
             c1.increment()
             c1.increment()
@@ -57,17 +59,17 @@ fun main() {
             val c2 = Counter(25)
             c2.increment() // 26
 
-            // 2. static 関数 merge(a: borrow<counter>, b: own<counter>) -> counter
-            //    - c1 は borrow なので呼び出し後も引き続き有効
-            //    - c2 は own なので所有権がゲストへ移動し、ホスト側では自動的に closed 扱いになる
+            // 2. static function merge(a: borrow<counter>, b: own<counter>) -> counter
+            //    - c1 is borrowed and remains valid after the call
+            //    - c2 is owned; ownership moves to the guest and it is marked closed on the host
             Counter.merge(c1, c2).use { merged ->
-                println("c1 after merge   = ${c1.getValue()}") // 17 (借用なので生存)
-                println("c2 isClosed      = ${c2.isClosed}")   // true (所有権移動済み)
+                println("c1 after merge   = ${c1.getValue()}") // 17 (still alive)
+                println("c2 isClosed      = ${c2.isClosed}")   // true (ownership moved)
                 println("merged value     = ${merged.getValue()}") // 43
             }
-            // merged の .use ブロック終了時に merged のハンドルが drop される
+            // merged handle is dropped when leaving its .use block
         }
-        // c1 の .use ブロック終了時に c1 のハンドルが drop される
+        // c1 handle is dropped when leaving its .use block
     }
 }
 ```

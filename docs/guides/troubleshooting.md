@@ -1,5 +1,7 @@
 # トラブルシューティング
 
+> [English](../en/guides/troubleshooting.md)
+
 よくある症状と原因・対処方法をまとめています。
 
 ## ビルド・環境まわり
