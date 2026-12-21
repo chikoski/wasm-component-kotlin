@@ -30,8 +30,8 @@ import com.dylibso.chicory.wasm.types.ValType
  */
 object ChicoryWasmAdapter {
     fun convert(wasmBytes: ByteArray, moduleIndex: Int = 0): IrModule {
-        val raw = parseRawModule(wasmBytes, moduleIndex)
         val rawMeta = RawWasmInspector.inspectMetadata(wasmBytes, moduleIndex)
+        val raw = parseRawModule(wasmBytes, moduleIndex)
         return ModuleConverter(wasmBytes, moduleIndex, raw, rawMeta).convert()
     }
 
@@ -1321,7 +1321,7 @@ private class ModuleConverter(
             opName: String,
         ): Triple<IrBlockType, List<IrValType>, List<IrValType>> {
             val addr = insn.address()
-            if (addr < 0 || addr + 1 >= wasmBytes.size) {
+            if (addr < 0 || wasmBytes.size - addr <= 1) {
                 throw IllegalArgumentException(
                     "Missing instruction byte offset for '$opName' blocktype in core module $moduleIndex, function $funcIndex",
                 )
@@ -1330,21 +1330,21 @@ private class ModuleConverter(
             return when {
                 sleb == BLOCKTYPE_VOID -> Triple(IrBlockType.Empty, emptyList(), emptyList())
                 sleb < 0 -> {
-                    val vt = when (sleb.toInt()) {
-                        -1 -> IrValType.I32
-                        -2 -> IrValType.I64
-                        -3 -> IrValType.F32
-                        -4 -> IrValType.F64
-                        -5 -> throw UnsupportedWasmFeatureException(
+                    val vt = when (sleb) {
+                        -1L -> IrValType.I32
+                        -2L -> IrValType.I64
+                        -3L -> IrValType.F32
+                        -4L -> IrValType.F64
+                        -5L -> throw UnsupportedWasmFeatureException(
                             feature = "simd128",
                             moduleIndex = moduleIndex,
                             functionIndex = funcIndex,
                             instructionName = opName,
                             detail = "v128 block result type is not supported",
                         )
-                        -16 -> IrValType.FUNCREF
-                        -17 -> IrValType.EXTERNREF
-                        -23 -> throw UnsupportedWasmFeatureException(
+                        -16L -> IrValType.FUNCREF
+                        -17L -> IrValType.EXTERNREF
+                        -23L -> throw UnsupportedWasmFeatureException(
                             feature = "exception-handling",
                             moduleIndex = moduleIndex,
                             functionIndex = funcIndex,
@@ -1362,6 +1362,11 @@ private class ModuleConverter(
                     Triple(IrBlockType.Value(vt), emptyList(), listOf(vt))
                 }
                 else -> {
+                    if (sleb > Int.MAX_VALUE.toLong()) {
+                        throw IllegalArgumentException(
+                            "Type index $sleb out of bounds in core module $moduleIndex, function $funcIndex",
+                        )
+                    }
                     val typeIndex = sleb.toInt()
                     val ft = requireFuncType(typeIndex, funcIndex)
                     Triple(IrBlockType.TypeRef(typeIndex), ft.params, ft.results)
@@ -1445,13 +1450,33 @@ private class ModuleConverter(
         var result = 0L
         var shift = 0
         var pos = startOffset
+        var byteCount = 0
         while (pos < bytes.size) {
             val byte = bytes[pos++].toInt() and 0xFF
+            byteCount++
+            if (byteCount == 5) {
+                if ((byte and 0x80) != 0) {
+                    throw IllegalArgumentException(
+                        "Blocktype LEB128 exceeds 5 bytes in core module $moduleIndex, function $funcIndex",
+                    )
+                }
+                val signBits = byte and 0x70
+                if (signBits != 0x00 && signBits != 0x70) {
+                    throw IllegalArgumentException(
+                        "Invalid blocktype s33 sign bits in byte 5 (0x${byte.toString(16)}) in core module $moduleIndex, function $funcIndex",
+                    )
+                }
+            }
             result = result or ((byte and 0x7F).toLong() shl shift)
             shift += 7
             if ((byte and 0x80) == 0) {
                 if (shift < 64 && (byte and 0x40) != 0) {
                     result = result or (-1L shl shift)
+                }
+                if (result < -(1L shl 32) || result >= (1L shl 32)) {
+                    throw IllegalArgumentException(
+                        "Blocktype s33 value $result out of range in core module $moduleIndex, function $funcIndex",
+                    )
                 }
                 return result
             }
@@ -1701,10 +1726,10 @@ private object RawWasmInspector {
         while (cursor.hasRemaining()) {
             val sectionId = cursor.readByte()
             val sectionSize = cursor.readUleb32()
-            val sectionEnd = cursor.pos + sectionSize
-            if (sectionEnd > wasmBytes.size) {
+            if (sectionSize > wasmBytes.size - cursor.pos) {
                 throw IllegalArgumentException("Malformed core module $moduleIndex: truncated section $sectionId")
             }
+            val sectionEnd = cursor.pos + sectionSize
             when (sectionId) {
                 2 -> {
                     val count = cursor.readUleb32()
@@ -1901,7 +1926,7 @@ private object RawWasmInspector {
         for (bodyIdx in 0 until bodyCount) {
             if (c.pos >= end) return
             val bodySize = c.readUleb32()
-            val bodyEnd = minOf(c.pos + bodySize, end)
+            val bodyEnd = if (bodySize > end - c.pos) end else c.pos + bodySize
             val funcIdx = importedFuncCount + bodyIdx
             val localGroups = c.readUleb32()
             repeat(localGroups) {
@@ -2066,7 +2091,7 @@ private object RawWasmInspector {
         contextDesc: String,
     ): IrLimits {
         val flags = cursor.readUleb32()
-        if ((flags and 0xF8) != 0) {
+        if ((flags and 0x07.inv()) != 0) {
             throw IllegalArgumentException(
                 "Malformed core module $moduleIndex: invalid limits flags 0x${flags.toString(16)} in $contextDesc",
             )
@@ -2113,7 +2138,7 @@ private object RawWasmInspector {
                 val id = c.readByte()
                 val size = c.readUleb32()
                 val start = c.pos
-                val end = minOf(start + size, bytes.size)
+                val end = if (size > bytes.size - start) bytes.size else start + size
                 out += Triple(id, start, end)
                 c.pos = end
             }
@@ -2130,23 +2155,23 @@ private object RawWasmInspector {
         fun hasRemaining(): Boolean = pos < bytes.size
 
         fun peekByte(): Int {
-            check(pos < bytes.size) { "Unexpected EOF" }
+            require(pos < bytes.size) { "Unexpected EOF" }
             return bytes[pos].toInt() and 0xFF
         }
 
         fun readByte(): Int {
-            check(pos < bytes.size) { "Unexpected EOF" }
+            require(pos < bytes.size) { "Unexpected EOF" }
             return bytes[pos++].toInt() and 0xFF
         }
 
         fun skipBytes(count: Int) {
-            check(pos + count <= bytes.size) { "Unexpected EOF" }
+            require(count >= 0 && count <= bytes.size - pos) { "Unexpected EOF" }
             pos += count
         }
 
         fun readUleb32(): Int {
             val v = readUleb32AsLong()
-            check(v <= Int.MAX_VALUE.toLong()) { "ULEB32 overflow: $v" }
+            require(v <= Int.MAX_VALUE.toLong()) { "ULEB32 overflow: $v" }
             return v.toInt()
         }
 
@@ -2158,7 +2183,7 @@ private object RawWasmInspector {
                 result = result or ((b and 0x7F).toLong() shl shift)
                 if ((b and 0x80) == 0) return result
                 shift += 7
-                check(shift < 35) { "ULEB32 too long" }
+                require(shift < 35) { "ULEB32 too long" }
             }
         }
 
@@ -2168,7 +2193,7 @@ private object RawWasmInspector {
                 val b = readByte()
                 if ((b and 0x80) == 0) return
                 shift += 7
-                check(shift < 70) { "SLEB too long" }
+                require(shift < 70) { "SLEB too long" }
             }
         }
 
