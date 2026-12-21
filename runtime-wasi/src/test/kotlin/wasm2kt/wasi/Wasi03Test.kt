@@ -532,6 +532,10 @@ class Wasi03Test {
             assertTrue(Files.isDirectory(subNestedDir))
             assertFalse(Files.exists(sandboxDir.resolve("moved-nested"), java.nio.file.LinkOption.NOFOLLOW_LINKS))
             assertEquals(FsErrorCode.NotPermitted, root.readlinkAt("outside-link").errorOrNull())
+            assertEquals(FsErrorCode.Invalid, root.readlinkAt("file.txt").errorOrNull())
+            assertEquals(FsErrorCode.Invalid, root.readlinkAt("sub").errorOrNull())
+            assertEquals(FsErrorCode.Invalid, root.readlinkAt(".").errorOrNull())
+            assertEquals(FsErrorCode.NoEntry, root.readlinkAt("missing").errorOrNull())
 
             // Moving the same symlink or directory laterally keeps relative targets inside sandboxDir.
             Files.createDirectories(sandboxDir.resolve("sub2"))

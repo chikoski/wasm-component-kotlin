@@ -577,6 +577,81 @@ class GeneratorUnitTest {
     }
 
     @Test
+    fun `33 and 64 flags generate ULong backing type and canonical wire codec`() {
+        fun buildFlagsWit(count: Int): WitResolve = WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef(
+                    "wide-flags",
+                    wasm2kt.ast.WitTypeDefKind.Flags(List(count) { wasm2kt.ast.WitFlag("f$it") }),
+                    wasm2kt.ast.WitTypeOwner(world = 0),
+                ),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "app",
+                    exports = mapOf(
+                        "echo" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "echo",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("x", wasm2kt.ast.WitTypeRef.Id(0))),
+                                result = wasm2kt.ast.WitTypeRef.Id(0),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val world33 = WitToKotlinPoetConverter(buildFlagsWit(33), "com.example.flags")
+            .generate().associate { it.name to it.content }.getValue("AppWorld")
+        assertTrue("val raw: ULong = 0uL" in world33, world33)
+        assertTrue("(1uL shl 32)" in world33, world33)
+        val lowWrite33 = world33.indexOf("writer.int(raw.toInt())")
+        val highWrite33 = world33.indexOf("writer.int((raw shr 32).toInt())")
+        assertTrue(lowWrite33 >= 0 && highWrite33 > lowWrite33, world33)
+        assertTrue("((reader.int().toULong() and 0xFFFF_FFFFuL) or (reader.int().toULong() shl 32))" in world33, world33)
+
+        val world64 = WitToKotlinPoetConverter(buildFlagsWit(64), "com.example.flags")
+            .generate().associate { it.name to it.content }.getValue("AppWorld")
+        assertTrue("val raw: ULong = 0uL" in world64, world64)
+        assertTrue("(1uL shl 63)" in world64, world64)
+        val lowWrite64 = world64.indexOf("writer.int(raw.toInt())")
+        val highWrite64 = world64.indexOf("writer.int((raw shr 32).toInt())")
+        assertTrue(lowWrite64 >= 0 && highWrite64 > lowWrite64, world64)
+        assertTrue("((reader.int().toULong() and 0xFFFF_FFFFuL) or (reader.int().toULong() shl 32))" in world64, world64)
+
+        val aotConverter = WitToKotlinPoetConverter(buildFlagsWit(64), "com.example.flags", aotDirectMode = true)
+        val aotWorld64 = aotConverter.generate().associate { it.name to it.content }.getValue("AppWorld")
+        assertTrue("val raw: ULong = 0uL" in aotWorld64, aotWorld64)
+        assertFalse("fun writeTo" in aotWorld64, aotWorld64)
+        assertFalse("fun read(" in aotWorld64, aotWorld64)
+        val flagsInfo = aotConverter.aotModel!!.typeCatalog.get(0, exportContext = true)
+        assertEquals(
+            wasm2kt.generator.AotTypeInfo.FlagsInfo(
+                className = com.squareup.kotlinpoet.ClassName("com.example.flags", "WideFlags"),
+                useULong = true,
+                flagCount = 64,
+            ),
+            flagsInfo,
+        )
+
+        val aotConverter33 = WitToKotlinPoetConverter(buildFlagsWit(33), "com.example.flags", aotDirectMode = true)
+        val aotWorld33 = aotConverter33.generate().associate { it.name to it.content }.getValue("AppWorld")
+        assertTrue("val raw: ULong = 0uL" in aotWorld33, aotWorld33)
+        assertFalse("fun writeTo" in aotWorld33, aotWorld33)
+        assertFalse("fun read(" in aotWorld33, aotWorld33)
+        assertEquals(
+            wasm2kt.generator.AotTypeInfo.FlagsInfo(
+                className = com.squareup.kotlinpoet.ClassName("com.example.flags", "WideFlags"),
+                useULong = true,
+                flagCount = 33,
+            ),
+            aotConverter33.aotModel!!.typeCatalog.get(0, exportContext = true),
+        )
+    }
+
+    @Test
     fun `nested own guest resources are tracked and marked moved while borrows are not`() {
         val wit = WitResolve(
             packages = listOf(wasm2kt.ast.WitPackage("example:nested@0.1.0", mapOf("api" to 0))),
