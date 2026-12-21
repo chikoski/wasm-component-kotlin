@@ -234,6 +234,36 @@ class WitWireTest {
     }
 
     @Test
+    fun `listLength enforces remaining bytes and zero-sized cap`() {
+        val huge = WitWriter().apply { int(Int.MAX_VALUE) }.toByteArray()
+        assertThrows<IllegalStateException> { WitReader(huge).listLength(1) }
+        assertThrows<IllegalStateException> { WitReader(huge).listLength(0) }
+
+        val tooManyForWidth = WitWriter().apply {
+            int(2)
+            byte(1); byte(2); byte(3)
+        }.toByteArray()
+        assertThrows<IllegalStateException> { WitReader(tooManyForWidth).listLength(2) }
+        assertEquals(2, WitReader(tooManyForWidth).listLength(1))
+
+        val exactFit = WitWriter().apply {
+            int(2)
+            int(10); int(20)
+        }.toByteArray()
+        val r = WitReader(exactFit)
+        assertEquals(2, r.listLength(4))
+        assertEquals(10, r.int())
+        assertEquals(20, r.int())
+        r.requireEnd()
+
+        val zeroSizedOk = WitWriter().apply { int(3) }.toByteArray()
+        assertEquals(3, WitReader(zeroSizedOk).listLength(0))
+        val zeroSizedOver = WitWriter().apply { int(WitReader.MAX_ZERO_SIZED_LIST_LENGTH + 1) }.toByteArray()
+        assertThrows<IllegalStateException> { WitReader(zeroSizedOver).listLength(0) }
+        assertThrows<IllegalArgumentException> { WitReader(zeroSizedOk).listLength(-1) }
+    }
+
+    @Test
     fun `ownHostResource and borrowHostResource write table reps`() {
         class TestRes : WitHostResource
         val borrowed = TestRes()

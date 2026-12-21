@@ -95,6 +95,55 @@ pub fn write_discriminant(w: &mut Vec<u8>, count: usize, index: usize) {
     }
 }
 
+/// Upper bound on element count for lists of zero-sized elements (empty records, empty tuples,
+/// or zero-flag `flags`) so a malformed 4-byte length cannot trigger CPU hang or OOM.
+pub const MAX_ZERO_SIZED_LIST_LEN: usize = 65_536;
+
+/// Reads a list length and validates it against `r.remaining()` and `min_elem_size`.
+pub fn read_list_len(r: &mut Reader<'_>, min_elem_size: usize) -> Result<usize> {
+    let n = r.u32()? as usize;
+    if min_elem_size == 0 {
+        if n > MAX_ZERO_SIZED_LIST_LEN {
+            bail!(
+                "Zero-sized list length {} exceeds maximum {}",
+                n,
+                MAX_ZERO_SIZED_LIST_LEN
+            );
+        }
+    } else if n > r.remaining() / min_elem_size {
+        bail!(
+            "WIT list length {} exceeds remaining {} bytes (min element size {})",
+            n,
+            r.remaining(),
+            min_elem_size
+        );
+    }
+    Ok(n)
+}
+
+/// Minimum number of wire bytes required to encode one value of `ty` (ADR-0015).
+pub fn min_encoded_size(ty: &Type) -> usize {
+    match ty {
+        Type::Bool | Type::S8 | Type::U8 => 1,
+        Type::S16 | Type::U16 => 2,
+        Type::S32 | Type::U32 | Type::Float32 | Type::Char | Type::Own(_) | Type::Borrow(_) => 4,
+        Type::S64 | Type::U64 | Type::Float64 => 8,
+        Type::String | Type::List(_) => 4,
+        Type::Option(_) | Type::Result(_) => 1,
+        Type::Enum(e) => discriminant_width(e.names().len()),
+        Type::Variant(v) => discriminant_width(v.cases().len()),
+        Type::Flags(f) => match f.names().len() {
+            0 => 0,
+            1..=8 => 1,
+            9..=16 => 2,
+            n => flag_words(n) * 4,
+        },
+        Type::Record(r) => r.fields().fold(0usize, |acc, f| acc.saturating_add(min_encoded_size(&f.ty))),
+        Type::Tuple(t) => t.types().fold(0usize, |acc, t| acc.saturating_add(min_encoded_size(&t))),
+        _ => 0,
+    }
+}
+
 pub fn flag_words(count: usize) -> usize {
     count.div_ceil(32)
 }
@@ -123,13 +172,13 @@ pub fn read_val(r: &mut Reader<'_>, ty: &Type, store: &mut StoreContextMut<'_, S
             Val::String(String::from_utf8(bytes.to_vec()).map_err(|_| anyhow!("String is not valid UTF-8"))?)
         }
         Type::List(list_ty) => {
-            let n = r.u32()? as usize;
             let elem_ty = list_ty.ty();
             if matches!(elem_ty, Type::U8) {
+                let n = r.u32()? as usize;
                 Val::List(r.take(n)?.iter().map(|b| Val::U8(*b)).collect())
             } else {
-                // Every element takes at least one byte, except empty records or tuples.
-                let mut vals = Vec::with_capacity(n.min(r.remaining()));
+                let n = read_list_len(r, min_encoded_size(&elem_ty))?;
+                let mut vals = Vec::with_capacity(n);
                 for _ in 0..n {
                     vals.push(read_val(r, &elem_ty, store)?);
                 }
@@ -534,6 +583,27 @@ mod tests {
                 assert!(read_discriminant(&mut truncated, count).is_err());
             }
         }
+    }
+
+    #[test]
+    fn read_list_len_enforces_remaining_and_zero_sized_cap() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&[1, 2, 3]);
+        let mut r = Reader::new(&buf);
+        assert!(read_list_len(&mut r, 2).is_err());
+
+        let mut r2 = Reader::new(&buf);
+        assert_eq!(read_list_len(&mut r2, 1).unwrap(), 2);
+
+        let huge = u32::MAX.to_le_bytes();
+        assert!(read_list_len(&mut Reader::new(&huge), 0).is_err());
+        assert!(read_list_len(&mut Reader::new(&huge), 1).is_err());
+
+        let ok_zero = 5u32.to_le_bytes();
+        assert_eq!(read_list_len(&mut Reader::new(&ok_zero), 0).unwrap(), 5);
+        let over_zero = (MAX_ZERO_SIZED_LIST_LEN as u32 + 1).to_le_bytes();
+        assert!(read_list_len(&mut Reader::new(&over_zero), 0).is_err());
     }
 
     #[test]

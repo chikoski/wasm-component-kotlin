@@ -68,6 +68,11 @@ macro_rules! export_bridge {
             }
 
             #[no_mangle]
+            pub extern "C" fn wasm2kt_alloc_bytes_uninit(len: usize) -> *mut u8 {
+                $crate::ffi_alloc_bytes_uninit(len)
+            }
+
+            #[no_mangle]
             pub extern "C" fn wasm2kt_free_bytes(ptr: *mut u8, len: usize) {
                 $crate::ffi_free_bytes(ptr, len)
             }

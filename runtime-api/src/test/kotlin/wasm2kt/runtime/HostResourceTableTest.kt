@@ -350,6 +350,25 @@ class HostResourceTableTest {
     }
 
     @Test
+    fun `take and drop reject lent entries without modifying state or closing`() {
+        val r = Res()
+        HostResourceTable().use { table ->
+            table.bind {
+                val rep = table.lend(r)
+                assertThrows<IllegalStateException> { table.take(rep, Res::class.java) }
+                assertThrows<IllegalStateException> { table.drop(rep) }
+                assertEquals(0, r.closed)
+                assertEquals(1, table.size)
+                assertSame(r, table.borrow(rep, Res::class.java))
+                assertThrows<IllegalStateException> { table.lower(r) }
+            }
+            assertEquals(0, r.closed)
+            assertEquals(0, table.size)
+        }
+        assertEquals(0, r.closed)
+    }
+
+    @Test
     fun `bindSuspending returns block result`(): Unit = runBlocking {
         HostResourceTable().use { table ->
             val r = Res()

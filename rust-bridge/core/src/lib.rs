@@ -92,6 +92,34 @@ pub struct StoreData {
     pub host_payloads: HashMap<String, u32>,
 }
 
+/// Snapshot of in-progress resource handle tracking so a nested decode (such as a host import's
+/// results) commits or rolls back only the handles it touched (#264).
+#[derive(Clone, Copy)]
+pub struct HandleCheckpoint {
+    moved_len: usize,
+    borrowed_len: usize,
+}
+
+impl StoreData {
+    pub fn handle_checkpoint(&self) -> HandleCheckpoint {
+        HandleCheckpoint {
+            moved_len: self.moved_handles.len(),
+            borrowed_len: self.borrowed_handles.len(),
+        }
+    }
+
+    pub fn commit_handles(&mut self, cp: HandleCheckpoint) {
+        self.borrowed_handles.truncate(cp.borrowed_len);
+        self.moved_handles.truncate(cp.moved_len);
+    }
+
+    pub fn rollback_handles(&mut self, cp: HandleCheckpoint) {
+        self.borrowed_handles.truncate(cp.borrowed_len);
+        let moved = self.moved_handles.split_off(cp.moved_len);
+        self.resources.extend(moved);
+    }
+}
+
 /// The host type payload of `rt` if it is a host-defined resource: either an imported resource
 /// type as it appears in the component's import signatures, or the linked host type itself (as it
 /// appears in an instance's export signatures).
@@ -303,12 +331,25 @@ fn invoke_host_callback(
         write_val(&mut args, p, p_ty, &mut ctx.as_context_mut())?;
     }
     let response = call_host(ctx, import, &args)?;
-    let mut reader = Reader::new(&response);
-    for (slot, r_ty) in results.iter_mut().zip(result_types.iter()) {
-        *slot = read_val(&mut reader, r_ty, &mut ctx.as_context_mut())
-            .with_context(|| format!("Invalid results from host import '{}'", import.name()))?;
+    let cp = ctx.data().handle_checkpoint();
+    let decoded = (|| -> Result<()> {
+        let mut reader = Reader::new(&response);
+        for (slot, r_ty) in results.iter_mut().zip(result_types.iter()) {
+            *slot = read_val(&mut reader, r_ty, &mut ctx.as_context_mut())
+                .with_context(|| format!("Invalid results from host import '{}'", import.name()))?;
+        }
+        reader.finish().with_context(|| format!("Invalid results from host import '{}'", import.name()))
+    })();
+    match decoded {
+        Ok(()) => {
+            ctx.data_mut().commit_handles(cp);
+            Ok(())
+        }
+        Err(e) => {
+            ctx.data_mut().rollback_handles(cp);
+            Err(e)
+        }
     }
-    reader.finish().with_context(|| format!("Invalid results from host import '{}'", import.name()))
 }
 
 /// Calls the host import `import` with its arguments in the binary format and returns its results
@@ -707,6 +748,21 @@ pub fn ffi_alloc_bytes(len: usize) -> *mut u8 {
     std::panic::catch_unwind(|| Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8).unwrap_or(ptr::null_mut())
 }
 
+/// Allocates `len` uninitialized bytes for a host callback response that the caller will
+/// completely overwrite before returning to Rust (which reads the bytes only after overwriting and
+/// frees them with [`wasm2kt_free_bytes`]). Returns null for `len == 0` or if allocation panics.
+#[doc(hidden)]
+pub fn ffi_alloc_bytes_uninit(len: usize) -> *mut u8 {
+    if len == 0 {
+        return ptr::null_mut();
+    }
+    std::panic::catch_unwind(|| {
+        let boxed: Box<[std::mem::MaybeUninit<u8>]> = Box::new_uninit_slice(len);
+        Box::into_raw(boxed).cast::<u8>()
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 #[doc(hidden)]
 pub fn ffi_free_bytes(ptr: *mut u8, len: usize) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1052,9 +1108,14 @@ pub fn jni_session_invoke<'local>(
     args_len: jint,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>> {
-        let mut buf = vec![0i8; args_len.max(0) as usize];
-        args.get_region(env, 0, &mut buf)?;
-        let bytes: Vec<u8> = buf.into_iter().map(|b| b as u8).collect();
+        let len = args_len.max(0) as usize;
+        let mut bytes = vec![0u8; len];
+        if len > 0 {
+            // SAFETY: u8 and i8 share identical size (1), alignment (1), and bit-validity;
+            // `bytes` is exclusively owned, initialized, and valid for `len` bytes.
+            let i8_buf = unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<i8>(), len) };
+            args.get_region(env, 0, i8_buf)?;
+        }
         let out = with_session_mut(session_ptr as usize, |session| {
             session_invoke_internal(session, index as u32, &bytes)
         })?;
@@ -1275,6 +1336,114 @@ mod tests {
         assert!(!session.store.data().resources.contains_key(&h1));
         let drop_err = session_drop_resource_internal(&mut session, h1).unwrap_err();
         assert!(format!("{:#}", drop_err).contains("is not active or already dropped"), "{:#}", drop_err);
+    }
+
+    thread_local! {
+        static TEST_HOST_RESPONSE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn test_host_callback(
+        _import_index: u32,
+        _import_key: *const c_char,
+        _args_ptr: *const u8,
+        _args_len: usize,
+        out_ptr: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32 {
+        TEST_HOST_RESPONSE.with(|cell| {
+            let resp = cell.borrow();
+            if !resp.is_empty() {
+                let p = ffi_alloc_bytes_uninit(resp.len());
+                unsafe {
+                    ptr::copy_nonoverlapping(resp.as_ptr(), p, resp.len());
+                    *out_ptr = p;
+                    *out_len = resp.len();
+                }
+            }
+        });
+        0
+    }
+
+    #[test]
+    fn host_import_commits_returned_own_guest_handle_before_subsequent_trap_and_rolls_back_bad_decode() {
+        let engine = get_shared_engine().unwrap();
+        let component = Component::from_binary(&engine, RES_TRAP_WASM).unwrap();
+        let mut session = create_session_from_component(engine, component, None, Some(test_host_callback), None).unwrap();
+        let make_idx = session_resolve_internal(&mut session, "make").unwrap();
+        let mut keys = 0u32;
+        let import_key = ImportKey::new(&mut keys, "get-res".to_string()).unwrap();
+
+        // 1. Decode failure (trailing byte after own handle): invoke_host_callback rolls back the moved handle.
+        let h1 = i32::from_le_bytes(session_invoke_internal(&mut session, make_idx, &[]).unwrap().try_into().unwrap());
+        let res_ty = session.store.data().resources.get(&h1).unwrap().ty();
+        let mut bad_resp = (h1 as u32).to_le_bytes().to_vec();
+        bad_resp.push(0xFF);
+        TEST_HOST_RESPONSE.with(|cell| *cell.borrow_mut() = bad_resp);
+        let mut slots = [Val::Bool(false)];
+        let decode_err = invoke_host_callback(
+            &mut session.store.as_context_mut(),
+            &import_key,
+            &[],
+            &[],
+            &mut slots,
+            &[Type::Own(res_ty)],
+        )
+        .unwrap_err();
+        assert!(format!("{decode_err:#}").contains("Invalid results from host import"), "{decode_err:#}");
+        assert!(session.store.data().resources.contains_key(&h1));
+        assert!(session.store.data().moved_handles.is_empty());
+        session_drop_resource_internal(&mut session, h1).unwrap();
+
+        // 2. Valid own handle returned by host import: invoke_host_callback commits moved_handles so a
+        // subsequent trap in the outer export call cannot restore the consumed handle.
+        let h2 = i32::from_le_bytes(session_invoke_internal(&mut session, make_idx, &[]).unwrap().try_into().unwrap());
+        TEST_HOST_RESPONSE.with(|cell| *cell.borrow_mut() = (h2 as u32).to_le_bytes().to_vec());
+        let mut slots2 = [Val::Bool(false)];
+        invoke_host_callback(
+            &mut session.store.as_context_mut(),
+            &import_key,
+            &[],
+            &[],
+            &mut slots2,
+            &[Type::Own(res_ty)],
+        )
+        .unwrap();
+        assert!(session.store.data().moved_handles.is_empty());
+        assert!(!session.store.data().resources.contains_key(&h2));
+
+        // Simulate outer export trap cleanup: moved_handles is empty, so h2 stays consumed.
+        let moved = std::mem::take(&mut session.store.data_mut().moved_handles);
+        session.store.data_mut().resources.extend(moved);
+        let drop_err = session_drop_resource_internal(&mut session, h2).unwrap_err();
+        assert!(format!("{drop_err:#}").contains("is not active or already dropped"), "{drop_err:#}");
+
+        // 3. Nested HandleCheckpoint rolls back only the handles touched since the checkpoint.
+        let h3 = i32::from_le_bytes(session_invoke_internal(&mut session, make_idx, &[]).unwrap().try_into().unwrap());
+        let h4 = i32::from_le_bytes(session_invoke_internal(&mut session, make_idx, &[]).unwrap().try_into().unwrap());
+        let outer_bytes = (h3 as u32).to_le_bytes();
+        wire::read_own_guest(&mut Reader::new(&outer_bytes), &mut session.store.as_context_mut()).unwrap();
+        let cp = session.store.data().handle_checkpoint();
+        let inner_bytes = (h4 as u32).to_le_bytes();
+        wire::read_own_guest(&mut Reader::new(&inner_bytes), &mut session.store.as_context_mut()).unwrap();
+        session.store.data_mut().rollback_handles(cp);
+        assert!(!session.store.data().resources.contains_key(&h3));
+        assert!(session.store.data().resources.contains_key(&h4));
+        assert_eq!(session.store.data().moved_handles.len(), 1);
+        session_drop_resource_internal(&mut session, h4).unwrap();
+    }
+
+    #[test]
+    fn ffi_alloc_bytes_uninit_roundtrips_and_handles_zero() {
+        assert!(ffi_alloc_bytes_uninit(0).is_null());
+        let len = 128;
+        let ptr = ffi_alloc_bytes_uninit(len);
+        assert!(!ptr.is_null());
+        let src: Vec<u8> = (0..len).map(|i| i as u8).collect();
+        unsafe {
+            ptr::copy_nonoverlapping(src.as_ptr(), ptr, len);
+            assert_eq!(std::slice::from_raw_parts(ptr, len), src.as_slice());
+        }
+        ffi_free_bytes(ptr, len);
     }
 
     #[test]

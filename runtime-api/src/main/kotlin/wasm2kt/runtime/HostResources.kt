@@ -93,6 +93,7 @@ class HostResourceTable : AutoCloseable {
     @Synchronized
     fun <T : WitHostResource> take(rep: Int, type: Class<T>): T {
         val e = entry(rep)
+        check(e.owned) { "Host resource rep $rep is lent, not owned, and cannot be taken" }
         val resource = cast(e.resource, type, rep)
         forget(rep)
         return resource
@@ -101,7 +102,10 @@ class HostResourceTable : AutoCloseable {
     /** The component dropped its owning handle: forget [rep] and close the object. */
     fun drop(rep: Int) {
         val e = synchronized(this) {
-            entry(rep).also { forget(rep) }
+            entry(rep).also {
+                check(it.owned) { "Host resource rep $rep is lent, not owned, and cannot be dropped" }
+                forget(rep)
+            }
         }
         e.resource.close()
     }

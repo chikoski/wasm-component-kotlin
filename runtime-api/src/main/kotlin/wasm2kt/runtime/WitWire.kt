@@ -245,6 +245,29 @@ class WitReader(private val buf: ByteArray, offset: Int = 0, private val end: In
         return n
     }
 
+    /**
+     * A list's element count, validated against [remaining] using [minElementBytes] so malformed
+     * lengths fail before allocating or looping. For zero-sized elements ([minElementBytes] == 0,
+     * such as empty records, empty tuples, or unit streams), [maxZeroSized] caps the element count.
+     */
+    fun listLength(minElementBytes: Int, maxZeroSized: Int = MAX_ZERO_SIZED_LIST_LENGTH): Int {
+        require(minElementBytes >= 0) { "Negative minElementBytes $minElementBytes" }
+        val n = length()
+        if (minElementBytes == 0) {
+            if (n > maxZeroSized) {
+                throw IllegalStateException("Zero-sized list length $n exceeds maximum $maxZeroSized")
+            }
+        } else if (n > remaining / minElementBytes) {
+            throw IllegalStateException("WIT list length $n exceeds remaining $remaining bytes (min element size $minElementBytes)")
+        }
+        return n
+    }
+
+    companion object {
+        /** Upper bound on element count for lists of zero-sized elements (ADR-0015). */
+        const val MAX_ZERO_SIZED_LIST_LENGTH: Int = 65_536
+    }
+
     fun bytes(): ByteArray {
         val n = length()
         val at = need(n)

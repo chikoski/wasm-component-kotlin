@@ -208,4 +208,125 @@ class TypedBridgeTest {
         assertTrue("host_payload(cx, \"example:res/types@0.1.0#hidden\")" in transitiveGenerated, transitiveGenerated)
         assertTrue("\"example:res/mid@0.1.0#ping\" => inst.func_wrap(" in transitiveGenerated, transitiveGenerated)
     }
+
+    @Test
+    fun `generateCrate rejects control characters in component ID and sanitizes Rust comments`(@TempDir dir: Path) {
+        for (badId in listOf("a\nb", "a\rb", "a\u0000b", "a\u2028b")) {
+            val e = runCatching { TypedBridge.generateCrate(listOf(TypedBridge.Component(badId, component("types").resolve)), dir) }.exceptionOrNull()
+            assertTrue(e is IllegalArgumentException, "Expected IllegalArgumentException for id='$badId', got $e")
+        }
+
+        val resolve = wasm2kt.ast.WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef(
+                    name = "bad\ntype\nfn evil() {}",
+                    kind = wasm2kt.ast.WitTypeDefKind.Record(emptyList()),
+                    owner = wasm2kt.ast.WitTypeOwner(world = 0),
+                ),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "w\r\nfn injected() {}",
+                    exports = mapOf(
+                        "f\nfn injected2() {}" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f\nfn injected2() {}",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("xs", wasm2kt.ast.WitTypeRef.Id(0))),
+                            ),
+                        ),
+                        "skip\nfn injected3() {}" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "skip\nfn injected3() {}",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = List(17) { wasm2kt.ast.WitParam("p$it", wasm2kt.ast.WitTypeRef.Primitive("u32")) },
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val outDir = dir.resolve("sanitized")
+        TypedBridge.generateCrate(listOf(TypedBridge.Component("safe-id", resolve)), outDir)
+        val rs = Files.readString(outDir.resolve("src/c0.rs"))
+        assertTrue(rs.lines().none { it.startsWith("fn injected") }, rs)
+        assertTrue(rs.lines().none { it.startsWith("fn evil") }, rs)
+    }
+
+    @Test
+    fun `platform and copyToResources reject traversal and invalid target triples`(@TempDir dir: Path) {
+        val lib = Files.writeString(dir.resolve("libwasm2kt_typed.so"), "elf")
+        for (badTarget in listOf("../../evil-linux-x86_64", "x86_64/evil-unknown-linux-gnu", "FOO-unknown-linux-gnu", "x86_64..foo-unknown-linux-gnu")) {
+            assertTrue(runCatching { TypedBridge.platform(badTarget) }.isFailure, "platform accepted $badTarget")
+            assertTrue(runCatching { TypedBridge.copyToResources(lib, dir.resolve("res"), badTarget) }.isFailure, "copyToResources accepted $badTarget")
+        }
+    }
+
+    @Test
+    fun `generated typed bridge uses bounded list length and handle checkpoints`(@TempDir dir: Path) {
+        val resolve = wasm2kt.ast.WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("empty", wasm2kt.ast.WitTypeDefKind.Record(emptyList()), wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Id(0)), null),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Primitive("string")), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "list-world",
+                    imports = mapOf(
+                        "ping" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "ping",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("a", wasm2kt.ast.WitTypeRef.Id(1))),
+                                result = wasm2kt.ast.WitTypeRef.Id(2),
+                            ),
+                        ),
+                    ),
+                    exports = mapOf(
+                        "echo" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "echo",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("a", wasm2kt.ast.WitTypeRef.Id(1)), wasm2kt.ast.WitParam("b", wasm2kt.ast.WitTypeRef.Id(2))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        TypedBridge.generateCrate(listOf(TypedBridge.Component("lists", resolve)), dir)
+        val rs = Files.readString(dir.resolve("src/c0.rs"))
+        assertTrue("read_list_len(r, 0)?" in rs, rs)
+        assertTrue("read_list_len(r, 4)?" in rs, rs)
+        assertTrue("ctx.data().handle_checkpoint();" in rs, rs)
+        assertTrue("ctx.data_mut().commit_handles(cp);" in rs, rs)
+        assertTrue("ctx.data_mut().rollback_handles(cp);" in rs, rs)
+    }
+
+    @Test
+    fun `generateCrate rejects cyclic type aliases`(@TempDir dir: Path) {
+        val cyclicType = wasm2kt.ast.WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("a", wasm2kt.ast.WitTypeDefKind.TypeAlias(wasm2kt.ast.WitTypeRef.Id(1)), wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef("b", wasm2kt.ast.WitTypeDefKind.TypeAlias(wasm2kt.ast.WitTypeRef.Id(0)), wasm2kt.ast.WitTypeOwner(world = 0)),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "cyclic",
+                    exports = mapOf(
+                        "f" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("x", wasm2kt.ast.WitTypeRef.Id(0))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val e1 = runCatching { TypedBridge.generateCrate(listOf(TypedBridge.Component("cyc1", cyclicType)), dir.resolve("c1")) }.exceptionOrNull()
+        assertTrue(e1 is IllegalArgumentException && "Cyclic type alias" in e1.message.orEmpty(), "got $e1")
+    }
 }
