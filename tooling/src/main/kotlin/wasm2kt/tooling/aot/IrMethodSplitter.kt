@@ -43,12 +43,13 @@ internal data class HelperMethodSpec(
     val directParams: List<Pair<Int, IrValType>>,
     val spillInLocals: List<Pair<Int, SplitSpillSlot>>,
     val liveInSet: BitSet,
+    val liveOutSet: BitSet,
     val referencedLocals: BitSet,
     val body: List<IrNode>,
     val normalExitReachable: Boolean,
     val normalExitTypes: List<IrValType>,
     val returnShape: ReturnShape,
-    val descriptor: String,
+    var descriptor: String,
     val estimatedBytes: Int,
     val maxSpillUsage: SpillCounts,
 )
@@ -78,6 +79,9 @@ internal class LocalFrameLayout(
     val indexInTypeArray: IntArray,
     val arrayParams: List<Pair<Int, String>>,
 ) {
+    fun isFrameBacked(localIndex: Int): Boolean =
+        localIndex in indexInTypeArray.indices && indexInTypeArray[localIndex] >= 0
+
     companion object {
         fun kindOf(vt: IrValType): Int = when (vt) {
             IrValType.I32 -> 0
@@ -95,12 +99,22 @@ internal class LocalFrameLayout(
             else -> "[Ljava/lang/Object;"
         }
 
-        fun build(fn: IrFunction): LocalFrameLayout {
+        fun countDistinctKinds(fn: IrFunction): Int {
+            var mask = 0
+            for (local in fn.allLocals) {
+                mask = mask or (1 shl kindOf(local.valType))
+            }
+            return Integer.bitCount(mask)
+        }
+
+        fun build(fn: IrFunction, frameLocals: BitSet): LocalFrameLayout {
             val counts = IntArray(5)
-            val idxArr = IntArray(fn.allLocals.size)
-            for (i in fn.allLocals.indices) {
+            val idxArr = IntArray(fn.allLocals.size) { -1 }
+            var i = frameLocals.nextSetBit(0)
+            while (i >= 0) {
                 val k = kindOf(fn.allLocals[i].valType)
                 idxArr[i] = counts[k]++
+                i = frameLocals.nextSetBit(i + 1)
             }
             val params = buildList {
                 for (k in 0..4) {
@@ -242,10 +256,11 @@ internal object IrMethodSplitter {
         var activeFrameLayout: LocalFrameLayout? = null
 
         if (rootEst > targetMethodBytes) {
-            val frameLayout = if (fn.allLocals.size > 64) LocalFrameLayout.build(fn) else null
-            val effectivePrologueCost = if (frameLayout != null) {
+            val useFrameLayout = fn.allLocals.size > 64
+            val maxFrameArrayParams = if (useFrameLayout) LocalFrameLayout.countDistinctKinds(fn) else 0
+            val effectivePrologueCost = if (useFrameLayout) {
                 recomputeEstBytesForFrame(rawTree, funcTypes)
-                frameLayout.arrayParams.size * 8 + fn.params.size * 8 + overflowParams * 10
+                maxFrameArrayParams * 8 + fn.params.size * 8 + overflowParams * 10
             } else {
                 prologueCost
             }
@@ -259,11 +274,30 @@ internal object IrMethodSplitter {
                 targetRootBodyBytes = (targetMethodBytes - effectivePrologueCost - 80).coerceAtLeast(minRoot),
                 helpers = helpers,
                 allocateHelperName = { "${AotNames.funcMethodName(fn.index)}\$s${nextHelperId++}" },
-                frameLayout = frameLayout,
+                useFrameLayout = useFrameLayout,
+                maxFrameArrayParams = maxFrameArrayParams,
             )
             splitNodeList(rawTree, ctx, isRoot = true)
-            if (helpers.isNotEmpty() && frameLayout != null) {
-                activeFrameLayout = frameLayout
+            if (helpers.isNotEmpty() && useFrameLayout) {
+                val crossBoundary = BitSet()
+                for (h in helpers) {
+                    crossBoundary.or(h.liveInSet)
+                    crossBoundary.or(h.liveOutSet)
+                }
+                activeFrameLayout = if (crossBoundary.isEmpty) {
+                    null
+                } else {
+                    LocalFrameLayout.build(fn, crossBoundary)
+                }
+                val finalArrayParams = activeFrameLayout?.arrayParams.orEmpty()
+                for (h in helpers) {
+                    h.descriptor = buildHelperDescriptor(
+                        instanceInternalName = instanceInternalName,
+                        arrayParams = finalArrayParams,
+                        directParams = emptyList(),
+                        returnShape = h.returnShape,
+                    )
+                }
             }
         }
 
@@ -304,6 +338,28 @@ internal object IrMethodSplitter {
         return SpillCounts(i32, i64, f32, f64, ref)
     }
 
+    private fun buildHelperDescriptor(
+        instanceInternalName: String,
+        arrayParams: List<Pair<Int, String>>?,
+        directParams: List<Pair<Int, IrValType>>,
+        returnShape: ReturnShape,
+    ): String = buildString {
+        append('(')
+        append('L').append(instanceInternalName).append(';')
+        if (arrayParams != null) {
+            for ((_, arrDesc) in arrayParams) append(arrDesc)
+        } else {
+            for ((_, vt) in directParams) append(AotNames.jvmDesc(vt))
+        }
+        append(')')
+        when (returnShape) {
+            is ReturnShape.Void -> append('V')
+            is ReturnShape.DirectStackValue -> append(AotNames.jvmDesc(returnShape.valType))
+            is ReturnShape.DirectLiveOut -> append(AotNames.jvmDesc(returnShape.valType))
+            is ReturnShape.SpillAndExitCode -> append(if (returnShape.returnsExitCode) "I" else "V")
+        }
+    }
+
     private class SplitContext(
         val fn: IrFunction,
         val instanceInternalName: String,
@@ -313,7 +369,8 @@ internal object IrMethodSplitter {
         val targetRootBodyBytes: Int,
         val helpers: MutableList<HelperMethodSpec>,
         val allocateHelperName: () -> String,
-        val frameLayout: LocalFrameLayout? = null,
+        val useFrameLayout: Boolean = false,
+        val maxFrameArrayParams: Int = 0,
     )
 
     private fun reachableEstBytes(nodes: List<IrNode>): Int {
@@ -478,15 +535,45 @@ internal object IrMethodSplitter {
             emptyList()
         }
 
-        val fl = ctx.frameLayout
-        if (fl != null) {
+        val liveOut = BitSet()
+        if (normalExitReachable) {
+            val atNormal = BitSet().apply {
+                or(endNode.liveAfter)
+                and(accWrites)
+            }
+            liveOut.or(atNormal)
+        }
+        for ((blockId, _) in externalTargetsByBlock) {
+            val targetLive = ctx.liveTargets[blockId]
+            if (targetLive != null) {
+                val atExit = BitSet().apply {
+                    or(targetLive)
+                    and(accWrites)
+                }
+                liveOut.or(atExit)
+            }
+        }
+
+        val liveIn = BitSet().apply {
+            or(accReads)
+            or(liveOut)
+            and(nodes[start].liveBefore)
+        }
+
+        val referenced = BitSet().apply {
+            or(accReads)
+            or(accWrites)
+            or(liveOut)
+            or(liveIn)
+        }
+
+        if (ctx.useFrameLayout) {
             val extCount = externalTargetsByBlock.size
-            val numArrays = fl.arrayParams.size
             val usesSpillReturn = !(extCount == 0 && normalExitTypes.size <= 1)
             val normalOutBytes = if (usesSpillReturn) normalExitTypes.size * 11 else 0
 
             val callerCost = 8 +
-                numArrays * 2 +
+                ctx.maxFrameArrayParams * 2 +
                 normalOutBytes +
                 if (extCount > 0) 20 + extCount * 16 else 0
 
@@ -518,46 +605,14 @@ internal object IrMethodSplitter {
                 normalExitReachable = normalExitReachable,
                 normalExitTypes = normalExitTypes,
                 externalExits = externalExits,
-                liveIn = BitSet(),
-                liveOut = BitSet(),
-                referencedLocals = BitSet(),
+                liveIn = liveIn,
+                liveOut = liveOut,
+                referencedLocals = referenced,
                 helperBodyEst = helperCost,
                 callerCostEst = callerCost,
                 netSavings = netSavings,
                 sliceEstBytes = sliceBytes,
             )
-        }
-
-        val liveOut = BitSet()
-        if (normalExitReachable) {
-            val atNormal = BitSet().apply {
-                or(endNode.liveAfter)
-                and(accWrites)
-            }
-            liveOut.or(atNormal)
-        }
-        for ((blockId, _) in externalTargetsByBlock) {
-            val targetLive = ctx.liveTargets[blockId]
-            if (targetLive != null) {
-                val atExit = BitSet().apply {
-                    or(targetLive)
-                    and(accWrites)
-                }
-                liveOut.or(atExit)
-            }
-        }
-
-        val liveIn = BitSet().apply {
-            or(accReads)
-            or(liveOut)
-            and(nodes[start].liveBefore)
-        }
-
-        val referenced = BitSet().apply {
-            or(accReads)
-            or(accWrites)
-            or(liveOut)
-            or(liveIn)
         }
 
         val liveInCount = liveIn.cardinality()
@@ -662,27 +717,33 @@ internal object IrMethodSplitter {
         val directParams = mutableListOf<Pair<Int, IrValType>>()
         val spillIn = mutableListOf<Pair<Int, SplitSpillSlot>>()
         val inSpillAllocator = SpillSlotAllocator()
-        var directSlots = 0
-        var v = cand.liveIn.nextSetBit(0)
-        while (v >= 0) {
-            val vt = locals[v].valType
-            val w = AotNames.slotSize(vt)
-            if (directSlots + w <= MAX_LIVE_IN_DIRECT_SLOTS) {
-                directParams += v to vt
-                directSlots += w
-            } else {
-                spillIn += v to inSpillAllocator.alloc(vt)
+        if (!ctx.useFrameLayout) {
+            var directSlots = 0
+            var v = cand.liveIn.nextSetBit(0)
+            while (v >= 0) {
+                val vt = locals[v].valType
+                val w = AotNames.slotSize(vt)
+                if (directSlots + w <= MAX_LIVE_IN_DIRECT_SLOTS) {
+                    directParams += v to vt
+                    directSlots += w
+                } else {
+                    spillIn += v to inSpillAllocator.alloc(vt)
+                }
+                v = cand.liveIn.nextSetBit(v + 1)
             }
-            v = cand.liveIn.nextSetBit(v + 1)
         }
 
         // Determine ReturnShape and allocate spill out slots cleanly.
         val outAlloc = SpillSlotAllocator()
-        val liveOutList = buildList {
-            var lo = cand.liveOut.nextSetBit(0)
-            while (lo >= 0) {
-                add(lo to locals[lo].valType)
-                lo = cand.liveOut.nextSetBit(lo + 1)
+        val liveOutList = if (ctx.useFrameLayout) {
+            emptyList()
+        } else {
+            buildList {
+                var lo = cand.liveOut.nextSetBit(0)
+                while (lo >= 0) {
+                    add(lo to locals[lo].valType)
+                    lo = cand.liveOut.nextSetBit(lo + 1)
+                }
             }
         }
 
@@ -718,35 +779,29 @@ internal object IrMethodSplitter {
             }
         }
 
-        val fl = ctx.frameLayout
-        val desc = buildString {
-            append('(')
-            append('L').append(ctx.instanceInternalName).append(';')
-            if (fl != null) {
-                for ((_, arrDesc) in fl.arrayParams) append(arrDesc)
-            } else {
-                for ((_, vt) in directParams) append(AotNames.jvmDesc(vt))
-            }
-            append(')')
-            when (returnShape) {
-                is ReturnShape.Void -> append('V')
-                is ReturnShape.DirectStackValue -> append(AotNames.jvmDesc(returnShape.valType))
-                is ReturnShape.DirectLiveOut -> append(AotNames.jvmDesc(returnShape.valType))
-                is ReturnShape.SpillAndExitCode -> append(if (returnShape.returnsExitCode) "I" else "V")
-            }
-        }
+        val desc = buildHelperDescriptor(
+            instanceInternalName = ctx.instanceInternalName,
+            arrayParams = if (ctx.useFrameLayout) emptyList() else null,
+            directParams = directParams,
+            returnShape = returnShape,
+        )
 
         val subList = ArrayList<IrNode>(cand.end - cand.start + 1)
         for (idx in cand.start..cand.end) {
             subList += nodes[idx]
         }
 
-        val helperSpillMax = inSpillAllocator.toCounts().maxWith(outAlloc.toCounts())
+        val helperSpillMax = if (ctx.useFrameLayout) {
+            outAlloc.toCounts()
+        } else {
+            inSpillAllocator.toCounts().maxWith(outAlloc.toCounts())
+        }
         val helperSpec = HelperMethodSpec(
             name = helperName,
             directParams = directParams,
             spillInLocals = spillIn,
             liveInSet = cand.liveIn,
+            liveOutSet = cand.liveOut,
             referencedLocals = cand.referencedLocals,
             body = subList,
             normalExitReachable = cand.normalExitReachable,

@@ -76,10 +76,14 @@ internal object WasmBytecodeEmitter {
 
         val fl = plan.frameLayout
         if (fl != null) {
+            val localSlots = IntArray(fn.allLocals.size) { -1 }
             val paramSlots = IntArray(directCount) { -1 }
             var nextSlot = 0
             for (i in 0 until directCount) {
                 paramSlots[i] = nextSlot
+                if (!fl.isFrameBacked(i)) {
+                    localSlots[i] = nextSlot
+                }
                 nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
             }
             val instSlot = nextSlot++
@@ -87,11 +91,23 @@ internal object WasmBytecodeEmitter {
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
             }
+            for (i in directCount until fn.params.size) {
+                if (!fl.isFrameBacked(i)) {
+                    localSlots[i] = nextSlot
+                    nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
+                }
+            }
+            for (i in fn.params.size until fn.allLocals.size) {
+                if (!fl.isFrameBacked(i) && plan.rootLiveLocalsUsed.get(i)) {
+                    localSlots[i] = nextSlot
+                    nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
+                }
+            }
             val builder = BodyEmitter(
                 fn = fn,
                 ctx = ctx,
                 instSlot = instSlot,
-                localSlots = paramSlots,
+                localSlots = localSlots,
                 firstScratchSlot = nextSlot,
                 mn = mn,
                 helperSpec = null,
@@ -101,17 +117,29 @@ internal object WasmBytecodeEmitter {
             )
             builder.emitFrameAllocations()
             for (i in 0 until directCount) {
-                val vt = fn.params[i].valType
-                val kind = LocalFrameLayout.kindOf(vt)
-                builder.emitFrameArrayStoreFromLocal(kind, fl.indexInTypeArray[i], vt, paramSlots[i])
+                if (fl.isFrameBacked(i)) {
+                    val vt = fn.params[i].valType
+                    val kind = LocalFrameLayout.kindOf(vt)
+                    builder.emitFrameArrayStoreFromLocal(kind, fl.indexInTypeArray[i], vt, paramSlots[i])
+                }
             }
             if (directCount < fn.params.size) {
                 val spillAlloc = TypeSlotCounters()
                 for (i in directCount until fn.params.size) {
                     val vt = fn.params[i].valType
-                    val kind = LocalFrameLayout.kindOf(vt)
                     val spillIdx = spillAlloc.next(vt)
-                    builder.emitFrameArrayStoreFromSpill(kind, fl.indexInTypeArray[i], vt, spillIdx)
+                    if (fl.isFrameBacked(i)) {
+                        val kind = LocalFrameLayout.kindOf(vt)
+                        builder.emitFrameArrayStoreFromSpill(kind, fl.indexInTypeArray[i], vt, spillIdx)
+                    } else {
+                        builder.emitSpillLoadToLocal(vt, spillIdx, localSlots[i])
+                    }
+                }
+            }
+            for (i in fn.params.size until fn.allLocals.size) {
+                val slot = localSlots[i]
+                if (slot >= 0) {
+                    builder.emitZeroInitLocal(fn.allLocals[i].valType, slot)
                 }
             }
             val rootFrame = ControlBlockState(
@@ -209,11 +237,20 @@ internal object WasmBytecodeEmitter {
 
         val fl = plan.frameLayout
         if (fl != null) {
+            val localSlots = IntArray(fn.allLocals.size) { -1 }
             val instSlot = 0
             var nextSlot = 1
             val frameArraySlots = IntArray(5) { -1 }
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
+            }
+            var l = helper.referencedLocals.nextSetBit(0)
+            while (l >= 0) {
+                if (!fl.isFrameBacked(l)) {
+                    localSlots[l] = nextSlot
+                    nextSlot += AotNames.slotSize(fn.allLocals[l].valType)
+                }
+                l = helper.referencedLocals.nextSetBit(l + 1)
             }
             val exitCodeSlot = if (helper.returnShape is ReturnShape.SpillAndExitCode && helper.returnShape.returnsExitCode) {
                 nextSlot++
@@ -224,7 +261,7 @@ internal object WasmBytecodeEmitter {
                 fn = fn,
                 ctx = ctx,
                 instSlot = instSlot,
-                localSlots = IntArray(0),
+                localSlots = localSlots,
                 firstScratchSlot = nextSlot,
                 mn = mn,
                 helperSpec = helper,
@@ -232,6 +269,13 @@ internal object WasmBytecodeEmitter {
                 frameLayout = fl,
                 frameArraySlots = frameArraySlots,
             )
+            var refLocal = helper.referencedLocals.nextSetBit(0)
+            while (refLocal >= 0) {
+                if (!fl.isFrameBacked(refLocal)) {
+                    builder.emitZeroInitLocal(fn.allLocals[refLocal].valType, localSlots[refLocal])
+                }
+                refLocal = helper.referencedLocals.nextSetBit(refLocal + 1)
+            }
             builder.emitHelperBodyAndExit(helper, exitCodeSlot)
             mn.maxStack = 256
             mn.maxLocals = builder.maxLocalUsed.coerceAtLeast(nextSlot)
@@ -623,8 +667,44 @@ internal object WasmBytecodeEmitter {
         }
 
         fun emitNodeList(nodes: List<IrNode>) {
-            for (node in nodes) {
+            var i = 0
+            while (i < nodes.size) {
+                val node = nodes[i]
+                if (!node.entryJvmReachable) {
+                    jvmReachable = false
+                    return
+                }
+                if (jvmReachable && node is IrNode.InsnNode && !node.insn.polymorphicBefore && isFusibleCondition(node.insn.op)) {
+                    var nextIdx = i + 1
+                    while (nextIdx < nodes.size) {
+                        val cand = nodes[nextIdx]
+                        if (cand is IrNode.InsnNode && cand.insn.op is WasmOp.Nop && cand.entryJvmReachable) {
+                            nextIdx++
+                        } else {
+                            break
+                        }
+                    }
+                    if (nextIdx < nodes.size) {
+                        val next = nodes[nextIdx]
+                        if (next.entryJvmReachable && next is IrNode.IfNode && !next.openInsn.polymorphicBefore) {
+                            recordLine(node.insn.wasmOffset)
+                            val trueJump = emitConditionSetupAndTrueJump(node.insn.op)
+                            emitIfNode(next, condFalseJump = negateJump(trueJump))
+                            i = nextIdx + 1
+                            continue
+                        }
+                        if (next.entryJvmReachable && next is IrNode.InsnNode && !next.insn.polymorphicBefore && next.insn.op is WasmOp.BrIf) {
+                            recordLine(node.insn.wasmOffset)
+                            val trueJump = emitConditionSetupAndTrueJump(node.insn.op)
+                            recordLine(next.insn.wasmOffset)
+                            emitBrIf(next.insn, condTrueJump = trueJump)
+                            i = nextIdx + 1
+                            continue
+                        }
+                    }
+                }
                 emitNode(node)
+                i++
             }
         }
 
@@ -817,6 +897,8 @@ internal object WasmBytecodeEmitter {
         private fun findHoistableMemories(nodes: List<IrNode>, minAccesses: Int): List<Int> {
             val counts = HashMap<Int, Int>()
             val grown = HashSet<Int>()
+            var hasImportedGrow = false
+            val importedMemCount = ctx.ir.importedMemories.size
 
             fun scan(list: List<IrNode>): Boolean {
                 for (n in list) {
@@ -832,6 +914,9 @@ internal object WasmBytecodeEmitter {
                                 is WasmOp.MemoryGrow -> {
                                     if (!ctx.isFixedSizeMemory(op.memoryIndex)) {
                                         grown.add(op.memoryIndex)
+                                        if (op.memoryIndex < importedMemCount) {
+                                            hasImportedGrow = true
+                                        }
                                     }
                                 }
                                 is WasmOp.Call, is WasmOp.CallIndirect -> return false
@@ -853,7 +938,9 @@ internal object WasmBytecodeEmitter {
             if (!scan(nodes) || counts.isEmpty()) return emptyList()
             val result = ArrayList<Int>(counts.size)
             for ((memIndex, count) in counts) {
-                if (count >= minAccesses && memIndex !in grown && memIndex !in hoistedMemories) {
+                val blockedByGrow = memIndex in grown ||
+                    (hasImportedGrow && memIndex < importedMemCount && !ctx.isFixedSizeMemory(memIndex))
+                if (count >= minAccesses && !blockedByGrow && memIndex !in hoistedMemories) {
                     result += memIndex
                 }
             }
@@ -861,7 +948,7 @@ internal object WasmBytecodeEmitter {
             return result
         }
 
-        private fun emitIfNode(node: IrNode.IfNode) {
+        private fun emitIfNode(node: IrNode.IfNode, condFalseJump: Int = Opcodes.IFEQ) {
             val hasElse = node.elseInsn != null
             val elseLbl = if (hasElse) LabelNode() else null
             val endLbl = LabelNode()
@@ -879,10 +966,10 @@ internal object WasmBytecodeEmitter {
             recordLine(node.openInsn.wasmOffset)
             pushBlock(state)
             if (hasElse) {
-                insns.add(JumpInsnNode(Opcodes.IFEQ, elseLbl))
+                insns.add(JumpInsnNode(condFalseJump, elseLbl))
             } else {
                 state.endReachable = true
-                insns.add(JumpInsnNode(Opcodes.IFEQ, endLbl))
+                insns.add(JumpInsnNode(condFalseJump, endLbl))
             }
             emitNodeList(node.thenBody)
             if (jvmReachable) {
@@ -1033,27 +1120,7 @@ internal object WasmBytecodeEmitter {
                     emitBranchFromStack(op.target.targetBlockId, op.target.labelTypes, op.target.unwindHeight, insn.stackBefore)
                     jvmReachable = false
                 }
-                is WasmOp.BrIf -> {
-                    val stackAfterCond = insn.stackAfter
-                    val target = op.target
-                    val internalState = blockMap[target.targetBlockId]
-                    val unwindH = if (internalState != null) target.unwindHeight else helperEntryHeight
-                    val excess = stackAfterCond.size - target.labelTypes.size - unwindH
-                    if (internalState != null && internalState.blockId != 0 && excess == 0) {
-                        val dst = if (internalState.kind == IrBlockKind.LOOP) {
-                            internalState.entryLabel
-                        } else {
-                            internalState.endReachable = true
-                            internalState.endLabel
-                        }
-                        insns.add(JumpInsnNode(Opcodes.IFNE, dst))
-                    } else {
-                        val skipLabel = LabelNode()
-                        insns.add(JumpInsnNode(Opcodes.IFEQ, skipLabel))
-                        emitBranchFromStack(target.targetBlockId, target.labelTypes, target.unwindHeight, stackAfterCond)
-                        insns.add(skipLabel)
-                    }
-                }
+                is WasmOp.BrIf -> emitBrIf(insn, condTrueJump = Opcodes.IFNE)
                 is WasmOp.BrTable -> {
                     val stackAfterSelector = insn.stackBefore.dropLast(1)
                     if (op.targets.isEmpty()) {
@@ -1133,51 +1200,60 @@ internal object WasmBytecodeEmitter {
                 }
                 is WasmOp.LocalGet -> {
                     val fl = frameLayout
-                    if (fl != null) {
+                    val arrIdx = if (fl != null) fl.indexInTypeArray[op.localIndex] else -1
+                    if (fl != null && arrIdx >= 0) {
                         val kind = LocalFrameLayout.kindOf(op.valType)
                         insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                        pushInt(insns, fl.indexInTypeArray[op.localIndex])
+                        pushInt(insns, arrIdx)
                         insns.add(InsnNode(arrayLoadOpcode(op.valType)))
                         if (op.valType == IrValType.FUNCREF) {
                             insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
                         }
                     } else {
-                        insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), localSlots[op.localIndex]))
+                        val slot = localSlots[op.localIndex]
+                        check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.get" }
+                        insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), slot))
                     }
                 }
                 is WasmOp.LocalSet -> {
                     val fl = frameLayout
-                    if (fl != null) {
+                    val arrIdx = if (fl != null) fl.indexInTypeArray[op.localIndex] else -1
+                    if (fl != null && arrIdx >= 0) {
                         withScratchScope {
                             val tmp = allocSingleScratch(op.valType)
                             val kind = LocalFrameLayout.kindOf(op.valType)
                             insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), tmp))
                             insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                            pushInt(insns, fl.indexInTypeArray[op.localIndex])
+                            pushInt(insns, arrIdx)
                             insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
                             insns.add(InsnNode(arrayStoreOpcode(op.valType)))
                         }
                     } else {
-                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), localSlots[op.localIndex]))
+                        val slot = localSlots[op.localIndex]
+                        check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.set" }
+                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), slot))
                     }
                 }
                 is WasmOp.LocalTee -> {
                     val fl = frameLayout
-                    if (fl != null) {
+                    val arrIdx = if (fl != null) fl.indexInTypeArray[op.localIndex] else -1
+                    if (fl != null && arrIdx >= 0) {
                         withScratchScope {
                             val tmp = allocSingleScratch(op.valType)
                             val kind = LocalFrameLayout.kindOf(op.valType)
                             insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), tmp))
                             insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                            pushInt(insns, fl.indexInTypeArray[op.localIndex])
+                            pushInt(insns, arrIdx)
                             insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
                             insns.add(InsnNode(arrayStoreOpcode(op.valType)))
                             insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
                         }
                     } else {
+                        val slot = localSlots[op.localIndex]
+                        check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.tee" }
                         val dupOp = if (AotNames.slotSize(op.valType) == 2) Opcodes.DUP2 else Opcodes.DUP
                         insns.add(InsnNode(dupOp))
-                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), localSlots[op.localIndex]))
+                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), slot))
                     }
                 }
                 is WasmOp.GlobalGet -> {
@@ -1824,6 +1900,135 @@ internal object WasmBytecodeEmitter {
                 BinaryOp.F64_MAX -> numericsCall("f64Max", "(DD)D")
                 BinaryOp.F64_COPYSIGN -> numericsCall("f64Copysign", "(DD)D")
             }
+        }
+
+        private fun emitBrIf(insn: IrTypedInsn, condTrueJump: Int) {
+            val op = insn.op as WasmOp.BrIf
+            val stackAfterCond = insn.stackAfter
+            val target = op.target
+            val internalState = blockMap[target.targetBlockId]
+            val unwindH = if (internalState != null) target.unwindHeight else helperEntryHeight
+            val excess = stackAfterCond.size - target.labelTypes.size - unwindH
+            if (internalState != null && internalState.blockId != 0 && excess == 0) {
+                val dst = if (internalState.kind == IrBlockKind.LOOP) {
+                    internalState.entryLabel
+                } else {
+                    internalState.endReachable = true
+                    internalState.endLabel
+                }
+                insns.add(JumpInsnNode(condTrueJump, dst))
+            } else {
+                val skipLabel = LabelNode()
+                insns.add(JumpInsnNode(negateJump(condTrueJump), skipLabel))
+                emitBranchFromStack(target.targetBlockId, target.labelTypes, target.unwindHeight, stackAfterCond)
+                insns.add(skipLabel)
+            }
+        }
+
+        private fun isFusibleCondition(op: WasmOp): Boolean = when (op) {
+            is WasmOp.RefIsNull -> true
+            is WasmOp.Unary -> op.op == UnaryOp.I32_EQZ || op.op == UnaryOp.I64_EQZ
+            is WasmOp.Binary -> when (op.op) {
+                BinaryOp.I32_EQ, BinaryOp.I32_NE, BinaryOp.I32_LT_S, BinaryOp.I32_GT_S, BinaryOp.I32_LE_S, BinaryOp.I32_GE_S,
+                BinaryOp.I32_LT_U, BinaryOp.I32_GT_U, BinaryOp.I32_LE_U, BinaryOp.I32_GE_U,
+                BinaryOp.I64_EQ, BinaryOp.I64_NE, BinaryOp.I64_LT_S, BinaryOp.I64_GT_S, BinaryOp.I64_LE_S, BinaryOp.I64_GE_S,
+                BinaryOp.I64_LT_U, BinaryOp.I64_GT_U, BinaryOp.I64_LE_U, BinaryOp.I64_GE_U,
+                BinaryOp.F32_EQ, BinaryOp.F32_NE, BinaryOp.F32_LT, BinaryOp.F32_LE, BinaryOp.F32_GT, BinaryOp.F32_GE,
+                BinaryOp.F64_EQ, BinaryOp.F64_NE, BinaryOp.F64_LT, BinaryOp.F64_LE, BinaryOp.F64_GT, BinaryOp.F64_GE -> true
+                else -> false
+            }
+            else -> false
+        }
+
+        private fun emitConditionSetupAndTrueJump(op: WasmOp): Int = when (op) {
+            is WasmOp.RefIsNull -> Opcodes.IFNULL
+            is WasmOp.Unary -> when (op.op) {
+                UnaryOp.I32_EQZ -> Opcodes.IFEQ
+                UnaryOp.I64_EQZ -> {
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(InsnNode(Opcodes.LCMP))
+                    Opcodes.IFEQ
+                }
+                else -> error("Not a fusible unary condition: ${op.op}")
+            }
+            is WasmOp.Binary -> when (op.op) {
+                BinaryOp.I32_EQ -> Opcodes.IF_ICMPEQ
+                BinaryOp.I32_NE -> Opcodes.IF_ICMPNE
+                BinaryOp.I32_LT_S -> Opcodes.IF_ICMPLT
+                BinaryOp.I32_GT_S -> Opcodes.IF_ICMPGT
+                BinaryOp.I32_LE_S -> Opcodes.IF_ICMPLE
+                BinaryOp.I32_GE_S -> Opcodes.IF_ICMPGE
+                BinaryOp.I32_LT_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "compareUnsigned", "(II)I", false))
+                    Opcodes.IFLT
+                }
+                BinaryOp.I32_GT_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "compareUnsigned", "(II)I", false))
+                    Opcodes.IFGT
+                }
+                BinaryOp.I32_LE_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "compareUnsigned", "(II)I", false))
+                    Opcodes.IFLE
+                }
+                BinaryOp.I32_GE_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "compareUnsigned", "(II)I", false))
+                    Opcodes.IFGE
+                }
+                BinaryOp.I64_EQ -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFEQ }
+                BinaryOp.I64_NE -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFNE }
+                BinaryOp.I64_LT_S -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFLT }
+                BinaryOp.I64_GT_S -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFGT }
+                BinaryOp.I64_LE_S -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFLE }
+                BinaryOp.I64_GE_S -> { insns.add(InsnNode(Opcodes.LCMP)); Opcodes.IFGE }
+                BinaryOp.I64_LT_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "compareUnsigned", "(JJ)I", false))
+                    Opcodes.IFLT
+                }
+                BinaryOp.I64_GT_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "compareUnsigned", "(JJ)I", false))
+                    Opcodes.IFGT
+                }
+                BinaryOp.I64_LE_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "compareUnsigned", "(JJ)I", false))
+                    Opcodes.IFLE
+                }
+                BinaryOp.I64_GE_U -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "compareUnsigned", "(JJ)I", false))
+                    Opcodes.IFGE
+                }
+                BinaryOp.F32_EQ -> { insns.add(InsnNode(Opcodes.FCMPL)); Opcodes.IFEQ }
+                BinaryOp.F32_NE -> { insns.add(InsnNode(Opcodes.FCMPL)); Opcodes.IFNE }
+                BinaryOp.F32_LT -> { insns.add(InsnNode(Opcodes.FCMPG)); Opcodes.IFLT }
+                BinaryOp.F32_LE -> { insns.add(InsnNode(Opcodes.FCMPG)); Opcodes.IFLE }
+                BinaryOp.F32_GT -> { insns.add(InsnNode(Opcodes.FCMPL)); Opcodes.IFGT }
+                BinaryOp.F32_GE -> { insns.add(InsnNode(Opcodes.FCMPL)); Opcodes.IFGE }
+                BinaryOp.F64_EQ -> { insns.add(InsnNode(Opcodes.DCMPL)); Opcodes.IFEQ }
+                BinaryOp.F64_NE -> { insns.add(InsnNode(Opcodes.DCMPL)); Opcodes.IFNE }
+                BinaryOp.F64_LT -> { insns.add(InsnNode(Opcodes.DCMPG)); Opcodes.IFLT }
+                BinaryOp.F64_LE -> { insns.add(InsnNode(Opcodes.DCMPG)); Opcodes.IFLE }
+                BinaryOp.F64_GT -> { insns.add(InsnNode(Opcodes.DCMPL)); Opcodes.IFGT }
+                BinaryOp.F64_GE -> { insns.add(InsnNode(Opcodes.DCMPL)); Opcodes.IFGE }
+                else -> error("Not a fusible binary condition: ${op.op}")
+            }
+            else -> error("Not a fusible condition: $op")
+        }
+
+        private fun negateJump(jumpOpcode: Int): Int = when (jumpOpcode) {
+            Opcodes.IFEQ -> Opcodes.IFNE
+            Opcodes.IFNE -> Opcodes.IFEQ
+            Opcodes.IFLT -> Opcodes.IFGE
+            Opcodes.IFGE -> Opcodes.IFLT
+            Opcodes.IFGT -> Opcodes.IFLE
+            Opcodes.IFLE -> Opcodes.IFGT
+            Opcodes.IF_ICMPEQ -> Opcodes.IF_ICMPNE
+            Opcodes.IF_ICMPNE -> Opcodes.IF_ICMPEQ
+            Opcodes.IF_ICMPLT -> Opcodes.IF_ICMPGE
+            Opcodes.IF_ICMPGE -> Opcodes.IF_ICMPLT
+            Opcodes.IF_ICMPGT -> Opcodes.IF_ICMPLE
+            Opcodes.IF_ICMPLE -> Opcodes.IF_ICMPGT
+            Opcodes.IFNULL -> Opcodes.IFNONNULL
+            Opcodes.IFNONNULL -> Opcodes.IFNULL
+            else -> error("Unsupported jump opcode for negation: $jumpOpcode")
         }
 
         private fun emitZeroCmp(jumpOpcode: Int) {

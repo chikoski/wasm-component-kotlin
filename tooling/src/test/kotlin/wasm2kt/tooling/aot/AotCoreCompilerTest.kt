@@ -1639,4 +1639,326 @@ class AotCoreCompilerTest {
         tab.set(1, FuncRef.core(foreignPlainInst, 0, "(II)I"))
         assertEquals(5, loader.invoke(inst, "call2", 12, 7))
     }
+
+    @Test
+    fun `multi-memory aliasing across imported memories disables hoisting on memory grow while keeping fixed memories hoisted`() {
+        // Two imported growable memories (0 and 1, both 1..4 pages) plus one fixed-size defined memory (2, 1..1 pages).
+        val memImp0 = strBytes("env") + strBytes("m0") + listOf(0x02, 0x01) + uleb(1) + uleb(4)
+        val memImp1 = strBytes("env") + strBytes("m1") + listOf(0x02, 0x01) + uleb(1) + uleb(4)
+        val mod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            2 to importSection(memImp0, memImp1),
+            3 to funcSection(0),
+            5 to memorySection(0x01 to 1, 0x00 to 1), // mem 2 fixed 1..1
+            7 to exportSection("aliasGrow" to (0x00 to 0)),
+            10 to codeSection(
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        // fixed mem2[0] = 7
+                        0x41, 0x00, 0x41, 0x07, 0x36, 0x42, 0x02, 0x00,
+                        0x03, 0x40, // loop
+                        // memory.grow 0 by 1 page -> returns old pages; write 42 at oldPages*65536 via aliased mem1!
+                        0x41, 0x01, 0x40, 0x00,
+                        0x41, 0x80, 0x80, 0x04, 0x6C,
+                        0x22, 0x01, // local 1 = oldPages * 65536
+                        0x41, 0x2A, 0x36, 0x42, 0x01, 0x00, // i32.store mem=1 addr=local1 val=42
+                        0x20, 0x01, 0x28, 0x42, 0x01, 0x00, 0x1A, // i32.load mem=1 addr=local1; drop
+                        0x3F, 0x01, 0x1A, // memory.size 1; drop
+                        // fixed mem2[0] load (must still hoist!)
+                        0x41, 0x00, 0x28, 0x42, 0x02, 0x00, 0x1A,
+                        0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00,
+                        0x0B,
+                        // Return mem1[local1] + memory.size 1 * 100 + mem2[0] (42 + 300 + 7 = 349 for count=2)
+                        0x20, 0x01, 0x28, 0x42, 0x01, 0x00,
+                        0x3F, 0x01, 0x41, 0xE4, 0x00, 0x6C, 0x6A,
+                        0x41, 0x00, 0x28, 0x42, 0x02, 0x00, 0x6A,
+                    ),
+                ),
+            ),
+        )
+        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(mod, 0), "wasm2kt.test.aliasmem", "Core0")
+        AotCoreCompiler.verifyAll(compiled)
+
+        val memCalls = mutableListOf<String>()
+        val fnClass = ClassNode().also {
+            ClassReader(compiled.classes.getValue("wasm2kt/test/aliasmem/Core0FuncGroup_0")).accept(it, 0)
+        }
+        val aliasMethod = fnClass.methods.single { it.name == "func_0" }
+        var cur = aliasMethod.instructions.first
+        while (cur != null) {
+            if (cur is org.objectweb.asm.tree.MethodInsnNode && cur.owner == AotNames.OPS_INTERNAL) {
+                memCalls += "${cur.name}${cur.desc}"
+            }
+            cur = cur.next
+        }
+        assertFalse(memCalls.any { it.contains("Bounded") }, "Aliased imported growable mem1 must not use hoisted Bounded ops: $memCalls")
+        assertTrue(memCalls.any { it == "loadI32(I${AotNames.LINEAR_MEMORY_DESC})I" }, "Aliased mem1 load must go through LinearMemory: $memCalls")
+        assertTrue(memCalls.any { it == "storeI32(II${AotNames.LINEAR_MEMORY_DESC})V" }, "Aliased mem1 store must go through LinearMemory: $memCalls")
+        assertTrue(memCalls.any { it == "loadI32(I[B)I" }, "Fixed-size mem2 must still hoist to byte[]: $memCalls")
+
+        // Instantiate passing the exact same LinearMemory instance to both imported memory slots 0 and 1.
+        val shared = LinearMemory(initialPages = 1, maxPages = 4)
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate(shared, shared)
+        assertEquals(349, loader.invoke(inst, "aliasGrow", 2))
+        assertEquals(3, shared.pages())
+    }
+
+    @Test
+    fun `selective frame layout only allocates arrays for types crossing split boundaries`() {
+        // Case 1: 70 i32 locals + 4 f64 locals; only local 1 (i32) crosses split boundaries.
+        // Unused f64 locals must NOT trigger double[] frame array allocation.
+        val i32Count = 70
+        val f64Count = 4
+        val insns = mutableListOf<Int>()
+        // Initialize local 1 (crosses split)
+        insns += listOf(0x20, 0x00, 0x21, 0x01)
+        // Large straight-line region touching ONLY local 1 (cross-boundary) and local 2 (hot local inside slice)
+        repeat(40) { step ->
+            val hot = 2 + (step % 10)
+            insns += listOf(0x20, 0x01, 0x41, 0x01, 0x6A, 0x21, 0x01)
+            insns += listOf(0x41, 0x03, 0x21) + uleb(hot)
+            insns += listOf(0x20) + uleb(hot) + listOf(0x20, 0x01, 0x6A, 0x21, 0x01)
+        }
+        // Touch f64 locals ONLY in root after all split regions (never crosses any split boundary!)
+        for (k in 0 until f64Count) {
+            val idx = 1 + i32Count + k
+            insns += listOf(0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F, 0x21) + uleb(idx)
+            insns += listOf(0x20) + uleb(idx) + listOf(0x1A)
+        }
+        insns += listOf(0x20, 0x01)
+
+        val mod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            7 to exportSection("selective" to (0x00 to 0)),
+            10 to codeSection(codeBody(listOf(i32Count to I32, f64Count to F64), insns)),
+        )
+        val compiled = AotCoreCompiler.compile(
+            ChicoryWasmAdapter.convert(mod, 0),
+            "wasm2kt.test.selective",
+            "Core0",
+            options = AotCompileOptions(targetMethodBytes = 400),
+        )
+        AotCoreCompiler.verifyAll(compiled)
+        assertTrue(compiled.stats.generatedSplitHelpers >= 1, "Expected function to split")
+
+        val fnClass = ClassNode().also {
+            ClassReader(compiled.classes.getValue("wasm2kt/test/selective/Core0FuncGroup_0")).accept(it, 0)
+        }
+        val helpers = fnClass.methods.filter { it.name.contains("\$s") }
+        assertTrue(helpers.isNotEmpty(), "Expected split helper methods")
+        for (h in helpers) {
+            assertFalse(h.desc.contains("[D"), "Non-crossing f64 locals must not allocate/pass double[] in ${h.name}${h.desc}")
+            assertFalse(h.desc.contains("[J"), "Unused long[] must not appear in ${h.name}${h.desc}")
+            assertFalse(h.desc.contains("[F"), "Unused float[] must not appear in ${h.name}${h.desc}")
+        }
+        val root = fnClass.methods.single { it.name == "func_0" }
+        var arrayAllocs = 0
+        var cur = root.instructions.first
+        while (cur != null) {
+            if (cur.opcode == org.objectweb.asm.Opcodes.NEWARRAY) {
+                arrayAllocs++
+                val operand = (cur as org.objectweb.asm.tree.IntInsnNode).operand
+                assertEquals(org.objectweb.asm.Opcodes.T_INT, operand, "Only int[] should be allocated")
+            }
+            cur = cur.next
+        }
+        assertEquals(1, arrayAllocs, "Expected at most one int[] allocation for crossing i32 locals")
+
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate()
+        assertEquals(10 + 40 * 4, loader.invoke(inst, "selective", 10))
+
+        // Case 2: 70 i32 locals split with ZERO locals crossing any split boundary -> zero frame arrays allocated!
+        val zeroCrossInsns = mutableListOf<Int>()
+        repeat(4) { b ->
+            val l = 1 + b * 2
+            zeroCrossInsns += listOf(0x02, 0x40) // block
+            repeat(25) {
+                zeroCrossInsns += listOf(0x41, 0x01, 0x21) + uleb(l)
+                zeroCrossInsns += listOf(0x20) + uleb(l) + listOf(0x41, 0x01, 0x6A, 0x1A)
+            }
+            zeroCrossInsns += listOf(0x0B)
+        }
+        zeroCrossInsns += listOf(0x41) + sleb(77) // constant return so param 0 is not live across any split
+        val zeroCrossMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            7 to exportSection("zeroCross" to (0x00 to 0)),
+            10 to codeSection(codeBody(listOf(i32Count to I32), zeroCrossInsns)),
+        )
+        val zeroCrossCompiled = AotCoreCompiler.compile(
+            ChicoryWasmAdapter.convert(zeroCrossMod, 0),
+            "wasm2kt.test.zerocross",
+            "Core0",
+            options = AotCompileOptions(targetMethodBytes = 400),
+        )
+        AotCoreCompiler.verifyAll(zeroCrossCompiled)
+        assertTrue(zeroCrossCompiled.stats.generatedSplitHelpers >= 1, "Expected zero-cross function to split")
+        val zcClass = ClassNode().also {
+            ClassReader(zeroCrossCompiled.classes.getValue("wasm2kt/test/zerocross/Core0FuncGroup_0")).accept(it, 0)
+        }
+        val zcRoot = zcClass.methods.single { it.name == "func_0" }
+        var zcAllocs = 0
+        var zcCur = zcRoot.instructions.first
+        while (zcCur != null) {
+            if (zcCur.opcode == org.objectweb.asm.Opcodes.NEWARRAY || zcCur.opcode == org.objectweb.asm.Opcodes.ANEWARRAY) {
+                zcAllocs++
+            }
+            zcCur = zcCur.next
+        }
+        assertEquals(0, zcAllocs, "Zero cross-boundary locals must allocate zero heap frame arrays")
+        val zcLoader = CompiledModuleLoader(zeroCrossCompiled)
+        assertEquals(77, zcLoader.invoke(zcLoader.instantiate(), "zeroCross", 77))
+    }
+
+    @Test
+    fun `fuses comparisons eqz and ref_is_null into if and br_if preserving IEEE-754 NaN polarity`() {
+        val EXTERNREF = 0x6F
+        val mod = wasmModule(
+            1 to typeSection(
+                funcType(listOf(I32, I32), listOf(I32)), // 0: i32 cmp if / br_if
+                funcType(listOf(F32, F32), listOf(I32)), // 1: f32 all 6 cmp via if
+                funcType(listOf(F64, F64), listOf(I32)), // 2: f64 all 6 cmp via br_if
+                funcType(listOf(EXTERNREF), listOf(I32)), // 3: ref.is_null + if / br_if
+                funcType(listOf(I64, I64), listOf(I32)), // 4: i64 eqz + lt_u
+            ),
+            3 to funcSection(0, 1, 2, 3, 4),
+            7 to exportSection(
+                "i32Cmp" to (0x00 to 0),
+                "f32CmpIf" to (0x00 to 1),
+                "f64CmpBrIf" to (0x00 to 2),
+                "refIsNull" to (0x00 to 3),
+                "i64Cmp" to (0x00 to 4),
+            ),
+            10 to codeSection(
+                // 0: i32.lt_u with nop + if, and i32.eqz with br_if (direct + unwind excess)
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x20, 0x00, 0x20, 0x01, 0x49, 0x01, // i32.lt_u; nop
+                        0x04, 0x40, 0x20, 0x02, 0x41, 0x01, 0x6A, 0x21, 0x02, 0x0B,
+                        0x02, 0x40, // block
+                        0x20, 0x00, 0x45, 0x0D, 0x00, // i32.eqz; br_if 0
+                        0x20, 0x02, 0x41, 0x02, 0x6A, 0x21, 0x02,
+                        0x0B,
+                        0x20, 0x02,
+                    ),
+                ),
+                // 1: f32 bitmask for (eq, ne, lt, le, gt, ge) using fused `if`
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x20, 0x00, 0x20, 0x01, 0x5B, 0x04, 0x40, 0x20, 0x02, 0x41, 0x01, 0x6A, 0x21, 0x02, 0x0B, // eq: 1
+                        0x20, 0x00, 0x20, 0x01, 0x5C, 0x04, 0x40, 0x20, 0x02, 0x41, 0x02, 0x6A, 0x21, 0x02, 0x0B, // ne: 2
+                        0x20, 0x00, 0x20, 0x01, 0x5D, 0x04, 0x40, 0x20, 0x02, 0x41, 0x04, 0x6A, 0x21, 0x02, 0x0B, // lt: 4
+                        0x20, 0x00, 0x20, 0x01, 0x5F, 0x04, 0x40, 0x20, 0x02, 0x41, 0x08, 0x6A, 0x21, 0x02, 0x0B, // le: 8
+                        0x20, 0x00, 0x20, 0x01, 0x5E, 0x04, 0x40, 0x20, 0x02, 0x41, 0x10, 0x6A, 0x21, 0x02, 0x0B, // gt: 16
+                        0x20, 0x00, 0x20, 0x01, 0x60, 0x04, 0x40, 0x20, 0x02, 0x41, 0x20, 0x6A, 0x21, 0x02, 0x0B, // ge: 32
+                        0x20, 0x02,
+                    ),
+                ),
+                // 2: f64 bitmask for (eq, ne, lt, le, gt, ge) using fused `br_if` (with excess stack item trampoline unwind)
+                codeBody(
+                    listOf(1 to I32),
+                    run {
+                        val ops = listOf(0x61 to 1, 0x62 to 2, 0x63 to 4, 0x65 to 8, 0x64 to 16, 0x66 to 32)
+                        val body = mutableListOf<Int>()
+                        for ((opc, bit) in ops) {
+                            body += listOf(0x02, 0x40) // block
+                            body += listOf(0x41, 0x7B) // excess item on stack for trampoline unwind
+                            body += listOf(0x20, 0x00, 0x20, 0x01, opc, 0x0D, 0x00) // br_if 0 (unwinds excess 123)
+                            body += listOf(0x1A) // drop excess
+                            body += listOf(0x20, 0x02, 0x41, bit, 0x6A, 0x21, 0x02) // add bit if false
+                            body += listOf(0x0B)
+                        }
+                        body += listOf(0x20, 0x02)
+                        body
+                    },
+                ),
+                // 3: ref.is_null fused with if and br_if
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x20, 0x00, 0xD1, 0x04, 0x40, 0x41, 0x01, 0x21, 0x01, 0x05, 0x41, 0x02, 0x21, 0x01, 0x0B,
+                        0x02, 0x40, 0x20, 0x00, 0xD1, 0x0D, 0x00, 0x20, 0x01, 0x41, 0x0A, 0x6A, 0x21, 0x01, 0x0B,
+                        0x20, 0x01,
+                    ),
+                ),
+                // 4: i64.eqz + if, i64.lt_u + br_if
+                codeBody(
+                    listOf(1 to I32),
+                    listOf(
+                        0x20, 0x00, 0x50, 0x04, 0x40, 0x41, 0x01, 0x21, 0x02, 0x0B,
+                        0x02, 0x40, 0x20, 0x00, 0x20, 0x01, 0x54, 0x0D, 0x00, 0x20, 0x02, 0x41, 0x02, 0x6A, 0x21, 0x02, 0x0B,
+                        0x20, 0x02,
+                    ),
+                ),
+            ),
+        )
+        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(mod, 0), "wasm2kt.test.fuse", "Core0")
+        AotCoreCompiler.verifyAll(compiled)
+
+        // Verify no GOTO diamonds remain in fused methods (every condition was fused into a single branch).
+        val fnClass = ClassNode().also {
+            ClassReader(compiled.classes.getValue("wasm2kt/test/fuse/Core0FuncGroup_0")).accept(it, 0)
+        }
+        for (name in listOf("func_0", "func_2", "func_4")) {
+            val m = fnClass.methods.single { it.name == name }
+            var iconst0BeforeGoto = 0
+            var cur = m.instructions.first
+            while (cur != null) {
+                if (cur.opcode == org.objectweb.asm.Opcodes.ICONST_0 && cur.next?.opcode == org.objectweb.asm.Opcodes.GOTO) {
+                    iconst0BeforeGoto++
+                }
+                cur = cur.next
+            }
+            assertEquals(0, iconst0BeforeGoto, "Method $name should fuse all comparisons without 0/1 branch diamonds")
+        }
+        val refMethod = fnClass.methods.single { it.name == "func_3" }
+        var hasRefNullJump = false
+        var rc = refMethod.instructions.first
+        while (rc != null) {
+            if (rc.opcode == org.objectweb.asm.Opcodes.IFNULL || rc.opcode == org.objectweb.asm.Opcodes.IFNONNULL) {
+                hasRefNullJump = true
+            }
+            rc = rc.next
+        }
+        assertTrue(hasRefNullJump, "ref.is_null + if/br_if must fuse into IFNULL/IFNONNULL")
+
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate()
+
+        // i32 unsigned + eqz
+        assertEquals(3, loader.invoke(inst, "i32Cmp", 1, -1)) // 1 <u MAX_UINT (1), not eqz (2) -> 3
+        assertEquals(2, loader.invoke(inst, "i32Cmp", -1, 1)) // MAX_UINT !<u 1 (0), not eqz (2) -> 2
+        assertEquals(1, loader.invoke(inst, "i32Cmp", 0, 1)) // 0 <u 1 (1), eqz (0) -> 1
+
+        // f32 IEEE-754 NaN polarity (bits: eq=1, ne=2, lt=4, le=8, gt=16, ge=32)
+        assertEquals(2, loader.invoke(inst, "f32CmpIf", Float.NaN, 1.0f)) // only ne is true
+        assertEquals(2, loader.invoke(inst, "f32CmpIf", 1.0f, Float.NaN))
+        assertEquals(2, loader.invoke(inst, "f32CmpIf", Float.NaN, Float.NaN))
+        assertEquals(1 + 8 + 32, loader.invoke(inst, "f32CmpIf", -0.0f, 0.0f)) // eq, le, ge
+        assertEquals(2 + 4 + 8, loader.invoke(inst, "f32CmpIf", 1.0f, 2.0f)) // ne, lt, le
+        assertEquals(2 + 16 + 32, loader.invoke(inst, "f32CmpIf", 2.0f, 1.0f)) // ne, gt, ge
+
+        // f64 IEEE-754 NaN polarity (bit added when comparison is FALSE -> expect 63 xor trueMask)
+        assertEquals(63 xor 2, loader.invoke(inst, "f64CmpBrIf", Double.NaN, 1.0))
+        assertEquals(63 xor 2, loader.invoke(inst, "f64CmpBrIf", 1.0, Double.NaN))
+        assertEquals(63 xor 2, loader.invoke(inst, "f64CmpBrIf", Double.NaN, Double.NaN))
+        assertEquals(63 xor (1 + 8 + 32), loader.invoke(inst, "f64CmpBrIf", -0.0, 0.0))
+        assertEquals(63 xor (2 + 4 + 8), loader.invoke(inst, "f64CmpBrIf", 1.0, 2.0))
+        assertEquals(63 xor (2 + 16 + 32), loader.invoke(inst, "f64CmpBrIf", 2.0, 1.0))
+
+        // ref.is_null
+        assertEquals(1, loader.invoke(inst, "refIsNull", null))
+        assertEquals(12, loader.invoke(inst, "refIsNull", "non-null"))
+
+        // i64.eqz + i64.lt_u
+        assertEquals(1, loader.invoke(inst, "i64Cmp", 0L, 5L)) // eqz=1, 0 <u 5 -> 1
+        assertEquals(0, loader.invoke(inst, "i64Cmp", 1L, -1L)) // eqz=0, 1 <u MAX_ULONG -> 0
+        assertEquals(2, loader.invoke(inst, "i64Cmp", -1L, 1L)) // eqz=0, MAX_ULONG !<u 1 -> 2
+    }
 }

@@ -1047,4 +1047,70 @@ class WasmIrTest {
         }
         return out.toByteArray()
     }
+
+    @Test
+    fun `rejects RawWasmInspector int overflow malformed limits flags and invalid sleb33 blocktype`() {
+        // 1. Section size Int.MAX_VALUE (0xFF 0xFF 0xFF 0xFF 0x07) must not wrap cursor.pos + sectionSize negative
+        val overflowSectionMod = byteArrayOf(
+            0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+            0x05, // memory section
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x07, // Int.MAX_VALUE
+            0x01, 0x00, 0x01,
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(overflowSectionMod, moduleIndex = 0)
+        }
+
+        // 2. Import string length Int.MAX_VALUE must not wrap pos + count in skipBytes
+        val overflowStringMod = wasmModule(
+            2 to listOf(0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x41),
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(overflowStringMod, moduleIndex = 0)
+        }
+
+        // 3. Multi-byte limits flags 0x100 (0x80 0x02) must be rejected by (flags and 0x07.inv()) != 0
+        val highFlagsMod = wasmModule(
+            5 to listOf(0x01, 0x80, 0x02, 0x01),
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(highFlagsMod, moduleIndex = 0)
+        }
+
+        // 4. Blocktype s33 value -0x1_0000_0001L (0xFF 0xFF 0xFF 0xFF 0x6F) must NOT truncate to -1 (i32)
+        val truncatedSleb33Mod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(
+                codeBody(emptyList(), listOf(0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x6F, 0x41, 0x01, 0x0B, 0x1A)),
+            ),
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(truncatedSleb33Mod, moduleIndex = 0)
+        }
+
+        // 5. Blocktype s33 exceeding 5 bytes must be rejected
+        val sixByteSleb33Mod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(
+                codeBody(emptyList(), listOf(0x02, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x0B)),
+            ),
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(sixByteSleb33Mod, moduleIndex = 0)
+        }
+
+        // 6. Positive blocktype s33 exceeding Int.MAX_VALUE (2^31 = 0x80 0x80 0x80 0x80 0x08) must be rejected cleanly
+        val hugeTypeIdxMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(
+                codeBody(emptyList(), listOf(0x02, 0x80, 0x80, 0x80, 0x80, 0x08, 0x0B)),
+            ),
+        )
+        assertThrows<IllegalArgumentException> {
+            ChicoryWasmAdapter.convert(hugeTypeIdxMod, moduleIndex = 0)
+        }
+    }
 }
