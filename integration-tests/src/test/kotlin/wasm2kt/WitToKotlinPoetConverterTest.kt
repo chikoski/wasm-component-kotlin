@@ -875,46 +875,44 @@ class WitToKotlinPoetConverterTest {
 
     @Test
     fun `flags with more than 32 bits use ULong backing type and compile cleanly`(@TempDir tempDir: Path) {
-        val flagNames = (0 until 40).joinToString(", ") { idx ->
+        val flags = List(64) { idx ->
             val tens = ('a' + (idx / 10))
             val ones = ('a' + (idx % 10))
-            "flag-$tens$ones"
+            wasm2kt.ast.WitFlag("flag-$tens$ones")
         }
-        val witText = """
-            package example:largeflags@0.1.0;
-
-            world large-flags-world {
-                flags permissions64 {
-                    $flagNames
-                }
-                export echo-flags: func(f: permissions64) -> permissions64;
-            }
-        """.trimIndent()
-
-        val witFile = tempDir.resolve("large_flags.wit")
-        Files.writeString(witFile, witText)
-
-        // The Component Model spec now caps flags at 32 members and wasm-tools >= 1.2xx rejects
-        // larger sets; this test only applies to toolchains that still accept them.
-        val probe = ProcessBuilder(wasmToolsBin, "component", "wit", "--json", witFile.toString())
-            .redirectErrorStream(true).start()
-        val probeOutput = probe.inputStream.bufferedReader().readText()
-        org.junit.jupiter.api.Assumptions.assumeFalse(
-            probe.waitFor() != 0 && "more than 32 flags" in probeOutput,
-            "wasm-tools rejects flags with more than 32 members",
-        )
-
-        GenerateCommand().parse(
-            listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
-                "-o",
-                tempDir.toString(),
-                "-p",
-                "com.example.flags64",
-                witFile.toString(),
+        val resolve = WitResolve(
+            packages = listOf(wasm2kt.ast.WitPackage("example:largeflags@0.1.0")),
+            types = listOf(
+                wasm2kt.ast.WitTypeDef(
+                    name = "permissions64",
+                    kind = wasm2kt.ast.WitTypeDefKind.Flags(flags),
+                    owner = wasm2kt.ast.WitTypeOwner(world = 0),
+                ),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "large-flags-world",
+                    exports = mapOf(
+                        "permissions64" to wasm2kt.ast.WitWorldItem.TypeRef(0),
+                        "echo-flags" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "echo-flags",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("f", wasm2kt.ast.WitTypeRef.Id(0))),
+                                result = wasm2kt.ast.WitTypeRef.Id(0),
+                            ),
+                        ),
+                    ),
+                    `package` = 0,
+                ),
             ),
         )
+
+        // Build WitResolve directly because wasm-tools >= 1.220 rejects >32 flags while
+        // WitToKotlinPoetConverter still supports 33..64 flags via ULong.
+        WitToKotlinPoetConverter(resolve, "com.example.flags64")
+            .generate()
+            .forEach { it.writeTo(tempDir) }
 
         val pkgDir = tempDir.resolve("com/example/flags64")
         val worldFile = pkgDir.resolve("LargeFlagsWorld.kt")
@@ -922,6 +920,7 @@ class WitToKotlinPoetConverterTest {
 
         assertTrue(content.contains("val raw: ULong = 0uL"), "Flags > 32 must be backed by ULong")
         assertTrue(content.contains("val FLAG_DF: Permissions64 = Permissions64((1uL shl 35))"))
+        assertTrue(content.contains("val FLAG_GD: Permissions64 = Permissions64((1uL shl 63))"))
 
         val harnessPath = pkgDir.resolve("FlagsHarness.kt")
         Files.writeString(
@@ -929,9 +928,34 @@ class WitToKotlinPoetConverterTest {
             """
             package com.example.flags64
 
+            import wasm2kt.runtime.WitWriter
+
             fun testLargeFlags(): Boolean {
-                val combined = Permissions64.FLAG_AA or Permissions64.FLAG_DF
-                return combined.flagAa && !combined.flagAb && combined.flagDf
+                val combined = Permissions64.FLAG_AA or
+                    Permissions64.FLAG_DB or
+                    Permissions64.FLAG_DC or
+                    Permissions64.FLAG_DF or
+                    Permissions64.FLAG_GD
+                val flagsOk = combined.flagAa &&
+                    !combined.flagAb &&
+                    combined.flagDb &&
+                    combined.flagDc &&
+                    combined.flagDf &&
+                    combined.flagGd
+                val mask = Permissions64.FLAG_DB or Permissions64.FLAG_GD
+                val andOk = (combined and mask) == mask
+                val writer = WitWriter()
+                combined.writeTo(writer)
+                val bytes = writer.toByteArray()
+                val expectedBytes = byteArrayOf(0x01, 0x00, 0x00, 0x80.toByte(), 0x09, 0x00, 0x00, 0x80.toByte())
+                val decoded = Permissions64.read(writer.toReader())
+                val bit31Writer = WitWriter()
+                Permissions64.FLAG_DB.writeTo(bit31Writer)
+                val bit31Ok = Permissions64.read(bit31Writer.toReader()) == Permissions64.FLAG_DB
+                val bit63Writer = WitWriter()
+                Permissions64.FLAG_GD.writeTo(bit63Writer)
+                val bit63Ok = Permissions64.read(bit63Writer.toReader()) == Permissions64.FLAG_GD
+                return flagsOk && andOk && bytes.contentEquals(expectedBytes) && decoded == combined && bit31Ok && bit63Ok
             }
             """.trimIndent(),
         )
@@ -952,13 +976,14 @@ class WitToKotlinPoetConverterTest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, compilerExitCode)
 
-        val classLoader = java.net.URLClassLoader(
+        java.net.URLClassLoader(
             arrayOf(classesOutDir.toUri().toURL()),
             javaClass.classLoader,
-        )
-        val harnessClass = classLoader.loadClass("com.example.flags64.FlagsHarnessKt")
-        val res = harnessClass.getDeclaredMethod("testLargeFlags").invoke(null) as Boolean
-        assertTrue(res)
+        ).use { classLoader ->
+            val harnessClass = classLoader.loadClass("com.example.flags64.FlagsHarnessKt")
+            val res = harnessClass.getDeclaredMethod("testLargeFlags").invoke(null) as Boolean
+            assertTrue(res)
+        }
     }
 
     @Test

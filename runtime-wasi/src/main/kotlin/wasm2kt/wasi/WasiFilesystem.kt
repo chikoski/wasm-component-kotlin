@@ -46,6 +46,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
+import java.nio.file.NotLinkException
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -1155,6 +1156,7 @@ class WasiPathDescriptor private constructor(
             is FileAlreadyExistsException -> ErrorCode.Exist
             is DirectoryNotEmptyException -> ErrorCode.NotEmpty
             is NotDirectoryException -> ErrorCode.NotDirectory
+            is NotLinkException -> ErrorCode.Invalid
             is AccessDeniedException -> ErrorCode.Access
             is FileSystemLoopException -> ErrorCode.Loop
             is AtomicMoveNotSupportedException -> ErrorCode.CrossDevice

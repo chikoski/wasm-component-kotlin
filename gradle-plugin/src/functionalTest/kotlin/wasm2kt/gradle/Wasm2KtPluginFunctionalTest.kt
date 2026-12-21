@@ -1349,6 +1349,18 @@ class Wasm2KtPluginFunctionalTest {
                 assertEquals(TaskOutcome.SUCCESS, outcome, "$task should succeed")
             }
         }
+        val generateVariantPairs = listOf(
+            ":wasm2ktGenerateRoundtripDebug" to ":wasm2ktGenerateRoundtripRelease",
+            ":wasm2ktGenerateCounterDebug" to ":wasm2ktGenerateCounterRelease",
+        )
+        for ((debugTask, releaseTask) in generateVariantPairs) {
+            val debugOutcome = first.task(debugTask)?.outcome
+            val releaseOutcome = first.task(releaseTask)?.outcome
+            assertTrue(
+                debugOutcome == TaskOutcome.SUCCESS || releaseOutcome == TaskOutcome.SUCCESS,
+                "At least one variant of $debugTask / $releaseTask must execute on a cold cache (was $debugOutcome, $releaseOutcome)",
+            )
+        }
 
         val apk = dir.resolve("build/outputs/apk/release")
             .walkTopDown()

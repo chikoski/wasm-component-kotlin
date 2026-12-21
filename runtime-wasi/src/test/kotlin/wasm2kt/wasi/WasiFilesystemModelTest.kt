@@ -438,21 +438,7 @@ class WasiFilesystemModelTest {
                         4 -> {
                             val exp = model.readlinkAt(path)
                             val act = root.readlinkAt(path)
-                            if (exp is WitResult.Ok) {
-                                assertEquals(exp, act, "$ctx readlinkAt")
-                            } else {
-                                assertTrue(act.isErr, "$ctx readlinkAt expected error, got $act")
-                                val expectedErr = exp.errorOrNull()
-                                if (expectedErr == ErrorCode.Invalid && path.indexOf('\u0000') < 0) {
-                                    // Non-symlink regular files/dirs trigger NotLinkException, which mapException may map to Invalid or Io.
-                                    assertTrue(
-                                        act.errorOrNull() == ErrorCode.Invalid || act.errorOrNull() == ErrorCode.Io,
-                                        "$ctx readlinkAt expected Invalid or Io, got ${act.errorOrNull()}",
-                                    )
-                                } else {
-                                    assertEquals(expectedErr, act.errorOrNull(), "$ctx readlinkAt error")
-                                }
-                            }
+                            assertEquals(exp, act, "$ctx readlinkAt")
                         }
                         5 -> {
                             val dst = if (rng.nextInt(6) == 0) adversarial[rng.nextInt(adversarial.size)] else names[rng.nextInt(names.size)]
