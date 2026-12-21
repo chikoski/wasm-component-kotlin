@@ -40,8 +40,33 @@ class InMemoryFileSystem(
 
         class File(
             nowMillis: Long,
-            var content: ByteArray = ByteArray(0),
-        ) : Node(nowMillis, nowMillis)
+            var buffer: ByteArray = ByteArray(0),
+            var length: Int = 0,
+        ) : Node(nowMillis, nowMillis) {
+            fun ensureCapacity(needed: Int) {
+                if (needed <= buffer.size) return
+                val grown = if (buffer.isEmpty()) {
+                    needed.coerceAtLeast(INITIAL_CAPACITY)
+                } else {
+                    val doubled = buffer.size.toLong() * 2L
+                    maxOf(doubled, needed.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                }
+                buffer = buffer.copyOf(grown)
+            }
+
+            fun resize(newLen: Int) {
+                if (newLen > length) {
+                    val oldLen = length
+                    ensureCapacity(newLen)
+                    buffer.fill(0, oldLen, newLen)
+                }
+                length = newLen
+            }
+
+            companion object {
+                private const val INITIAL_CAPACITY = 256
+            }
+        }
     }
 
     private val lock = Any()
@@ -58,14 +83,14 @@ class InMemoryFileSystem(
                 dir = child
             }
             val now = clockMillis()
-            dir.children[segments.last()] = Node.File(now, bytes.copyOf())
+            dir.children[segments.last()] = Node.File(now, bytes.copyOf(), bytes.size)
         }
     }
 
     fun readFileOrNull(path: String): ByteArray? = synchronized(lock) {
         val segments = path.split('/').filter { it.isNotEmpty() && it != "." }
         val node = findNodeLocked(segments) as? Node.File ?: return@synchronized null
-        node.content.copyOf()
+        node.buffer.copyOf(node.length)
     }
 
     fun createRootDescriptor(
@@ -143,25 +168,30 @@ private class InMemoryDescriptor(
                 result.complete(WitResult.Err(ErrorCode.BadDescriptor))
                 return@flow
             }
-            val pos = offset.toLong()
-            if (pos < 0L) {
+            val startPos = offset.toLong()
+            if (startPos < 0L) {
                 result.complete(WitResult.Err(ErrorCode.Overflow))
                 return@flow
             }
             try {
-                val snapshot = withContext(dispatcher) {
-                    fs.withLock {
-                        val file = node as InMemoryFileSystem.Node.File
-                        if (pos >= file.content.size) ByteArray(0)
-                        else file.content.copyOfRange(pos.toInt(), file.content.size)
-                    }
-                }
-                var cursor = 0
+                var pos = startPos
                 val chunkSize = 16 * 1024
-                while (cursor < snapshot.size) {
-                    val end = (cursor + chunkSize).coerceAtMost(snapshot.size)
-                    emit(snapshot.copyOfRange(cursor, end))
-                    cursor = end
+                while (true) {
+                    val chunk = withContext(dispatcher) {
+                        fs.withLock {
+                            if (closed) throw java.nio.channels.ClosedChannelException()
+                            val file = node as InMemoryFileSystem.Node.File
+                            if (pos >= file.length) {
+                                null
+                            } else {
+                                val start = pos.toInt()
+                                val end = (pos + chunkSize).coerceAtMost(file.length.toLong()).toInt()
+                                pos = end.toLong()
+                                file.buffer.copyOfRange(start, end)
+                            }
+                        }
+                    } ?: break
+                    emit(chunk)
                 }
                 result.complete(WitResult.Ok(Unit))
             } catch (e: CancellationException) {
@@ -200,10 +230,14 @@ private class InMemoryDescriptor(
                             val neededLong = pos.toLong() + chunk.size.toLong()
                             if (neededLong > Int.MAX_VALUE) throw IllegalArgumentException("File too large")
                             val needed = neededLong.toInt()
-                            if (needed > file.content.size) {
-                                file.content = file.content.copyOf(needed)
+                            file.ensureCapacity(needed)
+                            if (pos > file.length) {
+                                file.buffer.fill(0, file.length, pos)
                             }
-                            System.arraycopy(chunk, 0, file.content, pos, chunk.size)
+                            System.arraycopy(chunk, 0, file.buffer, pos, chunk.size)
+                            if (needed > file.length) {
+                                file.length = needed
+                            }
                             pos += chunk.size
                             file.lastModifiedMillis = fs.now()
                         }
@@ -227,9 +261,13 @@ private class InMemoryDescriptor(
                         fs.withLock {
                             if (closed) throw java.nio.channels.ClosedChannelException()
                             val file = node as InMemoryFileSystem.Node.File
-                            val oldLen = file.content.size
-                            file.content = file.content.copyOf(oldLen + chunk.size)
-                            System.arraycopy(chunk, 0, file.content, oldLen, chunk.size)
+                            val oldLen = file.length
+                            val neededLong = oldLen.toLong() + chunk.size.toLong()
+                            if (neededLong > Int.MAX_VALUE) throw IllegalArgumentException("File too large")
+                            val needed = neededLong.toInt()
+                            file.ensureCapacity(needed)
+                            System.arraycopy(chunk, 0, file.buffer, oldLen, chunk.size)
+                            file.length = needed
                             file.lastModifiedMillis = fs.now()
                         }
                     }
@@ -260,7 +298,7 @@ private class InMemoryDescriptor(
         return withContext(dispatcher) {
             fs.withLock {
                 val file = node as InMemoryFileSystem.Node.File
-                file.content = file.content.copyOf(newLen.toInt())
+                file.resize(newLen.toInt())
                 file.lastModifiedMillis = fs.now()
                 WitResult.Ok(Unit)
             }
@@ -298,21 +336,29 @@ private class InMemoryDescriptor(
                 result.complete(WitResult.Err(ErrorCode.BadDescriptor))
                 return@flow
             }
-            val entries = withContext(dispatcher) {
-                fs.withLock {
-                    val dir = node as InMemoryFileSystem.Node.Dir
-                    dir.children.entries.map { (name, child) ->
-                        val type = if (child is InMemoryFileSystem.Node.Dir) {
-                            DescriptorType.Directory
-                        } else {
-                            DescriptorType.RegularFile
+            try {
+                val entries = withContext(dispatcher) {
+                    fs.withLock {
+                        if (closed) throw java.nio.channels.ClosedChannelException()
+                        val dir = node as InMemoryFileSystem.Node.Dir
+                        dir.children.entries.map { (name, child) ->
+                            val type = if (child is InMemoryFileSystem.Node.Dir) {
+                                DescriptorType.Directory
+                            } else {
+                                DescriptorType.RegularFile
+                            }
+                            DirectoryEntry(type, name)
                         }
-                        DirectoryEntry(type, name)
                     }
                 }
+                for (e in entries) emit(e)
+                result.complete(WitResult.Ok(Unit))
+            } catch (e: CancellationException) {
+                result.complete(WitResult.Ok(Unit))
+                throw e
+            } catch (t: Throwable) {
+                result.complete(WitResult.Err(WasiFsErrorMapper.map(t)))
             }
-            for (e in entries) emit(e)
-            result.complete(WitResult.Ok(Unit))
         }
         return Tuple2(stream, result)
     }
@@ -407,6 +453,9 @@ private class InMemoryDescriptor(
     ): WitResult<Descriptor, ErrorCode> {
         if (closed) return WitResult.Err(ErrorCode.BadDescriptor)
         if (!isDirectory) return WitResult.Err(ErrorCode.NotDirectory)
+        if (!openFlags.create && openFlags.exclusive) {
+            return WitResult.Err(ErrorCode.Invalid)
+        }
         if (flags.mutateDirectory && !this.flags.mutateDirectory) {
             return WitResult.Err(ErrorCode.ReadOnly)
         }
@@ -422,6 +471,9 @@ private class InMemoryDescriptor(
         return withContext(dispatcher) {
             fs.withLock {
                 if (resolved.isEmpty()) {
+                    if (openFlags.create && openFlags.exclusive) {
+                        return@withLock WitResult.Err(ErrorCode.Exist)
+                    }
                     return@withLock if (openFlags.create || openFlags.truncate || flags.write) {
                         WitResult.Err(ErrorCode.IsDirectory)
                     } else {
@@ -436,6 +488,9 @@ private class InMemoryDescriptor(
                 val name = resolved.last()
                 val existing = parent.children[name]
                 if (existing is InMemoryFileSystem.Node.Dir) {
+                    if (openFlags.create && openFlags.exclusive) {
+                        return@withLock WitResult.Err(ErrorCode.Exist)
+                    }
                     if (openFlags.create || openFlags.truncate || flags.write) {
                         return@withLock WitResult.Err(ErrorCode.IsDirectory)
                     }
@@ -466,12 +521,9 @@ private class InMemoryDescriptor(
                 if (openFlags.create && openFlags.exclusive) {
                     return@withLock WitResult.Err(ErrorCode.Exist)
                 }
-                if (!openFlags.create && openFlags.exclusive) {
-                    return@withLock WitResult.Err(ErrorCode.Invalid)
-                }
                 val file = existing as InMemoryFileSystem.Node.File
                 if (openFlags.truncate) {
-                    file.content = ByteArray(0)
+                    file.length = 0
                     file.lastModifiedMillis = fs.now()
                 }
                 WitResult.Ok(
@@ -622,7 +674,7 @@ private class InMemoryDescriptor(
         if (closed) return WitResult.Err(ErrorCode.BadDescriptor)
         return withContext(dispatcher) {
             fs.withLock {
-                val sz = (node as? InMemoryFileSystem.Node.File)?.content?.size?.toLong() ?: 0L
+                val sz = (node as? InMemoryFileSystem.Node.File)?.length?.toLong() ?: 0L
                 WitResult.Ok(SandboxPath.metadataHash("mem:${node.id}", sz, node.lastModifiedMillis))
             }
         }
@@ -638,7 +690,7 @@ private class InMemoryDescriptor(
         return withContext(dispatcher) {
             fs.withLock {
                 val target = fs.findNodeLocked(resolved) ?: return@withLock WitResult.Err(ErrorCode.NoEntry)
-                val sz = (target as? InMemoryFileSystem.Node.File)?.content?.size?.toLong() ?: 0L
+                val sz = (target as? InMemoryFileSystem.Node.File)?.length?.toLong() ?: 0L
                 WitResult.Ok(SandboxPath.metadataHash("mem:${target.id}", sz, target.lastModifiedMillis))
             }
         }
@@ -650,7 +702,7 @@ private class InMemoryDescriptor(
 
     private fun statNode(target: InMemoryFileSystem.Node): DescriptorStat {
         val type = if (target is InMemoryFileSystem.Node.Dir) DescriptorType.Directory else DescriptorType.RegularFile
-        val size = if (target is InMemoryFileSystem.Node.File) target.content.size.toULong() else 0uL
+        val size = if (target is InMemoryFileSystem.Node.File) target.length.toULong() else 0uL
         val atime = SandboxPath.instantMillis(target.lastAccessMillis)
         val mtime = SandboxPath.instantMillis(target.lastModifiedMillis)
         return DescriptorStat(

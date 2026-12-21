@@ -10,6 +10,8 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import wasm2kt.runtime.ComponentExitException
 import wasm2kt.runtime.ComponentTrapException
@@ -136,6 +138,7 @@ private object NullOutputStream : OutputStream() {
 @OptIn(DelicateCoroutinesApi::class)
 private fun writeStreamToOutput(
     output: OutputStream,
+    writeMutex: Mutex,
     data: Flow<ByteArray>,
 ): Deferred<WitResult<Unit, ErrorCode>> {
     val closed = AtomicBoolean(false)
@@ -148,9 +151,13 @@ private fun writeStreamToOutput(
         try {
             data.collect { bytes ->
                 if (bytes.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        output.write(bytes)
-                        output.flush()
+                    writeMutex.withLock {
+                        withContext(Dispatchers.IO) {
+                            synchronized(output) {
+                                output.write(bytes)
+                                output.flush()
+                            }
+                        }
                     }
                 }
             }
@@ -169,8 +176,9 @@ private fun writeStreamToOutput(
  * Host implementation of `wasi:cli/stdout@0.3.0`.
  *
  * Resolves the target stream from [outputProvider] once per instance and flushes chunks as
- * they arrive. Does not close caller-provided streams; the host remains responsible for closing
- * external streams after session completion.
+ * they arrive. Serializes concurrent writes via a per-instance [Mutex] and monitor lock on
+ * the resolved stream. Does not close caller-provided streams; the host remains responsible for
+ * closing external streams after session completion.
  */
 class WasiStdout(
     private val outputProvider: () -> OutputStream = { NullOutputStream },
@@ -178,17 +186,19 @@ class WasiStdout(
     constructor(output: OutputStream) : this({ output })
 
     private val output: OutputStream by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { outputProvider() }
+    private val writeMutex = Mutex()
 
     override fun writeViaStream(`data`: Flow<ByteArray>): Deferred<WitResult<Unit, ErrorCode>> =
-        writeStreamToOutput(output, `data`)
+        writeStreamToOutput(output, writeMutex, `data`)
 }
 
 /**
  * Host implementation of `wasi:cli/stderr@0.3.0`.
  *
  * Resolves the target stream from [outputProvider] once per instance and flushes chunks as
- * they arrive. Does not close caller-provided streams; the host remains responsible for closing
- * external streams after session completion.
+ * they arrive. Serializes concurrent writes via a per-instance [Mutex] and monitor lock on
+ * the resolved stream. Does not close caller-provided streams; the host remains responsible for
+ * closing external streams after session completion.
  */
 class WasiStderr(
     private val outputProvider: () -> OutputStream = { NullOutputStream },
@@ -196,9 +206,10 @@ class WasiStderr(
     constructor(output: OutputStream) : this({ output })
 
     private val output: OutputStream by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { outputProvider() }
+    private val writeMutex = Mutex()
 
     override fun writeViaStream(`data`: Flow<ByteArray>): Deferred<WitResult<Unit, ErrorCode>> =
-        writeStreamToOutput(output, `data`)
+        writeStreamToOutput(output, writeMutex, `data`)
 }
 
 /** Host implementation of `wasi:cli/terminal-input@0.3.0`. */

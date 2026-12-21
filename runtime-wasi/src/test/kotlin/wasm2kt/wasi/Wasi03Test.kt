@@ -1,7 +1,9 @@
 package wasm2kt.wasi
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -616,5 +618,189 @@ class Wasi03Test {
         unstarted.cancel()
         unstarted.join()
         assertEquals(1, lazyClosed)
+    }
+
+    @Test
+    fun `subdirectory descriptor rejects parent traversal escapes across operations`(@TempDir tempDir: Path) = runBlocking {
+        val sandboxDir = Files.createDirectories(tempDir.resolve("sandbox"))
+        Files.writeString(sandboxDir.resolve("secret.txt"), "parent-secret")
+        val subDir = Files.createDirectories(sandboxDir.resolve("sub"))
+        val nestedDir = Files.createDirectories(subDir.resolve("nested"))
+        Files.writeString(subDir.resolve("inside.txt"), "inside-ok")
+        Files.createSymbolicLink(subDir.resolve("escape-link"), Path.of("../secret.txt"))
+        Files.createSymbolicLink(subDir.resolve("bounce-link"), Path.of("../sub/inside.txt"))
+        Files.createSymbolicLink(nestedDir.resolve("nested-escape"), Path.of("../../secret.txt"))
+        Files.createSymbolicLink(nestedDir.resolve("nested-ok"), Path.of("../inside.txt"))
+
+        val root = WasiPathDescriptor.createRoot(sandboxDir, readOnly = false)
+        val sub = root.openAt(
+            PathFlags.NONE,
+            "sub",
+            OpenFlags.DIRECTORY,
+            DescriptorFlags.READ or DescriptorFlags.MUTATE_DIRECTORY,
+        ).getOrThrow()
+        try {
+            assertEquals(FsErrorCode.NotPermitted, sub.openAt(PathFlags.NONE, "../secret.txt", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.openAt(PathFlags.NONE, "nested/../../secret.txt", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.openAt(PathFlags.SYMLINK_FOLLOW, "escape-link", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.openAt(PathFlags.SYMLINK_FOLLOW, "bounce-link", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.statAt(PathFlags.NONE, "../secret.txt").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.unlinkFileAt("../secret.txt").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.removeDirectoryAt("..").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.renameAt("inside.txt", sub, "../moved.txt").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.symlinkAt("../secret.txt", "new-escape").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.symlinkAt("../sub/inside.txt", "new-bounce").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.readlinkAt("escape-link").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.readlinkAt("bounce-link").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.readlinkAt("nested/nested-escape").errorOrNull())
+            assertEquals(FsErrorCode.NotPermitted, sub.renameAt("nested/nested-ok", sub, "moved-escape").errorOrNull())
+            assertEquals(WitResult.Ok("../inside.txt"), sub.readlinkAt("nested/nested-ok"))
+            assertEquals(WitResult.Ok(Unit), sub.renameAt("nested/nested-ok", sub, "nested/moved-ok"))
+
+            // Intra-subdir traversal stays permitted.
+            val inside = sub.openAt(PathFlags.NONE, "nested/../inside.txt", OpenFlags.NONE, DescriptorFlags.READ).getOrThrow()
+            inside.use { f ->
+                val (s, done) = f.readViaStream(0uL)
+                assertEquals("inside-ok", s.toList().fold(ByteArray(0)) { a, b -> a + b }.decodeToString())
+                assertEquals(WitResult.Ok(Unit), done.await())
+            }
+            // Leaf symlink with symlinkFollow = false is rejected with Loop (NOFOLLOW_LINKS).
+            assertEquals(FsErrorCode.Loop, sub.openAt(PathFlags.NONE, "escape-link", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.Loop, sub.openAt(PathFlags.NONE, "nested/moved-ok", OpenFlags.NONE, DescriptorFlags.READ).errorOrNull())
+            assertEquals("parent-secret", Files.readString(sandboxDir.resolve("secret.txt")))
+        } finally {
+            sub.close()
+            root.close()
+        }
+    }
+
+    @Test
+    fun `WasiPathDescriptor handles openFlags exclusive and linkAt errors consistently`(@TempDir tempDir: Path) = runBlocking {
+        val sandboxDir = Files.createDirectories(tempDir.resolve("sandbox"))
+        Files.createDirectories(sandboxDir.resolve("dir"))
+        Files.writeString(sandboxDir.resolve("file.txt"), "data")
+
+        val root = WasiPathDescriptor.createRoot(sandboxDir, readOnly = false)
+        try {
+            // EXCLUSIVE without CREATE must return Invalid for existing file, existing dir, and missing entry.
+            assertEquals(FsErrorCode.Invalid, root.openAt(PathFlags.NONE, "file.txt", OpenFlags.EXCLUSIVE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.Invalid, root.openAt(PathFlags.NONE, "dir", OpenFlags.EXCLUSIVE, DescriptorFlags.READ).errorOrNull())
+            assertEquals(FsErrorCode.Invalid, root.openAt(PathFlags.NONE, "missing.txt", OpenFlags.EXCLUSIVE, DescriptorFlags.READ).errorOrNull())
+
+            // CREATE | EXCLUSIVE must return Exist for both existing directory and existing regular file.
+            assertEquals(FsErrorCode.Exist, root.openAt(PathFlags.NONE, "dir", OpenFlags.CREATE or OpenFlags.EXCLUSIVE, DescriptorFlags.WRITE).errorOrNull())
+            assertEquals(FsErrorCode.Exist, root.openAt(PathFlags.NONE, "file.txt", OpenFlags.CREATE or OpenFlags.EXCLUSIVE, DescriptorFlags.WRITE).errorOrNull())
+
+            // linkAt must reject directories with NotPermitted, missing sources with NoEntry, and link regular files.
+            assertEquals(FsErrorCode.NotPermitted, root.linkAt(PathFlags.NONE, "dir", root, "dir-link").errorOrNull())
+            assertEquals(FsErrorCode.NoEntry, root.linkAt(PathFlags.NONE, "missing.txt", root, "missing-link").errorOrNull())
+            assertEquals(WitResult.Ok(Unit), root.linkAt(PathFlags.NONE, "file.txt", root, "file-link.txt"))
+            assertEquals("data", Files.readString(sandboxDir.resolve("file-link.txt")))
+        } finally {
+            root.close()
+        }
+    }
+
+    @Test
+    fun `WasiMonotonicClock waitUntil loops and waitFor rounds sub-ms remainders without overflow`() = runBlocking {
+        val steps = longArrayOf(0L, 0L, 500_000L, 1_200_000L, 2_000_000L)
+        var idx = 0
+        val fakeClock = WasiMonotonicClock(nanoTime = {
+            val v = steps[idx.coerceAtMost(steps.lastIndex)]
+            if (idx < steps.lastIndex) idx++
+            v
+        })
+        fakeClock.waitUntil(2_000_000uL)
+        assertEquals(steps.lastIndex, idx)
+        assertTrue(fakeClock.now() >= 2_000_000uL)
+
+        // Real clock waitFor(1_900_000uL) rounds up to 2ms (not truncated to 1ms).
+        val realClock = WasiMonotonicClock()
+        val start = realClock.now()
+        realClock.waitFor(1_900_000uL)
+        val elapsed = realClock.now() - start
+        assertTrue(elapsed >= 1_500_000uL, "Expected rounded-up sleep, got ${elapsed}ns")
+
+        // Saturating duration must suspend rather than overflowing to negative delay.
+        val job = launch { realClock.waitFor(ULong.MAX_VALUE) }
+        delay(15L)
+        assertTrue(job.isActive)
+        job.cancel()
+        job.join()
+    }
+
+    @Test
+    fun `WasiStdout and WasiStderr serialize concurrent writes to a shared OutputStream`() = runBlocking {
+        val activeWriters = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        val collected = ByteArrayOutputStream()
+        val sharedOut = object : OutputStream() {
+            private fun enter(): Int {
+                val cur = activeWriters.incrementAndGet()
+                maxConcurrent.updateAndGet { prev -> maxOf(prev, cur) }
+                return cur
+            }
+            override fun write(b: Int) {
+                enter()
+                try {
+                    Thread.sleep(2)
+                    collected.write(b)
+                } finally {
+                    activeWriters.decrementAndGet()
+                }
+            }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                enter()
+                try {
+                    Thread.sleep(2)
+                    collected.write(b, off, len)
+                } finally {
+                    activeWriters.decrementAndGet()
+                }
+            }
+            override fun flush() {
+                enter()
+                try {
+                    collected.flush()
+                } finally {
+                    activeWriters.decrementAndGet()
+                }
+            }
+        }
+        val stdout = WasiStdout(sharedOut)
+        val stderr = WasiStderr(sharedOut)
+        val jobs = (0 until 12).map { i ->
+            val target = if (i % 2 == 0) stdout else stderr
+            val line = "MSG-$i\n".encodeToByteArray()
+            if (i % 2 == 0) {
+                (target as WasiStdout).writeViaStream(flowOf(line))
+            } else {
+                (target as WasiStderr).writeViaStream(flowOf(line))
+            }
+        }
+        jobs.forEach { assertEquals(WitResult.Ok(Unit), it.await()) }
+        assertEquals(1, maxConcurrent.get(), "Concurrent write/flush overlapped on shared OutputStream")
+        val lines = collected.toString(Charsets.UTF_8).lines().filter { it.isNotEmpty() }.sorted()
+        assertEquals((0 until 12).map { "MSG-$it" }.sorted(), lines)
+    }
+
+    @Test
+    fun `WasiPathDescriptor readViaStream reads full multi-chunk file intact`(@TempDir tempDir: Path) = runBlocking {
+        val sandboxDir = Files.createDirectories(tempDir.resolve("sandbox"))
+        val payload = ByteArray(65536 * 2 + 1234) { (it * 31 and 0xFF).toByte() }
+        Files.write(sandboxDir.resolve("multi.bin"), payload)
+        WasiPathDescriptor.createRoot(sandboxDir, readOnly = true).use { root ->
+            root.openAt(PathFlags.NONE, "multi.bin", OpenFlags.NONE, DescriptorFlags.READ).getOrThrow().use { file ->
+                val (stream, done) = file.readViaStream(0uL)
+                val chunks = stream.toList()
+                assertEquals(WitResult.Ok(Unit), done.await())
+                assertEquals(3, chunks.size)
+                assertEquals(65536, chunks[0].size)
+                assertEquals(65536, chunks[1].size)
+                assertEquals(1234, chunks[2].size)
+                val actual = chunks.fold(ByteArray(0)) { acc, c -> acc + c }
+                assertContentEquals(payload, actual)
+            }
+        }
     }
 }

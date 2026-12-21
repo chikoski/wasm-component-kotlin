@@ -8,6 +8,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -50,11 +51,12 @@ internal object SandboxPath {
             return WitResult.Err(ErrorCode.NotPermitted)
         }
         val stack = baseSegments.toMutableList()
+        val baseDepth = stack.size
         for (segment in subpath.split('/')) {
             when (segment) {
                 "", "." -> Unit
                 ".." -> {
-                    if (stack.isEmpty()) return WitResult.Err(ErrorCode.NotPermitted)
+                    if (stack.size <= baseDepth) return WitResult.Err(ErrorCode.NotPermitted)
                     stack.removeAt(stack.lastIndex)
                 }
                 else -> stack.add(segment)
@@ -154,13 +156,14 @@ internal object DescriptorStreamHelpers {
                     val toRead = remaining?.coerceAtMost(CHUNK_SIZE.toLong())?.toInt() ?: CHUNK_SIZE
                     val chunk = withContext(dispatcher) {
                         if (!channel.isOpen) throw ClosedChannelException()
-                        val buf = ByteBuffer.allocate(toRead)
+                        val backing = ByteArray(toRead)
+                        val buf = ByteBuffer.wrap(backing)
                         val read = channel.read(buf, baseOffset + pos)
                         if (read <= 0) {
                             null
                         } else {
                             pos += read
-                            buf.array().copyOf(read)
+                            if (read == backing.size) backing else backing.copyOf(read)
                         }
                     } ?: break
                     emit(chunk)
@@ -183,6 +186,7 @@ internal object DescriptorStreamHelpers {
         flags: DescriptorFlags,
         dispatcher: CoroutineDispatcher,
         nonSeekablePolicy: NonSeekableReadPolicy = NonSeekableReadPolicy.REJECT_NON_ZERO,
+        closeStream: Boolean = true,
     ): Tuple2<Flow<ByteArray>, Deferred<WitResult<Unit, ErrorCode>>> {
         val result = CompletableDeferred<WitResult<Unit, ErrorCode>>()
         val stream = flow {
@@ -226,7 +230,14 @@ internal object DescriptorStreamHelpers {
             } catch (t: Throwable) {
                 result.complete(WitResult.Err(WasiFsErrorMapper.map(t)))
             } finally {
-                runCatching { input?.close() }
+                if (closeStream) {
+                    val toClose = input
+                    if (toClose != null) {
+                        withContext(NonCancellable + dispatcher) {
+                            runCatching { toClose.close() }
+                        }
+                    }
+                }
             }
         }
         return Tuple2(stream, result)

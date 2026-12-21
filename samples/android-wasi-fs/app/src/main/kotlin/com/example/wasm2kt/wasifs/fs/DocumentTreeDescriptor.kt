@@ -8,9 +8,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import wasm2kt.wasi.Tuple2
 import wasm2kt.wasi.WitResult
 import wasm2kt.wasi.wasi.filesystem.types.Advice
@@ -87,6 +89,7 @@ class DocumentTreeDescriptor private constructor(
                         isDirectory = isDirectory,
                         flags = flags,
                         dispatcher = dispatcher,
+                        closeStream = false,
                     )
                 }
             }
@@ -359,51 +362,61 @@ class DocumentTreeDescriptor private constructor(
             is WitResult.Ok -> r.value
             is WitResult.Err -> return r
         }
-        return withContext(dispatcher) {
-            try {
-                if (resolved.isEmpty()) {
-                    return@withContext if (openFlags.create || openFlags.truncate || flags.write) {
-                        WitResult.Err(ErrorCode.IsDirectory)
-                    } else {
-                        WitResult.Ok(
-                            DocumentTreeDescriptor(
-                                backend, resolved, backend.rootNode().id, true, readOnlyMount, flags, null, dispatcher,
-                            ),
+        val openedHandle = AtomicReference<OpenedUriHandle?>(null)
+        return try {
+            withContext(dispatcher) {
+                try {
+                    if (resolved.isEmpty()) {
+                        return@withContext if (openFlags.create || openFlags.truncate || flags.write) {
+                            WitResult.Err(ErrorCode.IsDirectory)
+                        } else {
+                            WitResult.Ok(
+                                DocumentTreeDescriptor(
+                                    backend, resolved, backend.rootNode().id, true, readOnlyMount, flags, null, dispatcher,
+                                ),
+                            )
+                        }
+                    }
+                    val parent = resolveParentDir(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
+                    val name = resolved.last()
+                    val existing = backend.listChildren(parent.id).firstOrNull { it.name == name }
+                    if (existing != null && existing.isDirectory) {
+                        if (openFlags.create || openFlags.truncate || flags.write) {
+                            return@withContext WitResult.Err(ErrorCode.IsDirectory)
+                        }
+                        return@withContext WitResult.Ok(
+                            DocumentTreeDescriptor(backend, resolved, existing.id, true, readOnlyMount, flags, null, dispatcher),
                         )
                     }
-                }
-                val parent = resolveParentDir(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
-                val name = resolved.last()
-                val existing = backend.listChildren(parent.id).firstOrNull { it.name == name }
-                if (existing != null && existing.isDirectory) {
-                    if (openFlags.create || openFlags.truncate || flags.write) {
-                        return@withContext WitResult.Err(ErrorCode.IsDirectory)
+                    if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
+                        return@withContext WitResult.Err(
+                            if (existing != null) ErrorCode.NotDirectory else ErrorCode.NoEntry,
+                        )
                     }
-                    return@withContext WitResult.Ok(
-                        DocumentTreeDescriptor(backend, resolved, existing.id, true, readOnlyMount, flags, null, dispatcher),
+                    val target = if (existing == null) {
+                        if (!openFlags.create) return@withContext WitResult.Err(ErrorCode.NoEntry)
+                        backend.createFile(parent.id, name)
+                    } else {
+                        if (openFlags.create && openFlags.exclusive) return@withContext WitResult.Err(ErrorCode.Exist)
+                        existing
+                    }
+                    val opened = backend.openFile(target.id, write = flags.write || openFlags.truncate, truncate = openFlags.truncate)
+                    openedHandle.set(opened)
+                    ensureActive()
+                    WitResult.Ok(
+                        DocumentTreeDescriptor(backend, resolved, target.id, false, readOnlyMount, flags, opened, dispatcher),
                     )
+                } catch (e: CancellationException) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    throw e
+                } catch (t: Throwable) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    WitResult.Err(WasiFsErrorMapper.map(t))
                 }
-                if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
-                    return@withContext WitResult.Err(
-                        if (existing != null) ErrorCode.NotDirectory else ErrorCode.NoEntry,
-                    )
-                }
-                val target = if (existing == null) {
-                    if (!openFlags.create) return@withContext WitResult.Err(ErrorCode.NoEntry)
-                    backend.createFile(parent.id, name)
-                } else {
-                    if (openFlags.create && openFlags.exclusive) return@withContext WitResult.Err(ErrorCode.Exist)
-                    existing
-                }
-                val opened = backend.openFile(target.id, write = flags.write || openFlags.truncate, truncate = openFlags.truncate)
-                WitResult.Ok(
-                    DocumentTreeDescriptor(backend, resolved, target.id, false, readOnlyMount, flags, opened, dispatcher),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                WitResult.Err(WasiFsErrorMapper.map(t))
             }
+        } catch (e: CancellationException) {
+            runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+            throw e
         }
     }
 
