@@ -1,8 +1,8 @@
 # CLAUDE.md
 
 コーディングエージェント（Claude Code など）向けの作業メモです。
-人間向けの説明は [README.md](README.md) と [docs/index.md](docs/index.md)、ビルド・テスト手順と不変条件は [CONTRIBUTING.md](CONTRIBUTING.md) にまとめています。
-作業を始める前に、現状とやることは [docs/STATUS.md](docs/STATUS.md)、設計判断は [docs/adr/](docs/adr/README.md)、開発ルールは [CONTRIBUTING.md](CONTRIBUTING.md) を先に読んでください。
+人間向けの説明は [README.ja.md](README.ja.md) と [docs/index.md](docs/index.md)、ビルド・テスト手順と不変条件は [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) にまとめています。
+作業を始める前に、現状とやることは [docs/STATUS.md](docs/STATUS.md)、設計判断は [docs/adr/](docs/adr/README.md)、開発ルールは [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) を先に読んでください。
 
 ## プロジェクト
 
@@ -49,7 +49,7 @@ conformance/update.sh <commit>                 # 公式テストスイートを�
 ./gradlew :integration-tests:typedBridgeTest    # 型付きブリッジで同じ差分テスト（cargo で fixtures の型付きブリッジを作る。別の JVM）
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
 ./gradlew -p samples/android-wasi-fs :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
-# ART での確認（ヘッドレスエミュレーター、Android CLI）は samples/android/README.md を参照
+# ART での確認（ヘッドレスエミュレーター、Android CLI）は samples/android/README.ja.md を参照
 cargo build --release --manifest-path rust-bridge/Cargo.toml  # integration-tests に必要
 decomposer/build-wasm.sh                        # decomposer を変更したら必ず実行（dist を更新。再現可能ビルド）
 decomposer/regenerate-fixtures.sh               # 同上（runtime-chicory のテスト用分解結果を更新）

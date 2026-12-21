@@ -158,7 +158,7 @@ wasm2kt {
 
 ## 5. WASI 0.3 のホスト実装を利用する
 
-Chicory バックエンドでは `runtime-wasi` モジュールが WASI 0.3 の標準ホスト実装を提供します。対象パッケージは次の 4 つです。
+純 JVM バックエンド（`AOT` / `CHICORY`）では `runtime-wasi` モジュールが WASI 0.3 の標準ホスト実装を提供します。対象パッケージは次の 4 つです。
 
 * `wasi:random`
 * `wasi:clocks`

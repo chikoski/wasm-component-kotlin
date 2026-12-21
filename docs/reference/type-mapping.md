@@ -25,7 +25,7 @@
 | `record` / `variant` / `enum` / `flags` | `data class` / `sealed interface` / `enum class` / `@JvmInline value class` |
 | `resource`（コンポーネントが export） | `AutoCloseable` なクラス（ホストはハンドルを持つ） |
 | `resource`（コンポーネントが import。world 直下か import した interface） | ホストが実装する `interface`（`WitHostResource`）。constructor / static は、その interface（world 直下なら `Imports`）のメンバー |
-| `async func`（export） | `suspend fun`（Chicory のみ）。コンポーネントが返るまで中断し、呼び出し元のスレッドを使わない。同じセッションへの呼び出しは並行に進められ、コルーチンを取り消すとコンポーネントの task に取り消しが届く（[ADR-0019](../adr/0019-suspending-async-boundary.md)） |
+| `async func`（export） | `suspend fun`（純 JVM バックエンド）。コンポーネントが返るまで中断し、呼び出し元のスレッドを使わない。同じセッションへの呼び出しは並行に進められ、コルーチンを取り消すとコンポーネントの task に取り消しが届く（[ADR-0019](../adr/0019-suspending-async-boundary.md)） |
 | `async func`（import） | ホストが実装する `suspend fun`。待つ間もコンポーネントの他の task が進み、コンポーネントが subtask を取り消すとコルーチンが取り消される。ブロックする API は `withContext(Dispatchers.IO)` で包む。例外を投げるとトラップになる |
 | `future<T>` | `kotlinx.coroutines.Deferred<T>`。返された future は `await()` したときに読む。引数に渡した future は、コンポーネントが読むときに `await()` する |
 | `stream<T>` | `kotlinx.coroutines.flow.Flow<T>`（`stream<u8>` は `Flow<ByteArray>`）。返された stream は 1 回だけ collect でき、データを待つ間は中断し、途中でやめるとコンポーネント側に drop が伝わる。引数に渡した stream は、コンポーネントが読む速さに合わせて collect する |
