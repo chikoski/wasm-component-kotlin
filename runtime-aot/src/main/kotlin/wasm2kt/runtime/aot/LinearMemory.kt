@@ -437,6 +437,61 @@ class LinearMemory(
         }
 
         /**
+         * Reads a signed 16-bit little-endian value from [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 2)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun readI16SVerified(data: ByteArray, ea: Int): Int = readI16S(data, ea)
+
+        /**
+         * Reads an unsigned 16-bit little-endian value from [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 2)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun readI16UVerified(data: ByteArray, ea: Int): Int = readI16U(data, ea)
+
+        /**
+         * Reads a 32-bit little-endian value from [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 4)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun readI32Verified(data: ByteArray, ea: Int): Int = readI32LE(data, ea)
+
+        /**
+         * Reads a 64-bit little-endian value from [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 8)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun readI64Verified(data: ByteArray, ea: Int): Long = readI64LE(data, ea)
+
+        /**
+         * Writes a 16-bit little-endian value into [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 2)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun writeI16Verified(data: ByteArray, ea: Int, value: Int) {
+            writeI16LE(data, ea, value)
+        }
+
+        /**
+         * Writes a 32-bit little-endian value into [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 4)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun writeI32Verified(data: ByteArray, ea: Int, value: Int) {
+            writeI32LE(data, ea, value)
+        }
+
+        /**
+         * Writes a 64-bit little-endian value into [data] at [ea] without bounds checking.
+         * Callers must have validated `[ea, ea + 8)` against `LinearMemory.byteSize` beforehand.
+         */
+        @JvmStatic
+        fun writeI64Verified(data: ByteArray, ea: Int, value: Long) {
+            writeI64LE(data, ea, value)
+        }
+
+        /**
          * Reads a raw binary resource from a fixed classpath [resourcePath] without reflection or
          * `ServiceLoader`.
          */

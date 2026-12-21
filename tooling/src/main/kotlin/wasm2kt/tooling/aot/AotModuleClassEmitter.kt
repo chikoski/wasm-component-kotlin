@@ -47,6 +47,8 @@ internal data class ModuleEmissionResult(
  * `call_indirect` routers with two-level `tableswitch` / chunked splitting.
  */
 internal object AotModuleClassEmitter {
+    private const val FUNC_REF_HOST_INTERNAL = "${AotNames.FUNC_REF_INTERNAL}\$Host"
+
     fun emit(
         ir: IrModule,
         packageName: String,
@@ -642,6 +644,94 @@ internal object AotModuleClassEmitter {
         scratchStart: Int,
         instanceInternalName: String,
     ) {
+        val isPureNumeric = ft.params.none { AotNames.isRef(it) } && ft.results.none { AotNames.isRef(it) }
+        if (isPureNumeric) {
+            val rawPathLbl = LabelNode()
+            val boxedPathLbl = LabelNode()
+            // Fast path: FuncRef.Host or RawCallableCoreModule bypasses Object[] boxing and signature parsing.
+            insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+            insns.add(TypeInsnNode(Opcodes.INSTANCEOF, FUNC_REF_HOST_INTERNAL))
+            insns.add(JumpInsnNode(Opcodes.IFNE, rawPathLbl))
+            insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+            insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.FUNC_REF_INTERNAL, "getOwner", "()Ljava/lang/Object;", false))
+            insns.add(TypeInsnNode(Opcodes.INSTANCEOF, AotNames.RAW_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL))
+            insns.add(JumpInsnNode(Opcodes.IFEQ, boxedPathLbl))
+            insns.add(rawPathLbl)
+
+            val packedSlot = scratchStart
+            if (ft.params.isEmpty()) {
+                insns.add(FieldInsnNode(Opcodes.GETSTATIC, AotNames.DISPATCH_SUPPORT_INTERNAL, "EMPTY_LONGS", "[J"))
+                insns.add(VarInsnNode(Opcodes.ASTORE, packedSlot))
+            } else {
+                WasmBytecodeEmitter.pushInt(insns, ft.params.size)
+                insns.add(org.objectweb.asm.tree.IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_LONG))
+                insns.add(VarInsnNode(Opcodes.ASTORE, packedSlot))
+                for (i in 0 until directCount) {
+                    insns.add(VarInsnNode(Opcodes.ALOAD, packedSlot))
+                    WasmBytecodeEmitter.pushInt(insns, i)
+                    insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), paramSlots[i]))
+                    emitPackTypeToLong(insns, ft.params[i])
+                    insns.add(InsnNode(Opcodes.LASTORE))
+                }
+                if (directCount < ft.params.size) {
+                    val spillCounter = WasmBytecodeEmitter.TypeSlotCounters()
+                    for (i in directCount until ft.params.size) {
+                        val vt = ft.params[i]
+                        val sIdx = spillCounter.next(vt)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, packedSlot))
+                        WasmBytecodeEmitter.pushInt(insns, i)
+                        emitLoadSpillForBoxing(insns, instanceInternalName, instSlot, vt, sIdx)
+                        emitPackTypeToLong(insns, vt)
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                    }
+                }
+            }
+            insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+            insns.add(VarInsnNode(Opcodes.ALOAD, packedSlot))
+            WasmBytecodeEmitter.pushInt(insns, ft.results.size)
+            insns.add(
+                MethodInsnNode(
+                    Opcodes.INVOKESTATIC,
+                    AotNames.DISPATCH_SUPPORT_INTERNAL,
+                    "invokeExternalRaw",
+                    "(${AotNames.FUNC_REF_DESC}[JI)[J",
+                    false,
+                ),
+            )
+            when (ft.results.size) {
+                0 -> {
+                    insns.add(InsnNode(Opcodes.POP))
+                    insns.add(InsnNode(Opcodes.RETURN))
+                }
+                1 -> {
+                    insns.add(InsnNode(Opcodes.ICONST_0))
+                    insns.add(InsnNode(Opcodes.LALOAD))
+                    emitUnpackLongToType(insns, ft.results[0])
+                    insns.add(InsnNode(AotNames.returnOpcode(ft.results[0])))
+                }
+                else -> {
+                    val rawResSlot = scratchStart + 1
+                    insns.add(VarInsnNode(Opcodes.ASTORE, rawResSlot))
+                    val tupleClass = AotNames.multiValueInternalName(instanceInternalName, ft.results)
+                    val tupleSlot = scratchStart + 2
+                    insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "mv_${AotNames.multiValueKey(ft.results)}", "L$tupleClass;"))
+                    insns.add(VarInsnNode(Opcodes.ASTORE, tupleSlot))
+                    for (k in ft.results.indices) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, rawResSlot))
+                        WasmBytecodeEmitter.pushInt(insns, k)
+                        insns.add(InsnNode(Opcodes.LALOAD))
+                        emitUnpackLongToType(insns, ft.results[k])
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(ft.results[k])))
+                    }
+                    insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                    insns.add(InsnNode(Opcodes.ARETURN))
+                }
+            }
+            insns.add(boxedPathLbl)
+        }
+
         val argsArrSlot = scratchStart
         WasmBytecodeEmitter.pushInt(insns, ft.params.size)
         insns.add(TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"))

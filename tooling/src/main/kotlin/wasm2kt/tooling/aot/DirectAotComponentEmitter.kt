@@ -1114,11 +1114,29 @@ internal class DirectAotComponentEmitter(
                     out.addStatement("val %L = %T.checkLowerListLength(%L, %L)", byteLenVar, DirectCanonicalAbi::class, nVar, elemSize)
                     val ptrVar = fresh("listPtr")
                     out.addStatement("val %L = %L(%L, %L, %L)", ptrVar, allocFn, mem, planType.element.align, byteLenVar)
-                    val idxVar = fresh("i")
-                    out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
-                    val elemExpr = CodeBlock.of("%L[%L]", listVar, idxVar)
-                    emitStoreDynamicPtr(out, planType.element, listInfo.element, elemExpr, CodeBlock.of("%L + %L * %L", ptrVar, idxVar, elemSize), 0, ctx)
-                    out.endControlFlow()
+                    if (isFixedPod(planType.element)) {
+                        if (elemSize > 0) {
+                            val dataVar = fresh("data")
+                            val cursorVar = fresh("cursor")
+                            val idxVar = fresh("i")
+                            out.beginControlFlow("if (%L > 0)", nVar)
+                            out.addStatement("val %L = %L.backingArray()", dataVar, mem)
+                            out.addStatement("var %L = %L", cursorVar, ptrVar)
+                            val directCtx = ctx.copy(verifiedDataVar = dataVar)
+                            out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                            val elemExpr = CodeBlock.of("%L[%L]", listVar, idxVar)
+                            emitStore(out, planType.element, listInfo.element, elemExpr, cursorVar, 0, directCtx)
+                            out.addStatement("%L += %L", cursorVar, elemSize)
+                            out.endControlFlow()
+                            out.endControlFlow()
+                        }
+                    } else {
+                        val idxVar = fresh("i")
+                        out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                        val elemExpr = CodeBlock.of("%L[%L]", listVar, idxVar)
+                        emitStoreDynamicPtr(out, planType.element, listInfo.element, elemExpr, CodeBlock.of("%L + %L * %L", ptrVar, idxVar, elemSize), 0, ctx)
+                        out.endControlFlow()
+                    }
                     listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", nVar))
                 }
             }
@@ -1311,10 +1329,32 @@ internal class DirectAotComponentEmitter(
                     )
                     out.addStatement("val %L = ArrayList<%T>(%L)", outVar, listInfo.elementKotlinType, nVar)
                     val idxVar = fresh("i")
-                    out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
-                    val elemExpr = emitLoadDynamicPtr(out, planType.element, listInfo.element, CodeBlock.of("%L + %L * %L", ptrVar, idxVar, elemSize), 0, ctx)
-                    out.add("%L.add(", outVar).add(elemExpr).add(")\n")
-                    out.endControlFlow()
+                    if (isFixedPod(planType.element)) {
+                        if (elemSize > 0) {
+                            val dataVar = fresh("data")
+                            val cursorVar = fresh("cursor")
+                            out.beginControlFlow("if (%L > 0)", nVar)
+                            out.addStatement("val %L = %L.backingArray()", dataVar, mem)
+                            out.addStatement("var %L = %L", cursorVar, ptrVar)
+                            val directCtx = ctx.copy(verifiedDataVar = dataVar)
+                            out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                            val elemExpr = emitLoad(out, planType.element, listInfo.element, cursorVar, 0, directCtx)
+                            out.add("%L.add(", outVar).add(elemExpr).add(")\n")
+                            out.addStatement("%L += %L", cursorVar, elemSize)
+                            out.endControlFlow()
+                            out.endControlFlow()
+                        } else {
+                            out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                            val elemExpr = emitLoad(out, planType.element, listInfo.element, ptrVar, 0, ctx)
+                            out.add("%L.add(", outVar).add(elemExpr).add(")\n")
+                            out.endControlFlow()
+                        }
+                    } else {
+                        out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                        val elemExpr = emitLoadDynamicPtr(out, planType.element, listInfo.element, CodeBlock.of("%L + %L * %L", ptrVar, idxVar, elemSize), 0, ctx)
+                        out.add("%L.add(", outVar).add(elemExpr).add(")\n")
+                        out.endControlFlow()
+                    }
                     CodeBlock.of("%L", outVar)
                 }
             }
@@ -1509,6 +1549,79 @@ internal class DirectAotComponentEmitter(
     ) {
         val unwrapped = unwrapAst(astRef, ctx.exportCtx)
         val mem = ctx.requireMemory()
+        val dataVar = ctx.verifiedDataVar
+        if (dataVar != null) {
+            val ea = addrExpr(ptrExpr, offset)
+            when (planType) {
+                WitType.Bool -> out.add("%L[", dataVar).add(ea).add("] = %T.lowerBool(", DirectCanonicalAbi::class).add(expr).add(").toByte()\n")
+                WitType.S8, WitType.U8 -> out.add("%L[", dataVar).add(ea).add("] = (").add(expr).add(").toByte()\n")
+                WitType.S16, WitType.U16 -> out.add("%T.writeI16Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", (").add(expr).add(").toInt())\n")
+                WitType.S32, WitType.U32 -> out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", (").add(expr).add(").toInt())\n")
+                WitType.S64, WitType.U64 -> out.add("%T.writeI64Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", (").add(expr).add(").toLong())\n")
+                WitType.F32 -> out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", %T.lowerF32Bits(", DirectCanonicalAbi::class).add(expr).add("))\n")
+                WitType.F64 -> out.add("%T.writeI64Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", %T.lowerF64Bits(", DirectCanonicalAbi::class).add(expr).add("))\n")
+                WitType.Char -> out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", %T.lowerChar((", DirectCanonicalAbi::class).add(expr).add(").value))\n")
+                is WitType.Record -> {
+                    val recInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.RecordInfo
+                    if (recInfo.fields.isEmpty()) return
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    val v = fresh("rec")
+                    out.add("val %L = ", v).add(expr).add("\n")
+                    var rel = 0
+                    for (i in planType.fields.indices) {
+                        val ft = planType.fields[i].second
+                        rel = CanonicalAbi.alignTo(rel, ft.align)
+                        val f = recInfo.fields[i]
+                        emitStore(out, ft, f.type, CodeBlock.of("%L.%N", v, f.kotlinName), baseVar, offset + rel, ctx)
+                        rel += ft.size
+                    }
+                }
+                is WitType.Tuple -> {
+                    val tupleInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.TupleInfo
+                    if (tupleInfo.types.isEmpty()) return
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    val v = fresh("tup")
+                    out.add("val %L = ", v).add(expr).add("\n")
+                    var rel = 0
+                    for (i in planType.types.indices) {
+                        val et = planType.types[i]
+                        rel = CanonicalAbi.alignTo(rel, et.align)
+                        emitStore(out, et, tupleInfo.types[i], CodeBlock.of("%L.f%L", v, i), baseVar, offset + rel, ctx)
+                        rel += et.size
+                    }
+                }
+                is WitType.Flags -> {
+                    val flagsInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.FlagsInfo
+                    if (flagsInfo.flagCount == 0) return
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    val baseEa = addrExpr(CodeBlock.of("%L", baseVar), offset)
+                    if (!flagsInfo.useULong) {
+                        val rawVar = fresh("flags")
+                        out.add("val %L = %T.checkLowerFlags32((", rawVar, DirectCanonicalAbi::class)
+                            .add(expr).add(").raw.toInt(), %L)\n", flagsInfo.flagCount)
+                        when (planType.size) {
+                            1 -> out.add("%L[", dataVar).add(baseEa).add("] = %L.toByte()\n", rawVar)
+                            2 -> out.add("%T.writeI16Verified(%L, ", LinearMemory::class, dataVar).add(baseEa).add(", %L)\n", rawVar)
+                            else -> out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(baseEa).add(", %L)\n", rawVar)
+                        }
+                    } else if (flagsInfo.flagCount <= 64) {
+                        val rawVar = fresh("flags64")
+                        out.add("val %L = %T.checkLowerFlags64((", rawVar, DirectCanonicalAbi::class)
+                            .add(expr).add(").raw.toLong(), %L)\n", flagsInfo.flagCount)
+                        out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(baseEa).add(", %L.toInt())\n", rawVar)
+                        out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(addrExpr(CodeBlock.of("%L", baseVar), offset + 4)).add(", (%L ushr 32).toInt())\n", rawVar)
+                    } else {
+                        throw UnsupportedOperationException("Flags with >64 bits are not supported")
+                    }
+                }
+                is WitType.Variant -> {
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    emitStoreVariant(out, planType, unwrapped, expr, baseVar, offset, ctx)
+                }
+                else -> error("Non-POD type $planType reached verified backing-array store path")
+            }
+            return
+        }
         when (planType) {
             WitType.Bool -> out.add("%L.storeI32_8(", mem).add(ptrExpr).add(", %L, %T.lowerBool(", offset, DirectCanonicalAbi::class).add(expr).add("))\n")
             WitType.S8, WitType.U8 -> out.add("%L.storeI32_8(", mem).add(ptrExpr).add(", %L, (", offset).add(expr).add(").toInt())\n")
@@ -1608,6 +1721,16 @@ internal class DirectAotComponentEmitter(
         val mem = ctx.requireMemory()
         val info = model.typeCatalog.get((unwrappedAst as WitTypeRef.Id).index, ctx.exportCtx)
         fun writeDisc(discExpr: CodeBlock) {
+            val dataVar = ctx.verifiedDataVar
+            if (dataVar != null) {
+                val ea = addrExpr(CodeBlock.of("%L", basePtrVar), offset)
+                when (variant.discSize) {
+                    1 -> out.add("%L[", dataVar).add(ea).add("] = (").add(discExpr).add(").toByte()\n")
+                    2 -> out.add("%T.writeI16Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", ").add(discExpr).add(")\n")
+                    else -> out.add("%T.writeI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(", ").add(discExpr).add(")\n")
+                }
+                return
+            }
             when (variant.discSize) {
                 1 -> out.add("%L.storeI32_8(%L, %L, ", mem, basePtrVar, offset).add(discExpr).add(")\n")
                 2 -> out.add("%L.storeI32_16(%L, %L, ", mem, basePtrVar, offset).add(discExpr).add(")\n")
@@ -1692,6 +1815,96 @@ internal class DirectAotComponentEmitter(
     ): CodeBlock {
         val unwrapped = unwrapAst(astRef, ctx.exportCtx)
         val mem = ctx.requireMemory()
+        val dataVar = ctx.verifiedDataVar
+        if (dataVar != null) {
+            val ea = addrExpr(ptrExpr, offset)
+            return when (planType) {
+                WitType.Bool -> CodeBlock.builder().add("%T.liftBool(%L[", DirectCanonicalAbi::class, dataVar).add(ea).add("].toInt() and 0xFF)").build()
+                WitType.S8 -> CodeBlock.builder().add("%L[", dataVar).add(ea).add("]").build()
+                WitType.U8 -> CodeBlock.builder().add("%L[", dataVar).add(ea).add("].toUByte()").build()
+                WitType.S16 -> CodeBlock.builder().add("%T.readI16SVerified(%L, ", LinearMemory::class, dataVar).add(ea).add(").toShort()").build()
+                WitType.U16 -> CodeBlock.builder().add("%T.readI16UVerified(%L, ", LinearMemory::class, dataVar).add(ea).add(").toUShort()").build()
+                WitType.S32 -> CodeBlock.builder().add("%T.readI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(")").build()
+                WitType.U32 -> CodeBlock.builder().add("%T.readI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(").toUInt()").build()
+                WitType.S64 -> CodeBlock.builder().add("%T.readI64Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(")").build()
+                WitType.U64 -> CodeBlock.builder().add("%T.readI64Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(").toULong()").build()
+                WitType.F32 -> CodeBlock.builder().add("%T.liftF32Bits(%T.readI32Verified(%L, ", DirectCanonicalAbi::class, LinearMemory::class, dataVar).add(ea).add("))").build()
+                WitType.F64 -> CodeBlock.builder().add("%T.liftF64Bits(%T.readI64Verified(%L, ", DirectCanonicalAbi::class, LinearMemory::class, dataVar).add(ea).add("))").build()
+                WitType.Char -> CodeBlock.builder().add("%T(%T.liftChar(%T.readI32Verified(%L, ", codePointClass, DirectCanonicalAbi::class, LinearMemory::class, dataVar).add(ea).add(")))").build()
+                is WitType.Record -> {
+                    val recInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.RecordInfo
+                    if (recInfo.fields.isEmpty()) return CodeBlock.of("%T()", recInfo.className)
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    var rel = 0
+                    val args = planType.fields.indices.map { i ->
+                        val ft = planType.fields[i].second
+                        rel = CanonicalAbi.alignTo(rel, ft.align)
+                        val fv = fresh("fld")
+                        val expr = emitLoad(out, ft, recInfo.fields[i].type, baseVar, offset + rel, ctx)
+                        out.add("val %L = ", fv).add(expr).add("\n")
+                        rel += ft.size
+                        CodeBlock.of("%N = %L", recInfo.fields[i].kotlinName, fv)
+                    }
+                    CodeBlock.builder().add("%T(", recInfo.className).apply {
+                        args.forEachIndexed { idx, a ->
+                            if (idx > 0) add(", ")
+                            add(a)
+                        }
+                    }.add(")").build()
+                }
+                is WitType.Tuple -> {
+                    val tupleInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.TupleInfo
+                    if (tupleInfo.types.isEmpty()) return CodeBlock.of("%T()", tupleInfo.tupleClass)
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    var rel = 0
+                    val args = planType.types.indices.map { i ->
+                        val et = planType.types[i]
+                        rel = CanonicalAbi.alignTo(rel, et.align)
+                        val ev = fresh("tupEl")
+                        val expr = emitLoad(out, et, tupleInfo.types[i], baseVar, offset + rel, ctx)
+                        out.add("val %L = ", ev).add(expr).add("\n")
+                        rel += et.size
+                        CodeBlock.of("%L", ev)
+                    }
+                    CodeBlock.builder().add("%T(", tupleInfo.tupleClass).apply {
+                        args.forEachIndexed { idx, a ->
+                            if (idx > 0) add(", ")
+                            add(a)
+                        }
+                    }.add(")").build()
+                }
+                is WitType.Flags -> {
+                    val flagsInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.FlagsInfo
+                    if (flagsInfo.flagCount == 0) return CodeBlock.of("%T(0u)", flagsInfo.className)
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    val baseEa = addrExpr(CodeBlock.of("%L", baseVar), offset)
+                    if (!flagsInfo.useULong) {
+                        val rawRead = when (planType.size) {
+                            1 -> CodeBlock.builder().add("%L[", dataVar).add(baseEa).add("].toInt() and 0xFF").build()
+                            2 -> CodeBlock.builder().add("%T.readI16UVerified(%L, ", LinearMemory::class, dataVar).add(baseEa).add(")").build()
+                            else -> CodeBlock.builder().add("%T.readI32Verified(%L, ", LinearMemory::class, dataVar).add(baseEa).add(")").build()
+                        }
+                        CodeBlock.builder()
+                            .add("%T(%T.maskLiftFlags32(", flagsInfo.className, DirectCanonicalAbi::class)
+                            .add(rawRead).add(", %L).toUInt())", flagsInfo.flagCount)
+                            .build()
+                    } else if (flagsInfo.flagCount <= 64) {
+                        val rawVar = fresh("flags64")
+                        out.add("val %L = ((%T.readI32Verified(%L, ", rawVar, LinearMemory::class, dataVar).add(baseEa)
+                            .add(").toLong() and 0xFFFF_FFFFL) or (%T.readI32Verified(%L, ", LinearMemory::class, dataVar)
+                            .add(addrExpr(CodeBlock.of("%L", baseVar), offset + 4)).add(").toLong() shl 32))\n")
+                        CodeBlock.of("%T(%T.maskLiftFlags64(%L, %L).toULong())", flagsInfo.className, DirectCanonicalAbi::class, rawVar, flagsInfo.flagCount)
+                    } else {
+                        throw UnsupportedOperationException("Flags with >64 bits are not supported")
+                    }
+                }
+                is WitType.Variant -> {
+                    val baseVar = ensurePtrVar(out, ptrExpr)
+                    emitLoadVariant(out, planType, unwrapped, baseVar, offset, ctx)
+                }
+                else -> error("Non-POD type $planType reached verified backing-array load path")
+            }
+        }
         return when (planType) {
             WitType.Bool -> CodeBlock.builder().add("%T.liftBool(%L.loadI32_8u(", DirectCanonicalAbi::class, mem).add(ptrExpr).add(", %L))", offset).build()
             WitType.S8 -> CodeBlock.builder().add("%L.loadI32_8s(", mem).add(ptrExpr).add(", %L).toByte()", offset).build()
@@ -1805,10 +2018,20 @@ internal class DirectAotComponentEmitter(
     ): CodeBlock {
         val mem = ctx.requireMemory()
         val info = model.typeCatalog.get((unwrappedAst as WitTypeRef.Id).index, ctx.exportCtx)
-        val readDisc = when (variant.discSize) {
-            1 -> CodeBlock.of("%L.loadI32_8u(%L, %L)", mem, basePtrVar, offset)
-            2 -> CodeBlock.of("%L.loadI32_16u(%L, %L)", mem, basePtrVar, offset)
-            else -> CodeBlock.of("%L.loadI32(%L, %L)", mem, basePtrVar, offset)
+        val readDisc = if (ctx.verifiedDataVar != null) {
+            val dataVar = ctx.verifiedDataVar
+            val ea = addrExpr(CodeBlock.of("%L", basePtrVar), offset)
+            when (variant.discSize) {
+                1 -> CodeBlock.builder().add("%L[", dataVar).add(ea).add("].toInt() and 0xFF").build()
+                2 -> CodeBlock.builder().add("%T.readI16UVerified(%L, ", LinearMemory::class, dataVar).add(ea).add(")").build()
+                else -> CodeBlock.builder().add("%T.readI32Verified(%L, ", LinearMemory::class, dataVar).add(ea).add(")").build()
+            }
+        } else {
+            when (variant.discSize) {
+                1 -> CodeBlock.of("%L.loadI32_8u(%L, %L)", mem, basePtrVar, offset)
+                2 -> CodeBlock.of("%L.loadI32_16u(%L, %L)", mem, basePtrVar, offset)
+                else -> CodeBlock.of("%L.loadI32(%L, %L)", mem, basePtrVar, offset)
+            }
         }
         val discCheck = CodeBlock.builder()
             .add("%T.checkLiftDiscriminant(", DirectCanonicalAbi::class)
@@ -1978,9 +2201,37 @@ internal class DirectAotComponentEmitter(
         val exportCtx: Boolean,
         val cxVar: String?,
         val movedGuestCollector: (ClassName, String) -> Unit,
+        val verifiedDataVar: String? = null,
     ) {
         fun requireMemory(): String = memExpr ?: error("Function requires linear memory but canonical options specify none")
         fun requireReallocIndex(): Int = reallocIndex ?: error("Function requires cabi_realloc but canonical options specify none")
+    }
+
+    private fun addrExpr(ptrExpr: CodeBlock, offset: Int): CodeBlock =
+        if (offset == 0) ptrExpr else CodeBlock.builder().add(ptrExpr).add(" + %L", offset).build()
+
+    private fun isFixedPod(t: WitType): Boolean = when (t) {
+        WitType.Bool,
+        WitType.S8, WitType.U8,
+        WitType.S16, WitType.U16,
+        WitType.S32, WitType.U32,
+        WitType.S64, WitType.U64,
+        WitType.F32, WitType.F64,
+        WitType.Char,
+        is WitType.Flags,
+        -> true
+        is WitType.Record -> t.fields.all { isFixedPod(it.second) }
+        is WitType.Tuple -> t.types.all(::isFixedPod)
+        is WitType.Variant -> t.cases.all { (_, payload) -> payload == null || isFixedPod(payload) }
+        WitType.Str,
+        is WitType.ListOf,
+        is WitType.Own,
+        is WitType.Borrow,
+        is WitType.Stream,
+        is WitType.Future,
+        WitType.ErrorContext,
+        is WitType.Unsupported,
+        -> false
     }
 
     private fun ensurePtrVar(out: CodeBlock.Builder, ptrExpr: CodeBlock): String {

@@ -3,6 +3,7 @@
 package wasm2kt.runtime.aot
 
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Contract implemented by each generated `CoreNInstance` class so cross-module `call_indirect` can
@@ -29,6 +30,19 @@ interface RawCallableCoreModule : CoreModuleInstance {
  */
 @InternalWasm2KtApi
 object AotDispatchSupport {
+    @JvmField
+    val EMPTY_LONGS: LongArray = LongArray(0)
+
+    private val EMPTY_BYTES: ByteArray = ByteArray(0)
+    private val EMPTY_OBJECTS: Array<Any?> = emptyArray()
+
+    private class ParsedSignature(
+        val paramCodes: ByteArray,
+        val resultCodes: ByteArray,
+    )
+
+    private val signatureCache = ConcurrentHashMap<String, ParsedSignature>()
+
     @JvmStatic
     fun invokeExternal(ref: FuncRef, args: Array<Any?>): Array<Any?>? = when (ref) {
         is FuncRef.Core -> {
@@ -39,45 +53,165 @@ object AotDispatchSupport {
         is FuncRef.Host -> invokeHost(ref, args)
     }
 
+    /**
+     * Dispatches a foreign core module function or [HostTrampoline] using flat `LongArray` ABI
+     * values, bypassing `Object[]` boxing and signature string parsing for [FuncRef.Host] and
+     * [RawCallableCoreModule] targets.
+     */
+    @JvmStatic
+    fun invokeExternalRaw(ref: FuncRef, args: LongArray): LongArray? = when (ref) {
+        is FuncRef.Host -> ref.trampoline.call(args)
+        is FuncRef.Core -> when (val owner = ref.owner) {
+            is RawCallableCoreModule -> owner.invokeRaw(ref.funcIndex, args)
+            is CoreModuleInstance -> invokeCoreViaIndirect(owner, ref.funcIndex, ref.signature, args)
+            else -> error("Invalid core function owner ${ref.owner.javaClass.name}")
+        }
+    }
+
+    /**
+     * Dispatches via [invokeExternalRaw] and validates the returned result count against
+     * [expectedResults].
+     */
+    @JvmStatic
+    fun invokeExternalRaw(ref: FuncRef, args: LongArray, expectedResults: Int): LongArray? {
+        val rawResults = invokeExternalRaw(ref, args)
+        if (expectedResults == 0) return null
+        if (rawResults == null || rawResults.size != expectedResults) {
+            val kind = if (ref is FuncRef.Host) "host" else "core"
+            error("Indirect $kind call result count mismatch for signature '${ref.signature}'")
+        }
+        return rawResults
+    }
+
     private fun invokeHost(ref: FuncRef.Host, args: Array<Any?>): Array<Any?>? {
         val sig = ref.signature
-        val closeParen = sig.indexOf(')')
-        if (closeParen < 1) error("Malformed FuncRef signature '$sig'")
-        val paramCodes = sig.substring(1, closeParen)
-        val resultCodes = sig.substring(closeParen + 1)
-        if (args.size != paramCodes.length) {
-            error("Indirect host call argument count mismatch: expected ${paramCodes.length}, got ${args.size}")
+        val parsed = parseSignature(sig)
+        val paramCodes = parsed.paramCodes
+        val resultCodes = parsed.resultCodes
+        if (args.size != paramCodes.size) {
+            error("Indirect host call argument count mismatch: expected ${paramCodes.size}, got ${args.size}")
         }
-        val packed = LongArray(paramCodes.length)
-        for (i in paramCodes.indices) {
-            packed[i] = when (paramCodes[i]) {
-                'I' -> (args[i] as Int).toLong()
-                'J' -> args[i] as Long
-                'F' -> java.lang.Float.floatToRawIntBits(args[i] as Float).toLong()
-                'D' -> java.lang.Double.doubleToRawLongBits(args[i] as Double)
-                'R', 'E' -> {
-                    if (args[i] == null) 0L
-                    else error("HostTrampoline cannot marshal non-null reference arguments for signature '$sig'")
+        val packed = if (paramCodes.isEmpty()) {
+            EMPTY_LONGS
+        } else {
+            LongArray(paramCodes.size).also { out ->
+                for (i in paramCodes.indices) {
+                    out[i] = when (paramCodes[i].toInt().toChar()) {
+                        'I' -> (args[i] as Int).toLong()
+                        'J' -> args[i] as Long
+                        'F' -> java.lang.Float.floatToRawIntBits(args[i] as Float).toLong()
+                        'D' -> java.lang.Double.doubleToRawLongBits(args[i] as Double)
+                        'R', 'E' -> {
+                            if (args[i] == null) 0L
+                            else error("HostTrampoline cannot marshal non-null reference arguments for signature '$sig'")
+                        }
+                        else -> error("Unsupported parameter signature code '${paramCodes[i].toInt().toChar()}' in '$sig'")
+                    }
                 }
-                else -> error("Unsupported parameter signature code '${paramCodes[i]}' in '$sig'")
             }
         }
         val rawResults = ref.trampoline.call(packed)
-        if (resultCodes == "V" || resultCodes.isEmpty()) return null
-        if (rawResults == null || rawResults.size != resultCodes.length) {
+        if (resultCodes.isEmpty()) return null
+        if (rawResults == null || rawResults.size != resultCodes.size) {
             error("Indirect host call result count mismatch for signature '$sig'")
         }
-        val out = arrayOfNulls<Any?>(resultCodes.length)
+        val out = arrayOfNulls<Any?>(resultCodes.size)
         for (i in resultCodes.indices) {
-            out[i] = when (resultCodes[i]) {
+            out[i] = when (resultCodes[i].toInt().toChar()) {
                 'I' -> rawResults[i].toInt()
                 'J' -> rawResults[i]
                 'F' -> java.lang.Float.intBitsToFloat(rawResults[i].toInt())
                 'D' -> java.lang.Double.longBitsToDouble(rawResults[i])
                 'R', 'E' -> if (rawResults[i] == 0L) null else error("HostTrampoline cannot return non-null references")
-                else -> error("Unsupported result signature code '${resultCodes[i]}' in '$sig'")
+                else -> error("Unsupported result signature code '${resultCodes[i].toInt().toChar()}' in '$sig'")
             }
         }
         return out
     }
+
+    private fun invokeCoreViaIndirect(
+        owner: CoreModuleInstance,
+        funcIndex: Int,
+        sig: String,
+        args: LongArray,
+    ): LongArray? {
+        val parsed = parseSignature(sig)
+        val paramCodes = parsed.paramCodes
+        val resultCodes = parsed.resultCodes
+        if (args.size != paramCodes.size) {
+            error("Indirect core call argument count mismatch: expected ${paramCodes.size}, got ${args.size}")
+        }
+        val objArgs = if (paramCodes.isEmpty()) {
+            EMPTY_OBJECTS
+        } else {
+            arrayOfNulls<Any?>(paramCodes.size).also { out ->
+                for (i in paramCodes.indices) {
+                    out[i] = when (paramCodes[i].toInt().toChar()) {
+                        'I' -> args[i].toInt()
+                        'J' -> args[i]
+                        'F' -> java.lang.Float.intBitsToFloat(args[i].toInt())
+                        'D' -> java.lang.Double.longBitsToDouble(args[i])
+                        'R', 'E' -> if (args[i] == 0L) null else error("Cannot marshal non-null reference arguments across LongArray boundary for signature '$sig'")
+                        else -> error("Unsupported parameter signature code '${paramCodes[i].toInt().toChar()}' in '$sig'")
+                    }
+                }
+            }
+        }
+        val res = owner.invokeIndirect(funcIndex, objArgs)
+        if (resultCodes.isEmpty()) return null
+        if (res == null || res.size != resultCodes.size) {
+            error("Indirect core call result count mismatch for signature '$sig'")
+        }
+        val out = LongArray(resultCodes.size)
+        for (i in resultCodes.indices) {
+            out[i] = when (resultCodes[i].toInt().toChar()) {
+                'I' -> (res[i] as Int).toLong()
+                'J' -> res[i] as Long
+                'F' -> java.lang.Float.floatToRawIntBits(res[i] as Float).toLong()
+                'D' -> java.lang.Double.doubleToRawLongBits(res[i] as Double)
+                'R', 'E' -> if (res[i] == null) 0L else error("Cannot marshal non-null reference results across LongArray boundary for signature '$sig'")
+                else -> error("Unsupported result signature code '${resultCodes[i].toInt().toChar()}' in '$sig'")
+            }
+        }
+        return out
+    }
+
+    private fun parseSignature(sig: String): ParsedSignature {
+        signatureCache[sig]?.let { return it }
+        val closeParen = sig.indexOf(')')
+        if (sig.isEmpty() || sig[0] != '(' || closeParen < 1) {
+            error("Malformed FuncRef signature '$sig'")
+        }
+        val paramLen = closeParen - 1
+        val paramCodes = if (paramLen == 0) {
+            EMPTY_BYTES
+        } else {
+            ByteArray(paramLen) { i ->
+                val c = sig[1 + i]
+                if (!isSupportedCode(c)) {
+                    error("Unsupported parameter signature code '$c' in '$sig'")
+                }
+                c.code.toByte()
+            }
+        }
+        val resStart = closeParen + 1
+        val resLen = sig.length - resStart
+        val resultCodes = if (resLen == 0 || (resLen == 1 && sig[resStart] == 'V')) {
+            EMPTY_BYTES
+        } else {
+            ByteArray(resLen) { i ->
+                val c = sig[resStart + i]
+                if (!isSupportedCode(c)) {
+                    error("Unsupported result signature code '$c' in '$sig'")
+                }
+                c.code.toByte()
+            }
+        }
+        val parsed = ParsedSignature(paramCodes, resultCodes)
+        signatureCache.putIfAbsent(sig, parsed)
+        return parsed
+    }
+
+    private fun isSupportedCode(c: Char): Boolean =
+        c == 'I' || c == 'J' || c == 'F' || c == 'D' || c == 'R' || c == 'E'
 }
