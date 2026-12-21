@@ -8,7 +8,11 @@ plugins {
 
 android {
     namespace = "com.example.wasm2kt.wasifs"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.example.wasm2kt.wasifs"
