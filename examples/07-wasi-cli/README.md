@@ -1,40 +1,42 @@
-# Example 07: WASI 0.3 CLI とファイルシステムの読み書き
+# Example 07: WASI 0.3 CLI and Filesystem I/O
 
-標準の `wasi:cli/run@0.3.0` をエクスポートする WASI 0.3 コンポーネントを Pure JVM 上で実行するサンプルです。コマンドライン引数、環境変数、標準入力、マウントしたディレクトリへのファイル読み書きを組み合わせます。
+> [日本語](README.ja.md)
 
-## 対象となる WIT 定義
+Runs a WASI 0.3 component exporting `wasi:cli/run@0.3.0` on pure JVM, combining CLI arguments, environment variables, stdin, and file read/write inside a mounted directory.
 
-[wasi-cli.wit](../../fixtures/wasi-cli.wit) は、`wasi:cli` と `wasi:filesystem` の各インターフェースをインポートし、`wasi:cli/run@0.3.0` をエクスポートします。コンポーネント内のプログラムは第 1 引数を入力ファイルパス、第 2 引数を出力ファイルパスとして解釈します。
+## WIT Definition
 
-プリオープンされた `/work` ディレクトリから入力ファイルを読み込みます。空行を除いた各行に環境変数 `TAG` の値と行番号を付与します。標準入力にデータがある場合は末尾へコメント行を追加し、出力ファイルへ書き出します。最後に処理件数を標準出力へ報告します。
+[wasi-cli.wit](../../fixtures/wasi-cli.wit) imports `wasi:cli` and `wasi:filesystem` interfaces and exports `wasi:cli/run@0.3.0`. The program treats the first argument as an input file path and the second as an output file path.
 
-## Gradle の設定
+It reads the input file from preopened `/work`, prefixes each non-empty line with the `TAG` environment variable and line number, appends stdin data as a comment footer if present, writes the output file, and prints the processed line count to stdout.
 
-[build.gradle.kts](build.gradle.kts) では `wasm2kt` 拡張ブロックで `addWasiDependency.set(true)` を指定しています。この設定により `runtime-wasi` ライブラリが依存関係へ自動追加されます。また、`runtime-wasi` が持つ WASI インターフェースマニフェストが検出され、WASI 型やホストバインディングの重複生成がスキップされます。
+## Gradle Configuration
 
-[Main.kt](Main.kt) で設定している WASI 0.3 ホスト機能は次のとおりです。
+[build.gradle.kts](build.gradle.kts) sets `addWasiDependency.set(true)` in the `wasm2kt` block, automatically adding `runtime-wasi`. Its bundled interface manifest is detected automatically so WASI types and host bindings are not regenerated.
 
-- コマンドライン引数の受け渡し
-- 環境変数マップの構成
-- 文字列からの標準入力ストリーム供給
-- 標準出力と標準エラーのバッファリング
-- 読み書き可能なディレクトリのマウント
-- 終了コードの正規化
+WASI 0.3 host features configured in [Main.kt](Main.kt):
 
-ホストコードでは `wasi03Imports` ビルダを使って CLI 環境を構築しています。`stdin` に文字列を直接渡せるオーバーロードを使用し、UTF-8 バイト列への変換を省略しています。`mounts` ブロック内では `readWrite` を指定し、一時作業ディレクトリをゲスト側の `/work` へ公開しています。
+- Passing command-line arguments
+- Configuring environment variables
+- Feeding stdin from a string
+- Buffering stdout and stderr
+- Mounting a read-write directory
+- Normalizing the exit code
 
-セッション実行部は `runWasiCommand` と `withSessionBlocking` を組み合わせて記述しています。`withSessionBlocking` がセッションとコルーチンスコープの中で `run` を実行し、`runWasiCommand` が戻り値の `WitResultValue` から終了コードを判定します。`run` が `Ok` を返せば `0`、`Err` を返せば `1` に変換されます。ゲストが `wasi:cli/exit` を呼び出して `WasiExitException` を送出した場合はその終了コードを取り出します。
+The host builds the CLI environment with `wasi03Imports`, using the string overload for `stdin` and `readWrite` inside `mounts` to expose a temporary directory as `/work`.
 
-## 実行手順
+Execution combines `runWasiCommand` and `withSessionBlocking`: `withSessionBlocking` runs `run` inside a session and coroutine scope, while `runWasiCommand` maps `WitResultValue` (`Ok` → `0`, `Err` → `1`) or extracts the code if the guest exits via `wasi:cli/exit` (`WasiExitException`).
 
-ビルドを行う前に、`fixtures/wasi-cli.wasm` をサンプルディレクトリ直下へ `wasi-cli.wasm` としてコピーしてください。
+## Running
+
+Copy `fixtures/wasi-cli.wasm` into this directory as `wasi-cli.wasm` before running:
 
 ```bash
 cp ../../fixtures/wasi-cli.wasm .
 ./gradlew run
 ```
 
-実行に成功すると、標準出力に次の結果が表示されます。
+Expected output:
 
 ```text
 exitCode = 0

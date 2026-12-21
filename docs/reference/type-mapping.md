@@ -1,5 +1,7 @@
 # WIT 型マッピングと DSL リファレンス
 
+> [English](../en/reference/type-mapping.md)
+
 このドキュメントでは、`wasm2kt` が WIT（WebAssembly Interface Type）の各要素をどのように Kotlin コードへ変換するかを定義します。
 決定の経緯は [ADR-0006](../adr/0006-type-mapping.md)、[ADR-0011](../adr/0011-qualified-interface-keys.md)、[ADR-0012](../adr/0012-world-at-package-top-level.md) にあります。
 

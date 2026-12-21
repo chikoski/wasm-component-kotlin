@@ -1,94 +1,96 @@
 # Contributing to `wasm2kt`
 
-`wasm2kt` の開発環境・ビルドとテストの手順・開発時のルールをまとめています。
-外部からのプルリクエストは受け付けておらず、本ファイルはコラボレーター向けの開発メモとして維持しています。
-プロジェクトの現在の状態と優先課題は [docs/STATUS.md](docs/STATUS.md)、設計判断の理由は [docs/adr/](docs/adr/README.md)、全体構造は [docs/explanation/architecture.md](docs/explanation/architecture.md) を参照してください。
+> [日本語](CONTRIBUTING.ja.md)
 
-## 1. 必要なツール
+This document summarizes the development environment, build and test commands, and implementation invariants for `wasm2kt`.
+External pull requests are not accepted; this file is maintained as a development note for collaborators.
+For current project status and priorities see [docs/STATUS.md](docs/STATUS.md) (Japanese), for design rationale see [docs/adr/](docs/adr/README.md) (Japanese), and for the overall structure see [docs/en/explanation/architecture.md](docs/en/explanation/architecture.md).
 
-* JDK 21 を使用します。Gradle デーモンは `gradle/gradle-daemon-jvm.properties` の指定により JDK 21 で起動します。Gradle が JDK 21 を見つけられない場合は、`~/.gradle/gradle.properties` に `org.gradle.java.installations.paths=<JDK 21 のパス>` を追加してください
-* **Rust ツールチェーン (`1.97.0`)**: `rust-bridge/rust-toolchain.toml` と `decomposer/rust-toolchain.toml` で同じバージョンに固定されています
-* **`wasm-tools` (`1.258.0`)**: `integration-tests` の実行に必要です（`WASM_TOOLS_BIN`、`~/.cargo/bin`、または `PATH` から探索します）
+## 1. Required Tools
+
+* JDK 21: The Gradle daemon launches on JDK 21 via `gradle/gradle-daemon-jvm.properties`. If Gradle cannot locate JDK 21, add `org.gradle.java.installations.paths=<path to JDK 21>` to `~/.gradle/gradle.properties`.
+* **Rust toolchain (`1.97.0`)**: Pinned to the same version in `rust-bridge/rust-toolchain.toml` and `decomposer/rust-toolchain.toml`.
+* **`wasm-tools` (`1.258.0`)**: Required to run `integration-tests` (searched in `WASM_TOOLS_BIN`, `~/.cargo/bin`, or `PATH`).
   ```bash
   cargo install wasm-tools --version 1.258.0 --locked
   ```
 * Android SDK
 
-`gradle-plugin` の `functionalTest` を含む `./gradlew check` と `samples/android` のビルドには、Android SDK Platform 35 と `ANDROID_HOME` 環境変数が必要です。`samples/android` 単体のビルドでは `local.properties` の `sdk.dir` 指定にも対応しています。
+`./gradlew check` (which includes `gradle-plugin`'s `functionalTest`) and building `samples/android` require Android SDK Platform 35 and the `ANDROID_HOME` environment variable. Building `samples/android` standalone also supports `sdk.dir` in `local.properties`.
 
-## 2. よく使うコマンド
+## 2. Common Commands
 
 ```bash
-# Rust 製の汎用 Wasmtime ブリッジのビルド（integration-tests の前に必要）
+# Build the generic Rust Wasmtime bridge (required before integration-tests)
 cargo build --release --manifest-path rust-bridge/Cargo.toml
 
-# テストの実行
-./gradlew test                                  # 全モジュールのユニットテスト + integration-tests
-./gradlew check -x :integration-tests:test      # integration-tests 以外の全体検査（animalsniffer と functionalTest を含む）
-./gradlew :integration-tests:prTest             # PR 向けの既定統合テスト（AOT 全体 + Chicory async/fromDirectory）
-./gradlew :integration-tests:chicorySyncTest    # Chicory 同期スイート（ChicoryDifferential と Conformance sync）
-./gradlew :runtime-aot:test                     # AOT ランタイム単体テスト
-./gradlew :runtime-chicory:test                 # Chicory バックエンド単体テスト
-./gradlew :integration-tests:typedBridgeTest    # 型付きブリッジでの差分テスト（cargo でビルドして別 JVM で実行）
+# Run tests
+./gradlew test                                  # Unit tests across all modules + integration-tests
+./gradlew check -x :integration-tests:test      # All checks except integration-tests (includes animalsniffer and functionalTest)
+./gradlew :integration-tests:prTest             # Default PR integration suite (full AOT + Chicory async/fromDirectory)
+./gradlew :integration-tests:chicorySyncTest    # Chicory sync suite (ChicoryDifferential and Conformance sync)
+./gradlew :runtime-aot:test                     # AOT runtime unit tests
+./gradlew :runtime-chicory:test                 # Chicory backend unit tests
+./gradlew :integration-tests:typedBridgeTest    # Differential tests using the typed bridge (builds via cargo, runs in separate JVM)
 
-# Android サンプルのテスト・ビルド
+# Test and build the Android sample
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
-# エミュレーター（ART）での connectedAndroidTest 手順は samples/android/README.md を参照
+# See samples/android/README.md for running connectedAndroidTest on an emulator (ART)
 
-# decomposer を変更したとき（両方とも実行してコミットに含める）
-decomposer/build-wasm.sh                        # dist/wasm2kt-decompose.wasm を更新（再現可能ビルド）
-decomposer/regenerate-fixtures.sh               # runtime-chicory のテスト用分解結果を再生成
+# After modifying decomposer (run both and commit the outputs)
+decomposer/build-wasm.sh                        # Rebuilds dist/wasm2kt-decompose.wasm (reproducible build)
+decomposer/regenerate-fixtures.sh               # Regenerates decomposed test fixtures for runtime-chicory
 
-# Rust コードの検査
+# Rust checks
 cargo clippy --manifest-path rust-bridge/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path rust-bridge/Cargo.toml
 cargo clippy --manifest-path decomposer/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path decomposer/Cargo.toml
 
-# 差分ミューテーション検査用の cargo-mutants 実行
-# 新規ファイルがある場合は先に git add -N で追跡予定へ加えます
+# Differential mutation testing with cargo-mutants
+# If there are new files, mark them intent-to-add with `git add -N` first
 mkdir -p .tmp
 git diff --no-ext-diff --no-color --relative=rust-bridge "$(git merge-base origin/main HEAD)" > .tmp/mutants-rust-bridge.diff
 cargo mutants --manifest-path rust-bridge/Cargo.toml --workspace --in-diff .tmp/mutants-rust-bridge.diff -o .tmp/mutants-rust-bridge
 git diff --no-ext-diff --no-color --relative=decomposer "$(git merge-base origin/main HEAD)" > .tmp/mutants-decomposer.diff
 WASM2KT_FIXTURES="$(pwd)/fixtures" cargo mutants --manifest-path decomposer/Cargo.toml --in-diff .tmp/mutants-decomposer.diff -o .tmp/mutants-decomposer
 
-# ベンチマーク（詳細は docs/explanation/performance.md）
+# Benchmarks (see docs/en/explanation/performance.md)
 ./gradlew -Pwasm2kt.bench :benchmarks:bench
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped
 
-# Kotlin モジュール向けの試験的な Pitest 実行（#167 フェーズ 1）
+# Experimental Pitest run for Kotlin modules (#167 Phase 1)
 ./gradlew :runtime-api:pitest
 ```
 
-`rust-bridge` と `decomposer` にはそれぞれ `.cargo/mutants.toml` を配置しています。FFI と JNI のエントリポイント群および `main` 関数を除外しつつ、変更差分の境界検査強度を確認できます。`cargo-mutants` が未インストールの環境では差分検査を省略して通常の検証へ進めます。固定のミューテーションスコアによる失敗ゲートは設けません。生き残った変異体はコードレビュー時のテスト補強判断に用います。
+Both `rust-bridge` and `decomposer` include a `.cargo/mutants.toml` that excludes FFI/JNI entrypoints and `main` functions while checking boundary-condition test strength on changed lines. If `cargo-mutants` is not installed, differential mutation testing is skipped and normal verification proceeds. There is no fixed mutation score gate; surviving mutants are used during code review to decide where tests should be strengthened.
 
-Kotlin 側では、`:runtime-api` の純粋な同期クラス群に限定して Pitest を試験導入しています。`./gradlew :runtime-api:pitest` を実行すると `runtime-api/build/reports/pitest/` に HTML と XML のレポートが出力されます。`:runtime-api:check` には組み込んでおらず、スコア閾値による失敗ゲートも設けていません。計測結果と等価変異体の分析は [docs/notes/kotlin-pitest-phase1-evaluation.md](docs/notes/kotlin-pitest-phase1-evaluation.md) にまとめています。
+On the Kotlin side, Pitest is piloted on the pure synchronous classes in `:runtime-api`. Running `./gradlew :runtime-api:pitest` writes HTML and XML reports to `runtime-api/build/reports/pitest/`. It is not wired into `:runtime-api:check` and has no score threshold gate. Measurements and equivalent-mutant analysis are recorded in [docs/notes/kotlin-pitest-phase1-evaluation.md](docs/notes/kotlin-pitest-phase1-evaluation.md) (Japanese).
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は `jvm`・`decomposer`・`native`・`android`・`emulator` の 5 ジョブで構成されています。`decomposer` ジョブは、同梱の `dist/wasm2kt-decompose.wasm` とテスト用の分解結果が最新でない場合に失敗します。
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) consists of 5 jobs: `jvm`, `decomposer`, `native`, `android`, and `emulator`. The `decomposer` job fails if the bundled `dist/wasm2kt-decompose.wasm` or decomposed test fixtures are stale.
 
-### CI の Chicory スイート分岐と週次実行の失敗対処
+### Chicory Suite Split in CI and Handling Weekly Failures
 
-`native` ジョブでは、PR ごとに `:integration-tests:prTest` と `:integration-tests:typedBridgeTest` を必須で実行します。`prTest` には AOT バックエンドのテスト全般に加えて、`Chicory` の非同期実行と `ChicoryComponent.fromDirectory` 経路の最小検証を含めています。一方、`ChicoryDifferentialTest`、`ChicoryDifferentialJniTest`、および `ConformanceTest` の `values` と `resources` スイートは `:integration-tests:chicorySyncTest` へ分離しました。これらは `runtime-chicory/`、`runtime-canonical/`、`decomposer/`、および `integration-tests/` などに変更がある PR でのみ実行し、あわせて `main` への push と週次スケジュールで全件実行します。
+In the `native` job, every PR runs `:integration-tests:prTest` and `:integration-tests:typedBridgeTest`. `prTest` covers the full AOT backend suite plus minimal checks for `Chicory` async execution and `ChicoryComponent.fromDirectory`. Meanwhile, `ChicoryDifferentialTest`, `ChicoryDifferentialJniTest`, and the `values` and `resources` suites of `ConformanceTest` are split into `:integration-tests:chicorySyncTest`. These run only on PRs touching paths such as `runtime-chicory/`, `runtime-canonical/`, `decomposer/`, and `integration-tests/`, as well as on every push to `main` and on the weekly schedule.
 
-週次スケジュール実行などで `chicorySyncTest` が失敗した場合は、まず直近に `main` へ統合された PR の差分を確認し、`runtime-canonical`、`decomposer`、`runtime-wasmtime`、および公式適合スイートのどの変更に起因するか切り分けます。ローカルでは汎用ブリッジをビルドした上で `./gradlew :integration-tests:chicorySyncTest` を単体実行して再現します。修正は切り分けた原因に対する独立のパッチまたは差し戻し PR として提出し、`test` や `prTest` を緩和して回避しません。
+If `chicorySyncTest` fails on a weekly scheduled run, inspect the diff of recent PRs merged to `main` to isolate whether the regression came from `runtime-canonical`, `decomposer`, `runtime-wasmtime`, or an update to the official conformance suite. Reproduce locally by building the generic bridge and running `./gradlew :integration-tests:chicorySyncTest`. Fix the root cause with a dedicated patch or revert PR; never relax `test` or `prTest` to work around a failure.
 
-## 3. 守ること（設計・実装の不変条件）
+## 3. Invariants (Design and Implementation Rules)
 
-* **JVM 17 と Android API 26 の維持**: `runtime-api`、`runtime-canonical`、`runtime-aot`、`runtime-chicory`、および `runtime-wasi` には JVM 17 を超える API や `java.lang.foreign` を持ち込まないでください。また Android API 26 に存在しない API も使えません（`./gradlew check` の `animalsnifferMain` で検査されます）
-* **`plan.json` のバージョン**: `plan.json` のスキーマを変更するときは、`decomposer/src/main.rs` の `PLAN_VERSION` と `ComponentPlan.SUPPORTED_VERSION` を同時に上げ、`decomposer/build-wasm.sh` と `decomposer/regenerate-fixtures.sh` を実行してください
-* **Wasmtime の LTS 固定**: `decomposer` の `wasmtime-environ` と `rust-bridge` の `wasmtime` は、同じ LTS の同じパッチ版（現在は `=48.0.11`）に揃えます（[ADR-0010](docs/adr/0010-wasmtime-lts.md)）
-* **Gradle プラグインのクラスローダー分離**: `gradle-plugin` では設定時（configuration time）に `tooling` のクラスや Kotlin Gradle Plugin の型を直接参照しないでください（[ADR-0004](docs/adr/0004-isolated-tooling-classloader.md)）
-* **両バックエンドの整合性**:
-  * 値のバイナリ形式（`WitWriter` / `WitReader`）、関数名の解決、ホスト import のキーは `AOT`、`CHICORY`、および `Wasmtime` で揃えます（[ADR-0011](docs/adr/0011-qualified-interface-keys.md)、[ADR-0015](docs/adr/0015-binary-value-boundary.md)）。Chicory 側の挙動を変えたら `chicorySyncTest` と `prTest` を通してください。[ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md) に基づく既定 `AOT` バックエンドの同期コンポーネントでは、エクスポートとワールドローカルなホスト import に `DirectCanonicalAbi` と静的直接結合を使用し、`with` 指定の外部ライブラリ interface のみ `AotMappedImportBridge` で `Linker` へ中継します。非同期コンポーネントでは `AotComponentBackend` と `:runtime-canonical` の共有 `AsyncAbi` を使用します。いずれの経路でも ADR-0011 のキー規則、ADR-0007 のトラップと poison、および ADR-0008 の資源寿命規則は維持します
-  * 汎用ブリッジと型付きブリッジは `rust-bridge/core` の `export_bridge!` で同じ C ABI / JNI を公開します。`core` または `TypedBridge.kt` を変更したら `typedBridgeTest` を通してください（[ADR-0016](docs/adr/0016-typed-bridge-from-wit-json.md)）
-  * Canonical ABI の検査は仕様の `trap_if` に従います。ゲスト起因の違反は `ComponentTrapException`（インスタンスを poison）、ホスト側の引数エラーは `IllegalArgumentException` / `IllegalStateException`（poison しない）とし、ゲストのコードを動かす箇所は `guest { }` で囲みます（[ADR-0007](docs/adr/0007-canonical-abi-validation.md)）
-  * async と WASI 0.3 は既定の `AOT` バックエンドおよびオプトアウト用の `CHICORY` バックエンドでサポートし、Wasmtime バックエンドは同期機能の参照実装として維持します（[ADR-0005](docs/adr/0005-async-and-wasi03-chicory-only.md)、[ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md) Phase 3、[ADR-0024](docs/adr/0024-default-backend-and-chicory-role.md)）
+* **Maintain JVM 17 and Android API 26 compatibility**: Do not introduce APIs newer than JVM 17 or `java.lang.foreign` into `runtime-api`, `runtime-canonical`, `runtime-aot`, `runtime-chicory`, or `runtime-wasi`. Do not use APIs absent from Android API 26 (checked by `animalsnifferMain` during `./gradlew check`).
+* **`plan.json` versioning**: When changing the `plan.json` schema, bump `PLAN_VERSION` in `decomposer/src/main.rs` and `ComponentPlan.SUPPORTED_VERSION` together, then run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`.
+* **Pinned Wasmtime LTS**: Keep `wasmtime-environ` in `decomposer` and `wasmtime` in `rust-bridge` pinned to the exact same LTS patch release (currently `=48.0.11`; [ADR-0010](docs/adr/0010-wasmtime-lts.md), Japanese).
+* **Gradle plugin classloader isolation**: In `gradle-plugin`, do not reference `tooling` classes or Kotlin Gradle Plugin types directly at configuration time ([ADR-0004](docs/adr/0004-isolated-tooling-classloader.md), Japanese).
+* **Consistency across backends**:
+  * Keep the binary value format (`WitWriter` / `WitReader`), function name resolution, and host import keys aligned across `AOT`, `CHICORY`, and `Wasmtime` ([ADR-0011](docs/adr/0011-qualified-interface-keys.md), [ADR-0015](docs/adr/0015-binary-value-boundary.md), Japanese). After changing Chicory behavior, run `chicorySyncTest` and `prTest`. For synchronous components on the default `AOT` backend ([ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md), Japanese), exports and world-local host imports use `DirectCanonicalAbi` with static direct binding; only external library interfaces mapped with `with` go through `AotMappedImportBridge` to `Linker`. Async components use `AotComponentBackend` and the shared `AsyncAbi` in `:runtime-canonical`. Every path preserves the key rules from ADR-0011, trap and poison semantics from ADR-0007, and resource lifetime rules from ADR-0008.
+  * Both the generic bridge and typed bridges expose the same C ABI / JNI surface via `export_bridge!` in `rust-bridge/core`. Run `typedBridgeTest` after modifying `core` or `TypedBridge.kt` ([ADR-0016](docs/adr/0016-typed-bridge-from-wit-json.md), Japanese).
+  * Canonical ABI validation follows `trap_if` in the spec. Guest-caused violations throw `ComponentTrapException` (and poison the instance). Host argument errors throw `IllegalArgumentException` / `IllegalStateException` (without poisoning). Wrap guest execution in `guest { }` ([ADR-0007](docs/adr/0007-canonical-abi-validation.md), Japanese).
+  * Async and WASI 0.3 are supported on the default `AOT` backend and opt-out `CHICORY` backend, while the Wasmtime backend is maintained as the reference implementation for synchronous features ([ADR-0005](docs/adr/0005-async-and-wasi03-chicory-only.md), [ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md) Phase 3, [ADR-0024](docs/adr/0024-default-backend-and-chicory-role.md), Japanese).
 
-## 4. コミット・PR・ドキュメントの更新
+## 4. Commits, PRs, and Documentation Updates
 
-* コミットメッセージは Conventional Commits 形式（`feat(scope): ...`、`fix(scope): ...`、破壊的変更は `!` を付与）で書き、本文に背景と理由を記載してください
-* 作業は GitHub Issues（優先度ラベル `P0` / `P1` / `P2`、分野ラベル `area:*`）で管理します。コミットや PR では `#番号` で関連 Issue を参照してください
-* プロジェクトの現状が変わったら [docs/STATUS.md](docs/STATUS.md) を、破壊的変更や主要な変更があれば [CHANGELOG.md](CHANGELOG.md) を更新し、重要な設計判断を行った場合は [docs/adr/](docs/adr/README.md) に新しい ADR を追加してください
+* Write commit messages using Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, add `!` for breaking changes) and explain context and reasoning in the body.
+* Track work with GitHub Issues (priority labels `P0` / `P1` / `P2`, area labels `area:*`). Reference related issues with `#number` in commits and PRs.
+* Update [docs/STATUS.md](docs/STATUS.md) (Japanese) when project status changes, [CHANGELOG.md](CHANGELOG.md) for breaking or major changes, and add a new ADR under [docs/adr/](docs/adr/README.md) (Japanese) for significant design decisions.
 
-PR を作成する際は [.github/pull_request_template.md](.github/pull_request_template.md) を使用します。関連する Issue 番号やドキュメントの更新有無をテンプレートの項目に沿って確認してください。変更箇所に応じたテストも実行し、テンプレートのチェックリストで確認します。
+Use [.github/pull_request_template.md](.github/pull_request_template.md) when opening PRs. Verify related issue numbers and documentation updates against the template checklist, and run the tests corresponding to your changes.

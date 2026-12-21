@@ -1,5 +1,7 @@
 # CLI リファレンス (`wasm2kt`)
 
+> [English](../en/reference/cli.md)
+
 `wasm2kt` CLI は、ビルドのステップごとに 2 つのサブコマンドを提供します。
 
 * `wasm2kt generate`（サブコマンドを省略した場合の既定）: `.wit` / `.wasm` / JSON AST から Kotlin のバインディングを生成する

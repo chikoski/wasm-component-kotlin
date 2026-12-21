@@ -1,15 +1,17 @@
 # Examples
 
-`wasm-component-kotlin` の機能別サンプルコード一覧です。すべての `examples/*/Main.kt` は CI でバインディング生成・コンパイル・実行が検証されています。
+> [日本語](README.ja.md)
 
-| ディレクトリ | 概要 | バックエンド / ビルド手段 |
+Feature-by-feature sample code for `wasm-component-kotlin`. Every `examples/*/Main.kt` is built, compiled, and executed in CI.
+
+| Directory | Summary | Backend / Build |
 |---|---|---|
-| [01-arithmetic](01-arithmetic/README.md) | 最小構成の四則演算コンポーネントの呼び出し | Wasmtime (FFM) / CLI |
-| [02-host-imports](02-host-imports/README.md) | ホスト関数のインポート（`Imports` / `imports(...)`）とコールバック | Wasmtime (FFM) / CLI |
-| [03-counter-resource](03-counter-resource/README.md) | `resource` のライフサイクル管理（`use` / `borrow` / `own`） | Wasmtime (FFM) / CLI |
-| [04-algebraic-types-and-mock](04-algebraic-types-and-mock/README.md) | 代数的データ型（`record`, `variant`, `flags`, `option`, `result`）と `InMemoryWasmtimeSession` による単体テスト | `InMemoryWasmtimeSession` |
-| [05-aot-gradle-plugin](05-aot-gradle-plugin/README.md) | `io.github.wasm2kt` Gradle プラグインによる `.wasm` 分解・AOT コンパイルと Pure JVM 実行 | AOT (Pure JVM) / Gradle プラグイン |
-| [06-async-streams](06-async-streams/README.md) | 非同期ホストインポート、双方向 `stream`、`future` を組み合わせたパイプライン実行 | AOT / Kotlin Coroutines |
-| [07-wasi-cli](07-wasi-cli/README.md) | 標準 `wasi:cli/run` コンポーネントによる引数・環境変数・標準入力・ファイル読み書きの実行 | AOT / WASI 0.3 |
+| [01-arithmetic](01-arithmetic/README.md) | Calling a minimal arithmetic component | Wasmtime (FFM) / CLI |
+| [02-host-imports](02-host-imports/README.md) | Host function imports (`Imports` / `imports(...)`) and callbacks | Wasmtime (FFM) / CLI |
+| [03-counter-resource](03-counter-resource/README.md) | `resource` lifecycle management (`use` / `borrow` / `own`) | Wasmtime (FFM) / CLI |
+| [04-algebraic-types-and-mock](04-algebraic-types-and-mock/README.md) | Algebraic data types (`record`, `variant`, `flags`, `option`, `result`) and unit testing with `InMemoryWasmtimeSession` | `InMemoryWasmtimeSession` |
+| [05-aot-gradle-plugin](05-aot-gradle-plugin/README.md) | `.wasm` decomposition, AOT compilation, and pure-JVM execution via the `io.github.wasm2kt` Gradle plugin | AOT (Pure JVM) / Gradle plugin |
+| [06-async-streams](06-async-streams/README.md) | Pipeline combining async host imports, bidirectional `stream`, and `future` | AOT / Kotlin Coroutines |
+| [07-wasi-cli](07-wasi-cli/README.md) | Standard `wasi:cli/run` component with args, env vars, stdin, and file I/O | AOT / WASI 0.3 |
 
-Android アプリへの組み込みサンプルは [samples/android](../samples/android/README.md) と [samples/android-wasi-fs](../samples/android-wasi-fs/README.md) を参照してください。
+For Android app samples, see [samples/android](../samples/android/README.md) and [samples/android-wasi-fs](../samples/android-wasi-fs/README.md).

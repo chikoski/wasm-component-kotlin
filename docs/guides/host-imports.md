@@ -1,5 +1,7 @@
 # ホスト import と interface の共有
 
+> [English](../en/guides/host-imports.md)
+
 このガイドでは、コンポーネントが import する関数・interface・ホスト定義 `resource` を Kotlin 側で実装して渡す方法と、複数の world やライブラリ間で interface の型を共有する方法を説明します。
 
 ## 1. ホスト import の実装と `imports(...)`

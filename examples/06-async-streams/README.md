@@ -1,10 +1,12 @@
-# Example 06: 非同期処理とストリームのパイプライン実行
+# Example 06: Async Pipeline and Streams
 
-WIT の `async func`、`stream`、`future` を組み合わせたコンポーネントを Pure JVM 上で実行するサンプルです。ホスト側で中断可能な関数を提供し、双方向のストリームと結果の future を Kotlin Coroutines として扱います。
+> [日本語](README.ja.md)
 
-## 対象となる WIT 定義
+Runs a component combining WIT `async func`, `stream`, and `future` on pure JVM, providing suspending host imports and consuming bidirectional streams and result futures with Kotlin Coroutines.
 
-[async-pipeline.wit](../../fixtures/async-pipeline.wit) では、ホストが実装する `enricher` インターフェースと、3 つの非同期関数を定義しています。`produce-numbers` は数値列のストリームを返します。`process-items` は文字列ストリームを受け取り、ホスト側の非同期関数を呼び出しながら変換後ストリームと処理件数の future を返します。`sum-stream` は数値ストリームを受け取って総和を返します。
+## WIT Definition
+
+[async-pipeline.wit](../../fixtures/async-pipeline.wit) defines the host-implemented `enricher` interface and three async exports: `produce-numbers` returns a stream of integers; `process-items` accepts a stream of strings, calls the async host function, and returns a transformed stream alongside a future of the processed count; `sum-stream` consumes a stream of integers and returns their sum.
 
 ```wit
 package example:async-pipeline@0.1.0;
@@ -22,32 +24,32 @@ world async-pipeline {
 }
 ```
 
-## Gradle の設定
+## Gradle Configuration
 
-[build.gradle.kts](build.gradle.kts) では `io.github.wasm2kt` プラグインを適用し、`async-pipeline` コンポーネントを登録しています。プラグインが `wasm2ktCompileAsyncPipeline` タスクとバインディング生成タスクを自動構成します。生成された `AsyncPipelineComponent` とサポートコードは既定の `AOT` バックエンドである `runtime-aot` 上で動作するため、ネイティブライブラリは不要です。
+[build.gradle.kts](build.gradle.kts) applies `io.github.wasm2kt` and registers `async-pipeline`, automatically wiring `wasm2ktCompileAsyncPipeline` and binding generation. The generated `AsyncPipelineComponent` and support code run on the default `AOT` backend (`runtime-aot`) with no native libraries.
 
-このプロジェクトに含まれる主要な機能は次のとおりです。
+Key features demonstrated:
 
-- ホストの `suspend fun` インポート実装
-- `withSessionBlocking` によるブロッキング実行
-- `Flow` による双方向ストリームの送受信
-- `Deferred` による `future` 値の非同期待機
-- `async` を用いたストリームと future の並行消費
+- Host `suspend fun` import implementation
+- Blocking execution via `withSessionBlocking`
+- Bidirectional `stream` transfer with `Flow`
+- Awaiting `future` values with `Deferred`
+- Concurrent consumption of a stream and future using `async`
 
-ホストの実装では、`Enricher.formatItem` が `suspend fun` として生成されます。サンプル内の [Main.kt](Main.kt) では `delay` を挟んで非同期処理を行い、結果を返却しています。
+`Enricher.formatItem` is generated as a `suspend fun`; [Main.kt](Main.kt) calls `delay` before returning the formatted string.
 
-コンポーネントが返す `stream` は `kotlinx.coroutines.flow.Flow` に、`future` は `kotlinx.coroutines.Deferred` に写像されます。`withSessionBlocking` はセッションをコンテキストに置き、`CoroutineScope` をレシーバとしてブロックを実行します。`processItems` が返す `Pair` のうち、`Flow` をすべて収集するとゲスト側の書き込みが完了し、対となる `Deferred` も解決します。両者を `async` による別々のコルーチンで並行に消費することで、デッドロックを避けて完了を待機できます。
+Returned `stream`s map to `kotlinx.coroutines.flow.Flow` and `future`s map to `kotlinx.coroutines.Deferred`. `withSessionBlocking` places the session in context and runs the block with a `CoroutineScope` receiver. For the `Pair` returned by `processItems`, collecting the `Flow` completes guest writes and resolves the paired `Deferred`; consuming both concurrently in separate `async` coroutines avoids deadlocks.
 
-## 実行手順
+## Running
 
-ビルドを行う前に、`fixtures/async-pipeline.wasm` をサンプルディレクトリ直下へ `async-pipeline.wasm` としてコピーしてください。
+Copy `fixtures/async-pipeline.wasm` into this directory as `async-pipeline.wasm` before running:
 
 ```bash
 cp ../../fixtures/async-pipeline.wasm .
 ./gradlew run
 ```
 
-実行に成功すると、標準出力に次の結果が表示されます。
+Expected output:
 
 ```text
 numbers = [10, 11, 12, 13], doubledSum = 92, count = 3, formatted = [#1:ALPHA, #2:BETA, #3:GAMMA]

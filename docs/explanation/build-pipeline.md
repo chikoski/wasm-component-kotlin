@@ -1,5 +1,7 @@
 # ビルドの順序
 
+> [English](../en/explanation/build-pipeline.md)
+
 このドキュメントでは、Gradle プラグインと CLI におけるビルド時の成果物と実行順序を説明します。
 
 ## 1. 成果物と使用時期

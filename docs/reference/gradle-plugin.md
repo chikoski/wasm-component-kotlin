@@ -1,5 +1,7 @@
 # Gradle プラグイン リファレンス (`io.github.wasm2kt`)
 
+> [English](../en/reference/gradle-plugin.md)
+
 `io.github.wasm2kt` は、`.wasm` コンポーネントをビルド時に分解・コンパイルし、Kotlin バインディングを生成する Gradle プラグインです。
 Kotlin/JVM と Android のアプリケーションおよびライブラリプロジェクトに対応しています。バックエンドは `AOT` が既定で、`backend` プロパティにより `CHICORY` へ切り替えられます。
 

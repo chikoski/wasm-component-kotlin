@@ -1,5 +1,7 @@
 # 機能の対応表
 
+> [English](../en/reference/feature-support.md)
+
 WIT・Canonical ABI・Component Model の各機能について、バックエンド別の対応状況を示します。
 
 ## 1. WIT の型と関数
