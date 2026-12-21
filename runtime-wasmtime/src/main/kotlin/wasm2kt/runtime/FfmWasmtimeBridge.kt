@@ -93,6 +93,11 @@ class FfmWasmtimeBridge private constructor(
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
     )
 
+    // extern "C" fn wasm2kt_alloc_bytes_uninit(len: usize) -> *mut u8 (optional fast path without zero-fill)
+    val allocBytesUninitHandle: MethodHandle? = lookup.find("wasm2kt_alloc_bytes_uninit")
+        .map { linker.downcallHandle(it, FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)) }
+        .orElse(null)
+
     // extern "C" fn wasm2kt_free_bytes(ptr: *mut u8, len: usize)
     val freeBytesHandle: MethodHandle = linker.downcallHandle(
         lookup.find("wasm2kt_free_bytes").orElseThrow(),
@@ -411,9 +416,11 @@ class FfmWasmtimeBridge private constructor(
         return linker.upcallStub(callbackMethodHandle, descriptor, sessionArena)
     }
 
-    /** Copies [bytes] into memory allocated by the bridge (`wasm2kt_alloc_bytes`), which Rust frees. */
+    /** Copies [bytes] into memory allocated by the bridge (`wasm2kt_alloc_bytes_uninit` / `wasm2kt_alloc_bytes`), which Rust frees. */
     private fun allocateNativeResponse(bytes: ByteArray, size: Int): MemorySegment {
-        val ptr = allocBytesHandle.invokeExact(size.toLong()) as MemorySegment
+        require(size in 0..bytes.size) { "Invalid response size $size for buffer of length ${bytes.size}" }
+        val alloc = allocBytesUninitHandle ?: allocBytesHandle
+        val ptr = alloc.invokeExact(size.toLong()) as MemorySegment
         check(ptr != MemorySegment.NULL) { "Could not allocate $size bytes for a host import response" }
         MemorySegment.copy(bytes, 0, ptr.reinterpret(size.toLong()), ValueLayout.JAVA_BYTE, 0L, size)
         return ptr

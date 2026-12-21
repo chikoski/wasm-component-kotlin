@@ -90,6 +90,7 @@ class HostResourceTableModelTest {
 
         fun take(rep: Int, type: Class<*>): Result<TrackedRes> = runCatching {
             val e = entries[rep] ?: throw IllegalStateException("Unknown rep $rep")
+            check(e.owned) { "Host resource rep $rep is lent, not owned" }
             if (!type.isInstance(e.resource)) throw IllegalStateException("Wrong type")
             forget(rep)
             e.resource
@@ -97,6 +98,7 @@ class HostResourceTableModelTest {
 
         fun drop(rep: Int): Result<Unit> = runCatching {
             val e = entries[rep] ?: throw IllegalStateException("Unknown rep $rep")
+            check(e.owned) { "Host resource rep $rep is lent, not owned" }
             forget(rep)
             closedCounts[e.resource] = (closedCounts[e.resource] ?: 0) + 1
         }

@@ -1529,14 +1529,47 @@ class WitToKotlinPoetConverter(
 
         if (aotDirectMode) return builder.build()
 
-        val writeTo = FunSpec.builder("writeTo")
-            .addKdoc(WRITE_TO_KDOC)
-            .addParameter("writer", witWriterClass)
-        localVarCounter = 0
-        for (field in fields) {
-            writeTo.addCode(buildWrite(field.type, CodeBlock.of("this.%N", NamingConventions.toCamelCase(field.name)), "writer"))
+        val tracksMoved = fields.any { containsOwnedGuestResource(it.type) }
+        if (tracksMoved) {
+            builder.addFunction(
+                FunSpec.builder("writeTo")
+                    .addKdoc(WRITE_TO_KDOC)
+                    .addParameter("writer", witWriterClass)
+                    .addStatement("writeTo(writer, null)")
+                    .build(),
+            )
+            val writeToInternal = FunSpec.builder("writeTo")
+                .addModifiers(KModifier.INTERNAL)
+                .addParameter("writer", witWriterClass)
+                .addParameter(
+                    "__moved",
+                    ClassName("kotlin.collections", "MutableList")
+                        .parameterizedBy(LambdaTypeName.get(returnType = UNIT))
+                        .copy(nullable = true),
+                )
+            localVarCounter = 0
+            for (field in fields) {
+                writeToInternal.addCode(
+                    buildWrite(
+                        field.type,
+                        CodeBlock.of("this.%N", NamingConventions.toCamelCase(field.name)),
+                        "writer",
+                        movedVar = "__moved",
+                        movedVarNullable = true,
+                    ),
+                )
+            }
+            builder.addFunction(writeToInternal.build())
+        } else {
+            val writeTo = FunSpec.builder("writeTo")
+                .addKdoc(WRITE_TO_KDOC)
+                .addParameter("writer", witWriterClass)
+            localVarCounter = 0
+            for (field in fields) {
+                writeTo.addCode(buildWrite(field.type, CodeBlock.of("this.%N", NamingConventions.toCamelCase(field.name)), "writer"))
+            }
+            builder.addFunction(writeTo.build())
         }
-        builder.addFunction(writeTo.build())
 
         val hasResourceFields = fields.any { containsGuestResource(it.type) }
         val sessionExpr = if (hasResourceFields) CodeBlock.of("session") else null
@@ -1602,6 +1635,9 @@ class WitToKotlinPoetConverter(
         docs: WitDocs?,
         selfClassName: ClassName,
     ): TypeSpec {
+        require(flags.size <= 64) {
+            "Flags type '$name' defines ${flags.size} flags; more than 64 flags are not supported"
+        }
         val useULong = flags.size > 32
         val backingType = if (useULong) U_LONG else U_INT
         val zeroLiteral = if (useULong) "0uL" else "0u"
@@ -1660,8 +1696,9 @@ class WitToKotlinPoetConverter(
         }
 
         if (!aotDirectMode) {
-            // Canonical ABI widths: u8 / u16 / u32 words (ADR-0015).
+            // Canonical ABI widths: 0 bytes when empty, u8 / u16 / u32 words otherwise (ADR-0015).
             val (writeCode, readExpr) = when {
+                flags.isEmpty() -> "" to "0u"
                 flags.size <= 8 -> "writer.byte(raw.toInt())" to "(reader.byte().toUInt() and 0xFFu)"
                 flags.size <= 16 -> "writer.short(raw.toInt())" to "(reader.short().toUInt() and 0xFFFFu)"
                 flags.size <= 32 -> "writer.int(raw.toInt())" to "reader.int().toUInt()"
@@ -1680,7 +1717,7 @@ class WitToKotlinPoetConverter(
                 FunSpec.builder("writeTo")
                     .addKdoc(WRITE_TO_KDOC)
                     .addParameter("writer", witWriterClass)
-                    .addCode(writeCode.split("\n").joinToString("") { "$it\n" })
+                    .apply { if (writeCode.isNotEmpty()) addCode(writeCode.split("\n").joinToString("") { "$it\n" }) }
                     .build(),
             )
         }
@@ -1724,7 +1761,9 @@ class WitToKotlinPoetConverter(
             candidate
         }
 
-        val writeTo = CodeBlock.builder().beginControlFlow("when (this)")
+        val tracksMoved = cases.any { c -> c.type?.let { containsOwnedGuestResource(it) } ?: false }
+        val subjectExpr = if (tracksMoved) "value" else "this"
+        val writeTo = CodeBlock.builder().beginControlFlow("when ($subjectExpr)")
         localVarCounter = 0
         cases.forEachIndexed { index, case ->
             val caseName = caseNames[index]
@@ -1755,19 +1794,37 @@ class WitToKotlinPoetConverter(
                 builder.addType(classBuilder.build())
                 writeTo.beginControlFlow("is %N ->", caseName)
                 writeTo.addStatement("%L", discriminantWrite(cases.size, "writer", "$index"))
-                writeTo.add(buildWrite(checkNotNull(case.type), CodeBlock.of("this.value"), "writer"))
+                writeTo.add(
+                    buildWrite(
+                        checkNotNull(case.type),
+                        CodeBlock.of("$subjectExpr.value"),
+                        "writer",
+                        movedVar = if (tracksMoved) "__moved" else null,
+                        movedVarNullable = true,
+                    ),
+                )
                 writeTo.endControlFlow()
             }
         }
         writeTo.endControlFlow()
         if (aotDirectMode) return builder.build()
-        builder.addFunction(
-            FunSpec.builder("writeTo")
-                .addKdoc(WRITE_TO_KDOC)
-                .addParameter("writer", witWriterClass)
-                .addCode(writeTo.build())
-                .build(),
-        )
+        if (tracksMoved) {
+            builder.addFunction(
+                FunSpec.builder("writeTo")
+                    .addKdoc(WRITE_TO_KDOC)
+                    .addParameter("writer", witWriterClass)
+                    .addStatement("%T.writeTo(this, writer, null)", variantClassName)
+                    .build(),
+            )
+        } else {
+            builder.addFunction(
+                FunSpec.builder("writeTo")
+                    .addKdoc(WRITE_TO_KDOC)
+                    .addParameter("writer", witWriterClass)
+                    .addCode(writeTo.build())
+                    .build(),
+            )
+        }
 
         val hasResourceCases = cases.any { c -> c.type?.let { containsGuestResource(it) } ?: false }
         val sessionExpr = if (hasResourceCases) CodeBlock.of("session") else null
@@ -1785,6 +1842,24 @@ class WitToKotlinPoetConverter(
         read.endControlFlow()
         builder.addType(
             TypeSpec.companionObjectBuilder()
+                .apply {
+                    if (tracksMoved) {
+                        addFunction(
+                            FunSpec.builder("writeTo")
+                                .addModifiers(KModifier.INTERNAL)
+                                .addParameter("value", variantClassName)
+                                .addParameter("writer", witWriterClass)
+                                .addParameter(
+                                    "__moved",
+                                    ClassName("kotlin.collections", "MutableList")
+                                        .parameterizedBy(LambdaTypeName.get(returnType = UNIT))
+                                        .copy(nullable = true),
+                                )
+                                .addCode(writeTo.build())
+                                .build(),
+                        )
+                    }
+                }
                 .addFunction(
                     FunSpec.builder("read")
                         .addKdoc(READ_KDOC)
@@ -2085,10 +2160,121 @@ class WitToKotlinPoetConverter(
         else -> "$r.int()"
     }
 
+    private fun discriminantWidth(count: Int): Int = when {
+        count <= 256 -> 1
+        count <= 65536 -> 2
+        else -> 4
+    }
+
+    private fun saturatingAdd(a: Int, b: Int): Int {
+        val sum = a.toLong() + b.toLong()
+        return if (sum > Int.MAX_VALUE) Int.MAX_VALUE else sum.toInt()
+    }
+
+    private fun minEncodedByteSize(
+        typeRef: WitTypeRef,
+        aliasVisited: MutableSet<Int> = mutableSetOf(),
+        structVisited: MutableSet<Int> = mutableSetOf(),
+    ): Int = when (typeRef) {
+        is WitTypeRef.Primitive -> when (typeRef.name) {
+            "bool", "u8", "s8" -> 1
+            "u16", "s16" -> 2
+            "u32", "s32", "f32", "float32", "char", "string" -> 4
+            "u64", "s64", "f64", "float64" -> 8
+            else -> 0
+        }
+        is WitTypeRef.Id -> {
+            val def = resolve.types.getOrNull(typeRef.index)
+                ?: throw IllegalArgumentException("Invalid WIT type index: ${typeRef.index}")
+            when (val kind = def.kind) {
+                is WitTypeDefKind.TypeAlias -> {
+                    if (!aliasVisited.add(typeRef.index)) {
+                        throw IllegalArgumentException("Cyclic type alias detected at type index ${typeRef.index}")
+                    }
+                    try {
+                        minEncodedByteSize(kind.type, aliasVisited, structVisited)
+                    } finally {
+                        aliasVisited.remove(typeRef.index)
+                    }
+                }
+                is WitTypeDefKind.ListType,
+                is WitTypeDefKind.Resource,
+                is WitTypeDefKind.Handle,
+                is WitTypeDefKind.FutureType,
+                is WitTypeDefKind.StreamType,
+                -> 4
+                is WitTypeDefKind.OptionType, is WitTypeDefKind.ResultType -> 1
+                is WitTypeDefKind.Enum -> discriminantWidth(kind.cases.size)
+                is WitTypeDefKind.Variant -> discriminantWidth(kind.cases.size)
+                is WitTypeDefKind.Flags -> when {
+                    kind.flags.isEmpty() -> 0
+                    kind.flags.size <= 8 -> 1
+                    kind.flags.size <= 16 -> 2
+                    else -> ((kind.flags.size + 31) / 32) * 4
+                }
+                is WitTypeDefKind.Tuple -> {
+                    if (!structVisited.add(typeRef.index)) 0
+                    else try {
+                        kind.types.fold(0) { acc, t ->
+                            saturatingAdd(acc, minEncodedByteSize(t, mutableSetOf(), structVisited))
+                        }
+                    } finally {
+                        structVisited.remove(typeRef.index)
+                    }
+                }
+                is WitTypeDefKind.Record -> {
+                    if (!structVisited.add(typeRef.index)) 0
+                    else try {
+                        kind.fields.fold(0) { acc, f ->
+                            saturatingAdd(acc, minEncodedByteSize(f.type, mutableSetOf(), structVisited))
+                        }
+                    } finally {
+                        structVisited.remove(typeRef.index)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun containsOwnedGuestResource(typeRef: WitTypeRef, visited: MutableSet<Int> = mutableSetOf()): Boolean =
+        when (typeRef) {
+            is WitTypeRef.Primitive -> false
+            is WitTypeRef.Id -> {
+                if (!visited.add(typeRef.index)) {
+                    false
+                } else {
+                    val def = resolve.types.getOrNull(typeRef.index)
+                    when (val kind = def?.kind) {
+                        is WitTypeDefKind.Resource -> !isHostResource(typeRef.index)
+                        is WitTypeDefKind.Handle -> kind.kind == wasm2kt.ast.HandleKind.OWN && !isHostResource(kind.resourceId)
+                        is WitTypeDefKind.TypeAlias -> containsOwnedGuestResource(kind.type, visited)
+                        is WitTypeDefKind.OptionType -> containsOwnedGuestResource(kind.type, visited)
+                        is WitTypeDefKind.ResultType ->
+                            (kind.ok?.let { containsOwnedGuestResource(it, visited) } ?: false) ||
+                                (kind.err?.let { containsOwnedGuestResource(it, visited) } ?: false)
+                        is WitTypeDefKind.ListType -> containsOwnedGuestResource(kind.type, visited)
+                        is WitTypeDefKind.Tuple -> kind.types.any { containsOwnedGuestResource(it, visited) }
+                        is WitTypeDefKind.Record -> kind.fields.any { containsOwnedGuestResource(it.type, visited) }
+                        is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsOwnedGuestResource(it, visited) } ?: false }
+                        is WitTypeDefKind.FutureType, is WitTypeDefKind.StreamType -> false
+                        else -> false
+                    }
+                }
+            }
+        }
+
     /** Statements writing [value] (of WIT type [typeRef]) to the [WitWriter] named [w]. */
-    private fun buildWrite(typeRef: WitTypeRef, value: CodeBlock, w: String, depth: Int = 0): CodeBlock = when (typeRef) {
+    private fun buildWrite(
+        typeRef: WitTypeRef,
+        value: CodeBlock,
+        w: String,
+        depth: Int = 0,
+        movedVar: String? = null,
+        movedVarNullable: Boolean = false,
+        aliasVisited: MutableSet<Int> = mutableSetOf(),
+    ): CodeBlock = when (typeRef) {
         is WitTypeRef.Primitive -> CodeBlock.builder().addStatement("%L", primitiveWrite(typeRef.name, value, w)).build()
-        is WitTypeRef.Id -> buildWriteId(typeRef.index, value, w, depth)
+        is WitTypeRef.Id -> buildWriteId(typeRef.index, value, w, depth, movedVar, movedVarNullable, aliasVisited)
     }
 
     private fun primitiveWrite(name: String, v: CodeBlock, w: String): CodeBlock = when (name) {
@@ -2107,15 +2293,44 @@ class WitToKotlinPoetConverter(
         else -> throw IllegalArgumentException("Unknown WIT primitive type: $name")
     }
 
-    private fun buildWriteId(index: Int, value: CodeBlock, w: String, depth: Int): CodeBlock {
+    private fun buildWriteId(
+        index: Int,
+        value: CodeBlock,
+        w: String,
+        depth: Int,
+        movedVar: String?,
+        movedVarNullable: Boolean,
+        aliasVisited: MutableSet<Int>,
+    ): CodeBlock {
         val def = resolve.types.getOrNull(index) ?: throw IllegalArgumentException("Invalid WIT type index: $index")
         val b = CodeBlock.builder()
         when (val kind = def.kind) {
-            is WitTypeDefKind.Record, is WitTypeDefKind.Enum, is WitTypeDefKind.Flags, is WitTypeDefKind.Variant ->
+            is WitTypeDefKind.Record ->
+                if (movedVar != null && containsOwnedGuestResource(WitTypeRef.Id(index))) {
+                    b.addStatement("(%L).writeTo($w, $movedVar)", value)
+                } else {
+                    b.addStatement("(%L).writeTo($w)", value)
+                }
+            is WitTypeDefKind.Variant ->
+                if (movedVar != null && containsOwnedGuestResource(WitTypeRef.Id(index))) {
+                    b.addStatement("%T.writeTo(%L, $w, $movedVar)", typeClassName(index), value)
+                } else {
+                    b.addStatement("(%L).writeTo($w)", value)
+                }
+            is WitTypeDefKind.Enum, is WitTypeDefKind.Flags ->
                 b.addStatement("(%L).writeTo($w)", value)
-            is WitTypeDefKind.TypeAlias -> return buildWrite(kind.type, value, w, depth)
-            is WitTypeDefKind.Resource -> b.add(resourceWrite(index, own = true, value, w))
-            is WitTypeDefKind.Handle -> b.add(resourceWrite(kind.resourceId, own = kind.kind == wasm2kt.ast.HandleKind.OWN, value, w))
+            is WitTypeDefKind.TypeAlias -> {
+                if (!aliasVisited.add(index)) {
+                    throw IllegalArgumentException("Cyclic type alias detected at type index $index")
+                }
+                try {
+                    return buildWrite(kind.type, value, w, depth, movedVar, movedVarNullable, aliasVisited)
+                } finally {
+                    aliasVisited.remove(index)
+                }
+            }
+            is WitTypeDefKind.Resource -> b.add(resourceWrite(index, own = true, value, w, movedVar, movedVarNullable))
+            is WitTypeDefKind.Handle -> b.add(resourceWrite(kind.resourceId, own = kind.kind == wasm2kt.ast.HandleKind.OWN, value, w, movedVar, movedVarNullable))
             is WitTypeDefKind.OptionType -> {
                 val id = localVarCounter++
                 val v = "__o$id"
@@ -2123,10 +2338,10 @@ class WitToKotlinPoetConverter(
                 if (mapTypeRef(kind.type, currentWorldClassName).isNullable) {
                     val opt = ClassName(targetPackage, "WitOption")
                     b.beginControlFlow("if ($v is %T.Some)", opt).addStatement("$w.byte(1)")
-                    b.add(buildWrite(kind.type, CodeBlock.of("$v.value"), w, depth + 1))
+                    b.add(buildWrite(kind.type, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable))
                 } else {
                     b.beginControlFlow("if ($v != null)").addStatement("$w.byte(1)")
-                    b.add(buildWrite(kind.type, CodeBlock.of(v), w, depth + 1))
+                    b.add(buildWrite(kind.type, CodeBlock.of(v), w, depth + 1, movedVar, movedVarNullable))
                 }
                 b.nextControlFlow("else").addStatement("$w.byte(0)").endControlFlow()
             }
@@ -2137,10 +2352,10 @@ class WitToKotlinPoetConverter(
                 b.addStatement("val $v = %L", value)
                 b.beginControlFlow("when ($v)")
                 b.beginControlFlow("is %T.Ok ->", res).addStatement("$w.byte(0)")
-                kind.ok?.let { b.add(buildWrite(it, CodeBlock.of("$v.value"), w, depth + 1)) }
+                kind.ok?.let { b.add(buildWrite(it, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable)) }
                 b.endControlFlow()
                 b.beginControlFlow("is %T.Err ->", res).addStatement("$w.byte(1)")
-                kind.err?.let { b.add(buildWrite(it, CodeBlock.of("$v.error"), w, depth + 1)) }
+                kind.err?.let { b.add(buildWrite(it, CodeBlock.of("$v.error"), w, depth + 1, movedVar, movedVarNullable)) }
                 b.endControlFlow()
                 b.endControlFlow()
             }
@@ -2153,7 +2368,7 @@ class WitToKotlinPoetConverter(
                 b.addStatement("val $v = %L", value)
                 b.addStatement("$w.length($v.size)")
                 b.beginControlFlow("for ($e in $v)")
-                b.add(buildWrite(kind.type, CodeBlock.of(e), w, depth + 1))
+                b.add(buildWrite(kind.type, CodeBlock.of(e), w, depth + 1, movedVar, movedVarNullable))
                 b.endControlFlow()
             }
             is WitTypeDefKind.Tuple -> {
@@ -2161,7 +2376,7 @@ class WitToKotlinPoetConverter(
                 val id = localVarCounter++
                 val v = "__t$id"
                 b.addStatement("val $v = %L", value)
-                kind.types.forEachIndexed { i, t -> b.add(buildWrite(t, CodeBlock.of("$v.f$i"), w, depth + 1)) }
+                kind.types.forEachIndexed { i, t -> b.add(buildWrite(t, CodeBlock.of("$v.f$i"), w, depth + 1, movedVar, movedVarNullable)) }
             }
             is WitTypeDefKind.StreamType -> {
                 val id = localVarCounter++
@@ -2207,9 +2422,25 @@ class WitToKotlinPoetConverter(
     }
 
     /** A host resource is moved (`own`) or lent (`borrow`) through the table; a guest resource is its handle. */
-    private fun resourceWrite(resourceIdx: Int, own: Boolean, value: CodeBlock, w: String): CodeBlock =
+    private fun resourceWrite(
+        resourceIdx: Int,
+        own: Boolean,
+        value: CodeBlock,
+        w: String,
+        movedVar: String? = null,
+        movedVarNullable: Boolean = false,
+    ): CodeBlock =
         if (isHostResource(resourceIdx)) {
             CodeBlock.builder().addStatement(if (own) "$w.ownHostResource(%L)" else "$w.borrowHostResource(%L)", value).build()
+        } else if (own && movedVar != null) {
+            val id = localVarCounter++
+            val resVar = "__res$id"
+            val addOp = if (movedVarNullable) "$movedVar?.add" else "$movedVar.add"
+            CodeBlock.builder()
+                .addStatement("val $resVar = %L", value)
+                .addStatement("$w.int($resVar.handleFor(null))")
+                .addStatement("$addOp { $resVar.markMoved() }")
+                .build()
         } else {
             CodeBlock.builder().addStatement("$w.int((%L).handleFor(null))", value).build()
         }
@@ -2218,7 +2449,13 @@ class WitToKotlinPoetConverter(
      * An expression reading a value of WIT type [typeRef] from the [WitReader] named [r]. Guest
      * resources are bound to [sessionExpr] (unbound when null, e.g. in host imports).
      */
-    private fun buildRead(typeRef: WitTypeRef, r: String, depth: Int = 0, sessionExpr: CodeBlock? = null): CodeBlock = when (typeRef) {
+    private fun buildRead(
+        typeRef: WitTypeRef,
+        r: String,
+        depth: Int = 0,
+        sessionExpr: CodeBlock? = null,
+        aliasVisited: MutableSet<Int> = mutableSetOf(),
+    ): CodeBlock = when (typeRef) {
         is WitTypeRef.Primitive -> when (typeRef.name) {
             "bool" -> CodeBlock.of("$r.bool()")
             "u8" -> CodeBlock.of("$r.byte().toUByte()")
@@ -2236,10 +2473,16 @@ class WitToKotlinPoetConverter(
             "_" -> CodeBlock.of("Unit")
             else -> throw IllegalArgumentException("Unknown WIT primitive type: ${typeRef.name}")
         }
-        is WitTypeRef.Id -> buildReadId(typeRef.index, r, depth, sessionExpr)
+        is WitTypeRef.Id -> buildReadId(typeRef.index, r, depth, sessionExpr, aliasVisited)
     }
 
-    private fun buildReadId(index: Int, r: String, depth: Int, sessionExpr: CodeBlock?): CodeBlock {
+    private fun buildReadId(
+        index: Int,
+        r: String,
+        depth: Int,
+        sessionExpr: CodeBlock?,
+        aliasVisited: MutableSet<Int>,
+    ): CodeBlock {
         val def = resolve.types.getOrNull(index) ?: throw IllegalArgumentException("Invalid WIT type index: $index")
         return when (val kind = def.kind) {
             is WitTypeDefKind.Record, is WitTypeDefKind.Enum, is WitTypeDefKind.Flags, is WitTypeDefKind.Variant -> {
@@ -2250,7 +2493,16 @@ class WitToKotlinPoetConverter(
                     CodeBlock.of("%T.read($r)", cls)
                 }
             }
-            is WitTypeDefKind.TypeAlias -> buildRead(kind.type, r, depth, sessionExpr)
+            is WitTypeDefKind.TypeAlias -> {
+                if (!aliasVisited.add(index)) {
+                    throw IllegalArgumentException("Cyclic type alias detected at type index $index")
+                }
+                try {
+                    buildRead(kind.type, r, depth, sessionExpr, aliasVisited)
+                } finally {
+                    aliasVisited.remove(index)
+                }
+            }
             is WitTypeDefKind.Resource -> resourceRead(index, own = true, r, sessionExpr)
             is WitTypeDefKind.Handle -> resourceRead(kind.resourceId, own = kind.kind == wasm2kt.ast.HandleKind.OWN, r, sessionExpr)
             is WitTypeDefKind.OptionType -> {
@@ -2271,7 +2523,8 @@ class WitToKotlinPoetConverter(
             is WitTypeDefKind.ListType -> if (isPrimitive(kind.type, "u8")) {
                 CodeBlock.of("$r.bytes()")
             } else {
-                CodeBlock.of("List($r.length()) { %L }", buildRead(kind.type, r, depth + 1, sessionExpr))
+                val minSize = minEncodedByteSize(kind.type)
+                CodeBlock.of("List($r.listLength($minSize)) { %L }", buildRead(kind.type, r, depth + 1, sessionExpr))
             }
             is WitTypeDefKind.Tuple -> {
                 generatedTupleArities += kind.types.size
@@ -2292,9 +2545,12 @@ class WitToKotlinPoetConverter(
                 val sr = "__sr$depth"
                 val element = kind.element
                 val chunk = when {
-                    element == null -> CodeBlock.of("List($sr.length()) { Unit }")
+                    element == null -> CodeBlock.of("List($sr.listLength(0)) { Unit }")
                     isPrimitive(element, "u8") -> CodeBlock.of("listOf($sr.bytes())")
-                    else -> CodeBlock.of("List($sr.length()) { %L }", buildRead(element, sr, depth + 1, sessionExpr))
+                    else -> {
+                        val minSize = minEncodedByteSize(element)
+                        CodeBlock.of("List($sr.listLength($minSize)) { %L }", buildRead(element, sr, depth + 1, sessionExpr))
+                    }
                 }
                 CodeBlock.of(
                     "%M(%T.current(), $r.int()) { $sr -> %L }",
@@ -2357,6 +2613,14 @@ class WitToKotlinPoetConverter(
         val moved = mutableListOf<CodeBlock>()
         val target = sessionExpr ?: CodeBlock.of("null")
         localVarCounter = 0
+        val hasNestedOwnGuest = params.any { p -> resolveHandleOrResource(p.type) == null && containsOwnedGuestResource(p.type) }
+        if (hasNestedOwnGuest) {
+            prelude.addStatement(
+                "val __moved = %T<() -> %T>()",
+                ClassName("java.util", "ArrayList"),
+                UNIT,
+            )
+        }
         if (selfHandle) encode.addStatement("__w.int(this.handle)")
         params.forEachIndexed { i, param ->
             val name = NamingConventions.toCamelCase(param.name)
@@ -2374,11 +2638,33 @@ class WitToKotlinPoetConverter(
                 }
                 else -> {
                     argValues += CodeBlock.of("%N", name)
-                    encode.add(buildWrite(param.type, CodeBlock.of("%N", name), "__w"))
+                    val trackNested = hasNestedOwnGuest && containsOwnedGuestResource(param.type)
+                    encode.add(
+                        buildWrite(
+                            param.type,
+                            CodeBlock.of("%N", name),
+                            "__w",
+                            movedVar = if (trackNested) "__moved" else null,
+                            movedVarNullable = false,
+                        ),
+                    )
                 }
             }
         }
-        val args = if (argValues.isEmpty()) CodeBlock.of("emptyArray<Any?>()") else CodeBlock.of("arrayOf<Any?>(%L)", argValues.joinToCode(", "))
+        if (hasNestedOwnGuest) {
+            moved += CodeBlock.of("for (__m in __moved) __m()")
+        }
+        val args = if (argValues.isEmpty()) {
+            CodeBlock.of("emptyArray<Any?>()")
+        } else if (sessionExpr != null) {
+            CodeBlock.of(
+                "if (%L.runtimeSession.usesArgArray) arrayOf<Any?>(%L) else emptyArray<Any?>()",
+                sessionExpr,
+                argValues.joinToCode(", "),
+            )
+        } else {
+            CodeBlock.of("arrayOf<Any?>(%L)", argValues.joinToCode(", "))
+        }
         // The encoder is a local lambda: statements cannot be nested inside the call's statement.
         val encodeLambda = if (encode.isEmpty()) {
             CodeBlock.of("{ }")
@@ -2429,10 +2715,15 @@ class WitToKotlinPoetConverter(
     }
 
     /** Whether [typeRef] is the WIT primitive [name], looking through anonymous and named aliases. */
-    private fun isPrimitive(typeRef: WitTypeRef, name: String): Boolean = when (typeRef) {
+    private fun isPrimitive(typeRef: WitTypeRef, name: String, visited: MutableSet<Int> = mutableSetOf()): Boolean = when (typeRef) {
         is WitTypeRef.Primitive -> typeRef.name == name
-        is WitTypeRef.Id -> (resolve.types.getOrNull(typeRef.index)?.kind as? WitTypeDefKind.TypeAlias)
-            ?.let { isPrimitive(it.type, name) } ?: false
+        is WitTypeRef.Id -> {
+            if (!visited.add(typeRef.index)) {
+                throw IllegalArgumentException("Cyclic type alias detected at type index ${typeRef.index}")
+            }
+            (resolve.types.getOrNull(typeRef.index)?.kind as? WitTypeDefKind.TypeAlias)
+                ?.let { isPrimitive(it.type, name, visited) } ?: false
+        }
     }
 
     /**
@@ -2719,6 +3010,11 @@ class WitToKotlinPoetConverter(
             )
             .addProperty(PropertySpec.builder("delegate", runtimeSessionClass, KModifier.PRIVATE).initializer("delegate").build())
             .addProperty(PropertySpec.builder("resources", hostResourceTableClass, KModifier.PRIVATE).initializer("resources").build())
+            .addProperty(
+                PropertySpec.builder("usesArgArray", BOOLEAN, KModifier.OVERRIDE)
+                    .getter(FunSpec.getterBuilder().addStatement("return delegate.usesArgArray").build())
+                    .build(),
+            )
             .addFunction(
                 FunSpec.builder("invoke").addModifiers(KModifier.OVERRIDE).addAnnotation(ClassName("kotlin.jvm", "Synchronized")).addTypeVariable(typeR)
                     .addParameter("functionName", STRING).addParameter("args", argsType)
@@ -3051,6 +3347,12 @@ class WitToKotlinPoetConverter(
                     "[decode] reading the results (ADR-0015).\n",
             )
             .addSuperinterface(autoCloseableClass)
+            .addProperty(
+                PropertySpec.builder("usesArgArray", BOOLEAN)
+                    .addKdoc("Whether this session consumes the boxed Kotlin `args` array (true only for [InMemoryWasmtimeSession]).\n")
+                    .getter(FunSpec.getterBuilder().addStatement("return false").build())
+                    .build(),
+            )
             .addFunction(
                 callFunctionSpec("invokeSuspending", typeR, anyNullable)
                     .addModifiers(KModifier.SUSPEND)
@@ -3365,6 +3667,7 @@ class WitToKotlinPoetConverter(
             )
             .addProperty(
                 PropertySpec.builder("isClosed", BOOLEAN)
+                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
                     .mutable(true)
                     .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
                     .initializer("false")
@@ -3468,6 +3771,7 @@ class WitToKotlinPoetConverter(
             )
             .addProperty(
                 PropertySpec.builder("isClosed", BOOLEAN)
+                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
                     .mutable(true)
                     .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
                     .initializer("false")
@@ -3553,6 +3857,7 @@ class WitToKotlinPoetConverter(
             .addProperty(PropertySpec.builder("backend", backendClass, KModifier.PRIVATE).initializer("backend").build())
             .addProperty(
                 PropertySpec.builder("isClosed", BOOLEAN)
+                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
                     .mutable(true)
                     .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
                     .initializer("false")
@@ -3627,7 +3932,7 @@ class WitToKotlinPoetConverter(
                     .addStatement("val w = suspendingWriter.getAndSet(null) ?: %T()", witWriterClass)
                     .addStatement("w.reset()")
                     .addStatement("encode(w)")
-                    .addStatement("val index = synchronized(this) { functionIndices.getOrPut(functionName) { backend.resolve(functionName) } }")
+                    .addStatement("val index = synchronized(this) { check(!isClosed) { %S }; functionIndices.getOrPut(functionName) { backend.resolve(functionName) } }", closedMessage)
                     .addStatement("val result = decode(backend.invokeSuspending(index, w.toReader()))")
                     .addStatement("w.reset()")
                     .addStatement("suspendingWriter.compareAndSet(null, w)")
@@ -3654,7 +3959,7 @@ class WitToKotlinPoetConverter(
                     .addTypeVariable(typeR)
                     .addParameter("block", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(backendClass)), returnType = typeR).copy(suspending = true))
                     .returns(typeR)
-                    .addStatement("check(!isClosed) { %S }", closedMessage)
+                    .addStatement("synchronized(this) { check(!isClosed) { %S } }", closedMessage)
                     .addStatement("return backend.bindSuspending { block(backend) }")
                     .build(),
             )
@@ -3701,6 +4006,11 @@ class WitToKotlinPoetConverter(
 
         return TypeSpec.classBuilder("InMemoryWasmtimeSession")
             .addSuperinterface(runtimeSessionClass)
+            .addProperty(
+                PropertySpec.builder("usesArgArray", BOOLEAN, KModifier.OVERRIDE)
+                    .initializer("true")
+                    .build(),
+            )
             .primaryConstructor(
                 FunSpec.constructorBuilder()
                     .addParameter(
@@ -3767,6 +4077,7 @@ class WitToKotlinPoetConverter(
             )
             .addProperty(
                 PropertySpec.builder("isClosed", BOOLEAN)
+                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
                     .mutable(true)
                     .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
                     .initializer("false")

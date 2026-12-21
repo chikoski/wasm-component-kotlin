@@ -533,4 +533,206 @@ class GeneratorUnitTest {
         assertTrue("\"borrowed by a call in progress\"" in stdClose, stdClose)
         assertTrue(Regex("""finally\s*\{\s*if\s*\(!keepOpen\)\s*\{\s*isClosed\s*=\s*true""").containsMatchIn(stdClose), stdClose)
     }
+
+    @Test
+    fun `empty flags encode zero bytes and more than 64 flags are rejected`() {
+        val emptyFlagsWit = WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("empty-flags", wasm2kt.ast.WitTypeDefKind.Flags(emptyList()), wasm2kt.ast.WitTypeOwner(world = 0)),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "app",
+                    exports = mapOf(
+                        "f" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("x", wasm2kt.ast.WitTypeRef.Id(0))),
+                                result = wasm2kt.ast.WitTypeRef.Id(0),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val world = WitToKotlinPoetConverter(emptyFlagsWit, "com.example.flags").generate().associate { it.name to it.content }.getValue("AppWorld")
+        assertTrue("fun read(reader: WitReader): EmptyFlags = EmptyFlags(0u)" in world, world)
+        assertFalse("writer.byte(raw.toInt())" in world, world)
+
+        val tooManyFlagsWit = WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef(
+                    "huge-flags",
+                    wasm2kt.ast.WitTypeDefKind.Flags(List(65) { wasm2kt.ast.WitFlag("f$it") }),
+                    wasm2kt.ast.WitTypeOwner(world = 0),
+                ),
+            ),
+            worlds = listOf(wasm2kt.ast.WitWorld(name = "app")),
+        )
+        val err = assertFailsWith<IllegalArgumentException> {
+            WitToKotlinPoetConverter(tooManyFlagsWit, "com.example.flags").generate()
+        }
+        assertTrue("64" in err.message.orEmpty(), err.message)
+    }
+
+    @Test
+    fun `nested own guest resources are tracked and marked moved while borrows are not`() {
+        val wit = WitResolve(
+            packages = listOf(wasm2kt.ast.WitPackage("example:nested@0.1.0", mapOf("api" to 0))),
+            interfaces = listOf(
+                wasm2kt.ast.WitInterface(
+                    name = "api",
+                    types = mapOf("item" to 0, "holder" to 3, "choice" to 4),
+                    functions = mapOf(
+                        "consume-holder" to wasm2kt.ast.WitFunction(
+                            name = "consume-holder",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                            params = listOf(wasm2kt.ast.WitParam("h", wasm2kt.ast.WitTypeRef.Id(3))),
+                        ),
+                        "consume-choice" to wasm2kt.ast.WitFunction(
+                            name = "consume-choice",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                            params = listOf(wasm2kt.ast.WitParam("c", wasm2kt.ast.WitTypeRef.Id(4))),
+                        ),
+                        "consume-list" to wasm2kt.ast.WitFunction(
+                            name = "consume-list",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                            params = listOf(wasm2kt.ast.WitParam("items", wasm2kt.ast.WitTypeRef.Id(5))),
+                        ),
+                    ),
+                    `package` = 0,
+                ),
+            ),
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("item", wasm2kt.ast.WitTypeDefKind.Resource, wasm2kt.ast.WitTypeOwner(`interface` = 0)),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.Handle(wasm2kt.ast.HandleKind.OWN, 0), null),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.Handle(wasm2kt.ast.HandleKind.BORROW, 0), null),
+                wasm2kt.ast.WitTypeDef(
+                    "holder",
+                    wasm2kt.ast.WitTypeDefKind.Record(
+                        listOf(
+                            wasm2kt.ast.WitField("owned", wasm2kt.ast.WitTypeRef.Id(1)),
+                            wasm2kt.ast.WitField("borrowed", wasm2kt.ast.WitTypeRef.Id(2)),
+                        ),
+                    ),
+                    wasm2kt.ast.WitTypeOwner(`interface` = 0),
+                ),
+                wasm2kt.ast.WitTypeDef(
+                    "choice",
+                    wasm2kt.ast.WitTypeDefKind.Variant(
+                        listOf(
+                            wasm2kt.ast.WitVariantCase("none"),
+                            wasm2kt.ast.WitVariantCase("some", wasm2kt.ast.WitTypeRef.Id(1)),
+                        ),
+                    ),
+                    wasm2kt.ast.WitTypeOwner(`interface` = 0),
+                ),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Id(1)), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "app",
+                    exports = mapOf("example:nested/api@0.1.0" to wasm2kt.ast.WitWorldItem.InterfaceRef(0)),
+                ),
+            ),
+        )
+        val api = WitToKotlinPoetConverter(wit, "com.example.nested").generate()
+            .associate { it.name to it.content }
+            .getValue("Api")
+        assertTrue("internal fun writeTo(writer: WitWriter, __moved: MutableList<() -> Unit>?)" in api, api)
+        assertTrue("`value`: Choice," in api || "value: Choice," in api, api)
+        assertTrue("__moved?.add { __res" in api && ".markMoved() }" in api, api)
+        assertTrue("writer.int((this.borrowed).handleFor(null))" in api, api)
+        assertTrue("val __moved = ArrayList<() -> Unit>()" in api, api)
+        assertTrue("for (__m in __moved) __m()" in api, api)
+        assertTrue("(h).writeTo(__w, __moved)" in api, api)
+        assertTrue("Choice.writeTo(c, __w, __moved)" in api, api)
+    }
+
+    @Test
+    fun `BackendWasmtimeSession uses Volatile isClosed and guards suspending checks`() {
+        val support = generate("roundtrip").getValue("WitSupport")
+        val backend = support.substringAfter("class BackendWasmtimeSession").substringBefore("class InMemoryWasmtimeSession")
+        assertTrue("@Volatile\n  var isClosed: Boolean = false" in backend || Regex("""@Volatile\s+var isClosed:\s*Boolean\s*=\s*false""").containsMatchIn(backend), backend)
+        val invokeSusp = backend.substringAfter("override suspend fun <R> invokeSuspending").substringBefore("override suspend fun <R> invokeMethodSuspending")
+        assertTrue("synchronized(this) { check(!isClosed)" in invokeSusp, invokeSusp)
+        val withBackendSusp = backend.substringAfter("override suspend fun <R> withBackendSuspending").substringBefore("override fun <R> withBackend")
+        assertTrue("synchronized(this) { check(!isClosed)" in withBackendSusp, withBackendSusp)
+    }
+
+    @Test
+    fun `non-AOT generated code uses listLength and gates arg array allocation on usesArgArray`() {
+        val wit = WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("empty", wasm2kt.ast.WitTypeDefKind.Record(emptyList()), wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Id(0)), null),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Primitive("string")), null),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.StreamType(null, null), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "app",
+                    exports = mapOf(
+                        "echo" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "echo",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(
+                                    wasm2kt.ast.WitParam("a", wasm2kt.ast.WitTypeRef.Id(1)),
+                                    wasm2kt.ast.WitParam("b", wasm2kt.ast.WitTypeRef.Id(2)),
+                                ),
+                                result = wasm2kt.ast.WitTypeRef.Id(1),
+                            ),
+                        ),
+                        "unit-stream" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "unit-stream",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                result = wasm2kt.ast.WitTypeRef.Id(3),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val files = WitToKotlinPoetConverter(wit, "com.example.wire").generate().associate { it.name to it.content }
+        val world = files.getValue("AppWorld")
+        val support = files.getValue("WitSupport")
+        assertTrue("__r.listLength(0)" in world, world)
+        assertTrue("__sr0.listLength(0)" in world, world)
+        assertTrue("if (session.runtimeSession.usesArgArray) arrayOf<Any?>(a, b) else emptyArray<Any?>()" in world, world)
+        assertTrue("val usesArgArray: Boolean" in support, support)
+        assertTrue("override val usesArgArray: Boolean\n    get() = delegate.usesArgArray" in support || Regex("""override val usesArgArray:\s*Boolean\s+get\(\)\s*=\s*delegate\.usesArgArray""").containsMatchIn(support), support)
+        assertTrue("override val usesArgArray: Boolean = true" in support, support)
+    }
+
+    @Test
+    fun `cyclic type aliases throw IllegalArgumentException in generator`() {
+        val wit = WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("a", wasm2kt.ast.WitTypeDefKind.TypeAlias(wasm2kt.ast.WitTypeRef.Id(1)), wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef("b", wasm2kt.ast.WitTypeDefKind.TypeAlias(wasm2kt.ast.WitTypeRef.Id(0)), wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ListType(wasm2kt.ast.WitTypeRef.Id(0)), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "cyclic",
+                    exports = mapOf(
+                        "f" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("x", wasm2kt.ast.WitTypeRef.Id(2))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val err = assertFailsWith<IllegalArgumentException> {
+            WitToKotlinPoetConverter(wit, "com.example.cyclic").generate()
+        }
+        assertTrue("Cyclic type alias" in err.message.orEmpty(), err.message)
+    }
 }
