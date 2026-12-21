@@ -297,6 +297,7 @@
       "kind": "waitable-set-wait",
       "instance": 0,
       "options": 5,
+      "cancellable": false,
       "index": 7
     },
     {

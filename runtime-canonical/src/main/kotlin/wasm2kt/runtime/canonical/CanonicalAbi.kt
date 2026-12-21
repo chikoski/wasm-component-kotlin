@@ -214,9 +214,19 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
                 return p
             }
             is WitType.Flags -> {
-                var p = pos
-                for (w in flagWords(t)) out[p++] = w.toLong()
-                return p
+                val n = t.names.size
+                when {
+                    n == 0 -> return pos
+                    n <= 32 -> {
+                        out[pos] = readFlags32(n).toLong()
+                        return pos + 1
+                    }
+                    else -> {
+                        var p = pos
+                        for (w in flagWords(t)) out[p++] = w.toLong()
+                        return p
+                    }
+                }
             }
             is WitType.Variant -> {
                 var p = pos
@@ -272,12 +282,16 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
             is WitType.Record -> storeFields(t.fieldTypes, ptr)
             is WitType.Tuple -> storeFields(t.types, ptr)
             is WitType.Flags -> {
-                val words = flagWords(t)
+                val n = t.names.size
                 when (t.size) {
                     0 -> Unit
-                    1 -> m.writeByte(ptr, words[0].toByte())
-                    2 -> m.writeShort(ptr, words[0].toShort())
-                    else -> words.forEachIndexed { i, w -> m.writeInt(ptr + 4 * i, w) }
+                    1 -> m.writeByte(ptr, readFlags32(n).toByte())
+                    2 -> m.writeShort(ptr, readFlags32(n).toShort())
+                    4 -> m.writeInt(ptr, readFlags32(n))
+                    else -> {
+                        val words = flagWords(t)
+                        for (i in words.indices) m.writeInt(ptr + 4 * i, words[i])
+                    }
                 }
             }
             is WitType.Variant -> {
@@ -344,37 +358,140 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
                     packPtrLen(ptr, n)
                 }
                 StringEncoding.UTF16 -> {
-                    val s = String(a, off, n, Charsets.UTF_8)
-                    val ptr = alloc(2, 2L * s.length)
-                    cx.memory.writeBytes(ptr, s.toByteArray(Charsets.UTF_16LE))
-                    packPtrLen(ptr, s.length)
+                    val units = countUtf16UnitsFromUtf8(a, off, n)
+                    val byteLen = 2L * units
+                    require(byteLen <= CanonicalAbi.MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
+                    val ptr = alloc(2, byteLen)
+                    if (byteLen > 0) writeUtf8AsUtf16Le(ptr, byteLen.toInt(), a, off, n)
+                    packPtrLen(ptr, units.toInt())
                 }
                 StringEncoding.LATIN1_UTF16 -> {
-                    val s = String(a, off, n, Charsets.UTF_8)
-                    if (s.all { it.code <= 0xFF }) {
-                        val ptr = alloc(2, s.length.toLong())
-                        cx.memory.writeBytes(ptr, s.toByteArray(Charsets.ISO_8859_1))
-                        packPtrLen(ptr, s.length)
+                    val latin1Units = latin1LengthFromUtf8OrMinusOne(a, off, n)
+                    if (latin1Units >= 0) {
+                        val byteLen = latin1Units.toLong()
+                        require(byteLen <= CanonicalAbi.MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
+                        val ptr = alloc(2, byteLen)
+                        if (latin1Units > 0) writeUtf8AsLatin1(ptr, latin1Units, a, off, n)
+                        packPtrLen(ptr, latin1Units)
                     } else {
-                        val ptr = alloc(2, 2L * s.length)
-                        cx.memory.writeBytes(ptr, s.toByteArray(Charsets.UTF_16LE))
-                        packPtrLen(ptr, s.length or UTF16_TAG)
+                        val units = countUtf16UnitsFromUtf8(a, off, n)
+                        val byteLen = 2L * units
+                        require(byteLen <= CanonicalAbi.MAX_STRING_BYTE_LENGTH) { "String of $byteLen bytes exceeds the Canonical ABI limit" }
+                        val ptr = alloc(2, byteLen)
+                        if (byteLen > 0) writeUtf8AsUtf16Le(ptr, byteLen.toInt(), a, off, n)
+                        packPtrLen(ptr, units.toInt() or UTF16_TAG)
                     }
                 }
             }
         }
     }
 
+    private fun countUtf16UnitsFromUtf8(a: ByteArray, off: Int, n: Int): Long {
+        var units = 0L
+        var i = off
+        val end = off + n
+        while (i < end) {
+            val b0 = a[i].toInt() and 0xFF
+            when {
+                b0 < 0x80 -> { units += 1; i += 1 }
+                b0 < 0xE0 -> { units += 1; i += 2 }
+                b0 < 0xF0 -> { units += 1; i += 3 }
+                else -> { units += 2; i += 4 }
+            }
+        }
+        return units
+    }
+
+    private fun latin1LengthFromUtf8OrMinusOne(a: ByteArray, off: Int, n: Int): Int {
+        var len = 0
+        var i = off
+        val end = off + n
+        while (i < end) {
+            val b0 = a[i].toInt() and 0xFF
+            when {
+                b0 < 0x80 -> { len += 1; i += 1 }
+                b0 == 0xC2 || b0 == 0xC3 -> { len += 1; i += 2 }
+                else -> return -1
+            }
+        }
+        return len
+    }
+
+    private fun writeUtf8AsLatin1(ptr: Int, len: Int, a: ByteArray, off: Int, n: Int) {
+        val backing = cx.memory.backingByteArrayOrNull()
+        val dst = backing ?: ByteArray(len)
+        var p = if (backing != null) ptr else 0
+        var i = off
+        val end = off + n
+        while (i < end) {
+            val b0 = a[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                dst[p++] = b0.toByte()
+                i += 1
+            } else {
+                dst[p++] = (((b0 and 0x1F) shl 6) or (a[i + 1].toInt() and 0x3F)).toByte()
+                i += 2
+            }
+        }
+        if (backing == null) cx.memory.writeBytes(ptr, dst)
+    }
+
+    private fun writeUtf8AsUtf16Le(ptr: Int, byteLen: Int, a: ByteArray, off: Int, n: Int) {
+        val backing = cx.memory.backingByteArrayOrNull()
+        val dst = backing ?: ByteArray(byteLen)
+        var p = if (backing != null) ptr else 0
+        var i = off
+        val end = off + n
+        while (i < end) {
+            val b0 = a[i].toInt() and 0xFF
+            when {
+                b0 < 0x80 -> {
+                    dst[p++] = b0.toByte()
+                    dst[p++] = 0
+                    i += 1
+                }
+                b0 < 0xE0 -> {
+                    val cu = ((b0 and 0x1F) shl 6) or (a[i + 1].toInt() and 0x3F)
+                    dst[p++] = cu.toByte()
+                    dst[p++] = (cu ushr 8).toByte()
+                    i += 2
+                }
+                b0 < 0xF0 -> {
+                    val cu = ((b0 and 0x0F) shl 12) or
+                        ((a[i + 1].toInt() and 0x3F) shl 6) or
+                        (a[i + 2].toInt() and 0x3F)
+                    dst[p++] = cu.toByte()
+                    dst[p++] = (cu ushr 8).toByte()
+                    i += 3
+                }
+                else -> {
+                    val cp = ((b0 and 0x07) shl 18) or
+                        ((a[i + 1].toInt() and 0x3F) shl 12) or
+                        ((a[i + 2].toInt() and 0x3F) shl 6) or
+                        (a[i + 3].toInt() and 0x3F)
+                    val u = cp - 0x10000
+                    val high = 0xD800 + (u ushr 10)
+                    val low = 0xDC00 + (u and 0x3FF)
+                    dst[p++] = high.toByte()
+                    dst[p++] = (high ushr 8).toByte()
+                    dst[p++] = low.toByte()
+                    dst[p++] = (low ushr 8).toByte()
+                    i += 4
+                }
+            }
+        }
+        if (backing == null) cx.memory.writeBytes(ptr, dst)
+    }
+
     /** Lists of integers are copied as is; other elements are stored one by one. */
     private fun storeList(element: WitType): Long {
         val n = r.length()
         val size = element.size
-        val byteLength = size.toLong() * n
-        require(byteLength <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "List of $byteLength bytes exceeds the Canonical ABI limit" }
+        val byteLength = DirectCanonicalAbi.checkLowerListLength(n, size).toLong()
         val ptr = alloc(element.align, byteLength)
         if (element.isRawInteger) {
             if (byteLength > 0) r.region(byteLength.toInt()) { a, off -> cx.memory.writeBytes(ptr, a, off, byteLength.toInt()) }
-        } else {
+        } else if (size > 0) {
             for (i in 0 until n) store(element, ptr + i * size)
         }
         return packPtrLen(ptr, n)
@@ -413,17 +530,25 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
     }
 
     /** Flags arrive as the Canonical ABI's words; bits past the declared flags are a host error. */
+    private fun readFlags32(n: Int): Int {
+        val raw = when {
+            n == 0 -> 0
+            n <= 8 -> r.byte().toInt() and 0xFF
+            n <= 16 -> r.short().toInt() and 0xFFFF
+            else -> r.int()
+        }
+        if (n in 1..31 && (raw ushr n) != 0) {
+            throw IllegalArgumentException("Flags value sets bits beyond the $n declared flags")
+        }
+        return raw
+    }
+
     private fun flagWords(t: WitType.Flags): IntArray {
         val n = t.names.size
-        val words = when {
-            n == 0 -> IntArray(0)
-            n <= 8 -> intArrayOf(r.byte().toInt() and 0xFF)
-            n <= 16 -> intArrayOf(r.short().toInt() and 0xFFFF)
-            else -> IntArray((n + 31) / 32) { r.int() }
-        }
+        val words = IntArray((n + 31) / 32) { r.int() }
         val rest = n % 32
         if (rest != 0 && words.isNotEmpty()) {
-            require(words.last() ushr rest == 0) { "Flags value sets bits beyond the $n declared flags" }
+            require(words[words.size - 1] ushr rest == 0) { "Flags value sets bits beyond the $n declared flags" }
         }
         return words
     }
@@ -480,7 +605,14 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
             is WitType.ListOf -> loadList(r.next().toInt(), r.next().toInt(), t.element)
             is WitType.Record -> for (ft in t.fieldTypes) liftFlat(ft, r)
             is WitType.Tuple -> for (et in t.types) liftFlat(et, r)
-            is WitType.Flags -> flags(IntArray((t.names.size + 31) / 32) { r.next().toInt() }, t)
+            is WitType.Flags -> {
+                val n = t.names.size
+                when {
+                    n == 0 -> Unit
+                    n <= 32 -> flags32(r.next().toInt(), n)
+                    else -> flags(IntArray((n + 31) / 32) { r.next().toInt() }, n)
+                }
+            }
             is WitType.Variant -> {
                 val index = r.next().toInt()
                 checkDiscriminant(index, t)
@@ -534,15 +666,16 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
             is WitType.ListOf -> loadList(m.readInt(ptr), m.readInt(ptr + 4), t.element)
             is WitType.Record -> loadFields(t.fieldTypes, ptr)
             is WitType.Tuple -> loadFields(t.types, ptr)
-            is WitType.Flags -> flags(
+            is WitType.Flags -> {
+                val n = t.names.size
                 when (t.size) {
-                    0 -> IntArray(0)
-                    1 -> intArrayOf(m.readByte(ptr).toInt() and 0xFF)
-                    2 -> intArrayOf(m.readShort(ptr).toInt() and 0xFFFF)
-                    else -> IntArray((t.names.size + 31) / 32) { i -> m.readInt(ptr + 4 * i) }
-                },
-                t,
-            )
+                    0 -> Unit
+                    1 -> flags32(m.readByte(ptr).toInt() and 0xFF, n)
+                    2 -> flags32(m.readShort(ptr).toInt() and 0xFFFF, n)
+                    4 -> flags32(m.readInt(ptr), n)
+                    else -> flags(IntArray((n + 31) / 32) { i -> m.readInt(ptr + 4 * i) }, n)
+                }
+            }
             is WitType.Variant -> {
                 val index = when (t.discSize) {
                     1 -> m.readByte(ptr).toInt() and 0xFF
@@ -595,14 +728,37 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
                 if (!Utf8.isValid(w.buffer, at, n)) trap("Invalid ${cx.encoding.name.lowercase()} string at ${unsigned(ptr)}")
             }
             StringEncoding.UTF16 -> {
-                val bytes = m.readBytes(ptr, n)
-                val chars = CharArray(bytes.size / 2) { i -> ((bytes[2 * i].toInt() and 0xFF) or ((bytes[2 * i + 1].toInt() and 0xFF) shl 8)).toChar() }
-                if (!Utf8.isValidUtf16(chars)) trap("Invalid ${cx.encoding.name.lowercase()} string at ${unsigned(ptr)}")
-                w.string(String(chars))
+                val backing = m.backingByteArrayOrNull()
+                val src = backing ?: m.readBytes(ptr, n)
+                val off = if (backing != null) ptr else 0
+                val utf8Len = Utf8.utf16LeToUtf8Length(src, off, n)
+                if (utf8Len < 0) trap("Invalid ${cx.encoding.name.lowercase()} string at ${unsigned(ptr)}")
+                w.int(utf8Len)
+                val at = w.reserve(utf8Len)
+                Utf8.encodeUtf16LeToUtf8(src, off, n, w.buffer, at)
             }
             StringEncoding.LATIN1_UTF16 -> {
-                val bytes = m.readBytes(ptr, n)
-                w.string(String(bytes, Charsets.ISO_8859_1))
+                val backing = m.backingByteArrayOrNull()
+                val src = backing ?: m.readBytes(ptr, n)
+                val off = if (backing != null) ptr else 0
+                var nonAscii = 0
+                for (i in off until off + n) {
+                    if ((src[i].toInt() and 0xFF) >= 0x80) nonAscii++
+                }
+                val utf8Len = n + nonAscii
+                w.int(utf8Len)
+                val at = w.reserve(utf8Len)
+                val dst = w.buffer
+                var p = at
+                for (i in off until off + n) {
+                    val b = src[i].toInt() and 0xFF
+                    if (b < 0x80) {
+                        dst[p++] = b.toByte()
+                    } else {
+                        dst[p++] = (0xC0 or (b shr 6)).toByte()
+                        dst[p++] = (0x80 or (b and 0x3F)).toByte()
+                    }
+                }
             }
         }
     }
@@ -610,15 +766,13 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
     /** Lists of integers are copied as is; other elements are loaded one by one. */
     private fun loadList(ptr: Int, len: Int, element: WitType) {
         val size = element.size
-        val length = len.toLong() and 0xFFFF_FFFFL
-        val byteLength = length * size
-        if (byteLength > CanonicalAbi.MAX_LIST_BYTE_LENGTH) trap("List byte length $byteLength exceeds the maximum")
-        checkRange(cx.memory, ptr, byteLength, element.align, "list")
-        w.length(length.toInt())
+        val n = DirectCanonicalAbi.checkLiftList(cx.memory, ptr, len, size, element.align)
+        w.length(n)
         if (element.isRawInteger) {
-            if (byteLength > 0) copyFromMemory(cx.memory, ptr, byteLength.toInt())
-        } else {
-            for (i in 0 until length.toInt()) load(element, ptr + i * size)
+            val byteLength = n * size
+            if (byteLength > 0) copyFromMemory(cx.memory, ptr, byteLength)
+        } else if (size > 0) {
+            for (i in 0 until n) load(element, ptr + i * size)
         }
     }
 
@@ -642,17 +796,22 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
     }
 
     /** Bits past the declared flags are ignored, as in the spec's `unpack_flags_from_int`. */
-    private fun flags(raw: IntArray, t: WitType.Flags) {
-        val n = t.names.size
-        val words = raw.copyOf()
-        val rest = n % 32
-        if (rest != 0 && words.isNotEmpty()) words[words.size - 1] = words[words.size - 1] and ((1 shl rest) - 1)
+    private fun flags32(raw: Int, n: Int) {
+        val masked = if (n in 1..31) raw and ((1 shl n) - 1) else raw
         when {
             n == 0 -> Unit
-            n <= 8 -> w.byte(words[0])
-            n <= 16 -> w.short(words[0])
-            else -> words.forEach { w.int(it) }
+            n <= 8 -> w.byte(masked)
+            n <= 16 -> w.short(masked)
+            else -> w.int(masked)
         }
+    }
+
+    private fun flags(words: IntArray, n: Int) {
+        val rest = n % 32
+        if (rest != 0 && words.isNotEmpty()) {
+            words[words.size - 1] = words[words.size - 1] and ((1 shl rest) - 1)
+        }
+        for (i in words.indices) w.int(words[i])
     }
 
     private fun char(codePoint: Int) {

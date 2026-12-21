@@ -544,11 +544,16 @@ class WaitableSet {
 
     fun getPendingEvent(): Event = elems.first { it.hasPendingEvent() }.getPendingEvent()
 
-    fun waitFor(): Event {
+    fun waitFor(cancellable: Boolean = false): Event {
+        val thread = currentThread()
+        val task = thread.task
         numWaiting++
-        currentThread().waitUntil(::hasPendingEvent)
-        numWaiting--
-        return getPendingEvent()
+        try {
+            thread.waitUntil { hasPendingEvent() || (cancellable && task.hasPendingCancel()) }
+        } finally {
+            numWaiting--
+        }
+        return if (cancellable && task.deliverPendingCancel()) Event(EventCode.TASK_CANCELLED, 0, 0) else getPendingEvent()
     }
 
     fun poll(): Event = if (!hasPendingEvent()) Event(EventCode.NONE, 0, 0) else getPendingEvent()
@@ -588,6 +593,10 @@ class Subtask : Waitable() {
 
     fun addLender(h: ResourceHandle) {
         h.numLends++
+        lenders!!.add(h)
+    }
+
+    internal fun adoptLender(h: ResourceHandle) {
         lenders!!.add(h)
     }
 

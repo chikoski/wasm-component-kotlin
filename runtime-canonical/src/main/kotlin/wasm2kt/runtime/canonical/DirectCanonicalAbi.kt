@@ -326,13 +326,26 @@ object DirectCanonicalAbi {
 
     fun checkLowerListLength(length: Int, elemSize: Int): Int {
         require(length >= 0) { "Negative list length $length" }
+        require(elemSize >= 0) { "Negative list element size $elemSize" }
+        if (elemSize == 0) {
+            require(length.toLong() <= MAX_LIST_BYTE_LENGTH) { "List length $length exceeds the Canonical ABI limit" }
+            return 0
+        }
         val byteLength = length.toLong() * elemSize
         require(byteLength <= MAX_LIST_BYTE_LENGTH) { "List of $byteLength bytes exceeds the Canonical ABI limit" }
         return byteLength.toInt()
     }
 
     fun checkLiftList(memory: CanonicalMemory, ptr: Int, len: Int, elemSize: Int, elemAlign: Int): Int {
+        require(elemSize >= 0) { "Negative list element size $elemSize" }
         val length = len.toLong() and 0xFFFF_FFFFL
+        if (elemSize == 0) {
+            if (length > MAX_LIST_BYTE_LENGTH) {
+                trap("List length $length exceeds the maximum")
+            }
+            checkRange(memory, ptr, 0L, elemAlign, "list")
+            return length.toInt()
+        }
         val byteLength = length * elemSize
         if (byteLength > MAX_LIST_BYTE_LENGTH) {
             trap("List byte length $byteLength exceeds the maximum")
@@ -433,5 +446,73 @@ object Utf8 {
             }
         }
         return true
+    }
+
+    /**
+     * Validates little-endian UTF-16 bytes in `[offset, offset + byteLength)` and returns the
+     * exact encoded UTF-8 byte length, or `-1` if any surrogate is unpaired.
+     */
+    internal fun utf16LeToUtf8Length(bytes: ByteArray, offset: Int, byteLength: Int): Int {
+        if ((byteLength and 1) != 0) return -1
+        var utf8Len = 0
+        var i = offset
+        val end = offset + byteLength
+        while (i < end) {
+            val cu = (bytes[i].toInt() and 0xFF) or ((bytes[i + 1].toInt() and 0xFF) shl 8)
+            when {
+                cu < 0x80 -> { utf8Len += 1; i += 2 }
+                cu < 0x800 -> { utf8Len += 2; i += 2 }
+                cu in 0xD800..0xDBFF -> {
+                    if (i + 2 >= end) return -1
+                    val low = (bytes[i + 2].toInt() and 0xFF) or ((bytes[i + 3].toInt() and 0xFF) shl 8)
+                    if (low !in 0xDC00..0xDFFF) return -1
+                    utf8Len += 4
+                    i += 4
+                }
+                cu in 0xDC00..0xDFFF -> return -1
+                else -> { utf8Len += 3; i += 2 }
+            }
+        }
+        return utf8Len
+    }
+
+    /** Validates that little-endian UTF-16 bytes have no unpaired surrogates. */
+    internal fun isValidUtf16Le(bytes: ByteArray, offset: Int = 0, byteLength: Int = bytes.size - offset): Boolean =
+        utf16LeToUtf8Length(bytes, offset, byteLength) >= 0
+
+    /** Encodes validated little-endian UTF-16 bytes directly into [dst] starting at [dstOffset] as UTF-8. */
+    internal fun encodeUtf16LeToUtf8(src: ByteArray, srcOffset: Int, byteLength: Int, dst: ByteArray, dstOffset: Int) {
+        var i = srcOffset
+        val end = srcOffset + byteLength
+        var p = dstOffset
+        while (i < end) {
+            val cu = (src[i].toInt() and 0xFF) or ((src[i + 1].toInt() and 0xFF) shl 8)
+            when {
+                cu < 0x80 -> {
+                    dst[p++] = cu.toByte()
+                    i += 2
+                }
+                cu < 0x800 -> {
+                    dst[p++] = (0xC0 or (cu shr 6)).toByte()
+                    dst[p++] = (0x80 or (cu and 0x3F)).toByte()
+                    i += 2
+                }
+                cu in 0xD800..0xDBFF -> {
+                    val low = (src[i + 2].toInt() and 0xFF) or ((src[i + 3].toInt() and 0xFF) shl 8)
+                    val cp = 0x10000 + ((cu - 0xD800) shl 10) + (low - 0xDC00)
+                    dst[p++] = (0xF0 or (cp shr 18)).toByte()
+                    dst[p++] = (0x80 or ((cp shr 12) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or ((cp shr 6) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or (cp and 0x3F)).toByte()
+                    i += 4
+                }
+                else -> {
+                    dst[p++] = (0xE0 or (cu shr 12)).toByte()
+                    dst[p++] = (0x80 or ((cu shr 6) and 0x3F)).toByte()
+                    dst[p++] = (0x80 or (cu and 0x3F)).toByte()
+                    i += 2
+                }
+            }
+        }
     }
 }

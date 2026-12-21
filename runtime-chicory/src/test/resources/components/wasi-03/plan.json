@@ -1197,6 +1197,7 @@
       "kind": "waitable-set-poll",
       "instance": 0,
       "options": 8,
+      "cancellable": false,
       "index": 32
     },
     {

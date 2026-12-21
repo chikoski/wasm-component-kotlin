@@ -552,49 +552,90 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     fun callHostAsync(importIndex: Int, type: FuncType, optionsIndex: Int, coreArgs: LongArray): LongArray {
         val cx = host.context(optionsIndex, AbiBoundaryDirection.GUEST_TO_HOST)
         val key = host.importDispatchKey(importIndex)
-        val args = liftImportArgs(type, cx, coreArgs, CanonicalAbi.MAX_FLAT_ASYNC_PARAMS)
-        val retPtr = if (type.results.isNotEmpty()) coreArgs[coreArgs.size - 1].toInt() else null
+        val retPtr = if (type.results.isNotEmpty()) {
+            val p = coreArgs[coreArgs.size - 1].toInt()
+            host.mapUnsupported {
+                val resultTuple = type.resultTuple
+                checkRange(cx.memory, p, resultTuple.size.toLong(), resultTuple.align, "return pointer")
+            }
+            p
+        } else {
+            null
+        }
+        val args = try {
+            liftImportArgs(type, cx, coreArgs, CanonicalAbi.MAX_FLAT_ASYNC_PARAMS)
+        } catch (e: Throwable) {
+            cx.releaseLends()
+            throw e
+        }
         val fn = if (type.async) host.asyncHostImport(importIndex) else null
         if (fn == null) {
-            val results = writerFor(type.results)
-            host.bind { host.guard.hostImport { host.hostImport(importIndex).call(args.toReader(), results) } }
-            val reader = results.toReader()
-            if (retPtr != null) Lowerer(cx, reader).storeTupleAt(type.resultTuple, retPtr)
-            checkImportResults(reader, key)
-            return longArrayOf(Subtask.State.RETURNED.toLong())
+            return try {
+                val results = writerFor(type.results)
+                host.bind { host.guard.hostImport { host.hostImport(importIndex).call(args.toReader(), results) } }
+                val reader = results.toReader()
+                try {
+                    if (retPtr != null) Lowerer(cx, reader).storeTupleAt(type.resultTuple, retPtr)
+                    checkImportResults(reader, key)
+                    cx.commitMoves()
+                } catch (e: Throwable) {
+                    cx.rollbackLowering()
+                    throw e
+                }
+                longArrayOf(Subtask.State.RETURNED.toLong())
+            } finally {
+                cx.releaseLends()
+            }
         }
         val caller = currentThread()
         val subtask = Subtask()
         subtask.state = Subtask.State.STARTED
+        cx.takeGuestLenders(subtask::adoptLender)
         val subtaski = caller.task.inst.handles.add(subtask)
         val results = writerFor(type.results)
-        val job = launchHostImport(fn, args.toReader(), results) { cause ->
-            if (subtask.resolved()) return@launchHostImport
-            when {
-                cause == null -> {
-                    try {
-                        host.guest {
-                            val reader = results.toReader()
-                            if (retPtr != null) Lowerer(cx, reader).storeTupleAt(type.resultTuple, retPtr)
-                            checkImportResults(reader, key)
+        val job = try {
+            launchHostImport(fn, args.toReader(), results) { cause ->
+                if (subtask.resolved()) return@launchHostImport
+                when {
+                    cause == null -> {
+                        try {
+                            host.guest {
+                                val reader = results.toReader()
+                                try {
+                                    if (retPtr != null) Lowerer(cx, reader).storeTupleAt(type.resultTuple, retPtr)
+                                    checkImportResults(reader, key)
+                                    cx.commitMoves()
+                                } catch (e: Throwable) {
+                                    cx.rollbackLowering()
+                                    throw e
+                                } finally {
+                                    cx.releaseLends()
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            subtask.deliverResolve()
+                            failAll(host.asTrap(e))
+                            return@launchHostImport
                         }
-                    } catch (e: Throwable) {
-                        failAll(host.asTrap(e))
+                        subtask.resolve(Subtask.State.RETURNED, LongArray(0))
+                    }
+                    cause is CancellationException && subtask.cancellationRequested ->
+                        subtask.resolve(Subtask.State.CANCELLED_BEFORE_RETURNED, LongArray(0))
+                    else -> {
+                        subtask.deliverResolve()
+                        failAll(runCatching { host.guest { importFailed(key, cause) } }.exceptionOrNull()!!)
                         return@launchHostImport
                     }
-                    subtask.resolve(Subtask.State.RETURNED, LongArray(0))
                 }
-                cause is CancellationException && subtask.cancellationRequested ->
-                    subtask.resolve(Subtask.State.CANCELLED_BEFORE_RETURNED, LongArray(0))
-                else -> {
-                    failAll(runCatching { host.guest { importFailed(key, cause) } }.exceptionOrNull()!!)
-                    return@launchHostImport
+                subtask.setPendingEvent {
+                    if (subtask.resolved()) subtask.deliverResolve()
+                    Event(EventCode.SUBTASK, subtaski, subtask.state)
                 }
             }
-            subtask.setPendingEvent {
-                if (subtask.resolved()) subtask.deliverResolve()
-                Event(EventCode.SUBTASK, subtaski, subtask.state)
-            }
+        } catch (e: Throwable) {
+            caller.task.inst.handles.remove(subtaski)
+            subtask.deliverResolve()
+            throw e
         }
         subtask.onCancel = { job.cancel() }
         return longArrayOf((Subtask.State.STARTED or (subtaski shl 4)).toLong())
@@ -697,19 +738,28 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             checkMayLeave("waitable-set.wait")
             val inst = state(t.instance!!)
             val wset = inst.handles.get(args[0].toInt()) as? WaitableSet ?: trap("Handle is not a waitable set")
+            val cancellable = t.cancellable || (t.options?.let { host.canonOptions(it).cancellable } ?: false)
+            val task = currentTask()
+            if (cancellable && task.deliverPendingCancel()) {
+                return unpackEvent(memoryOf(t.options), args[1].toInt(), Event(EventCode.TASK_CANCELLED, 0, 0))
+            }
             if (!wset.hasPendingEvent()) checkBlocking()
             val thread = currentThread()
-            thread.cancellable = t.cancellable
-            val event = wset.waitFor()
-            thread.cancellable = false
+            thread.cancellable = cancellable
+            val event = try {
+                wset.waitFor(cancellable)
+            } finally {
+                thread.cancellable = false
+            }
             unpackEvent(memoryOf(t.options), args[1].toInt(), event)
         }
         "waitable-set-poll" -> {
             checkMayLeave("waitable-set.poll")
             val inst = state(t.instance!!)
             val wset = inst.handles.get(args[0].toInt()) as? WaitableSet ?: trap("Handle is not a waitable set")
+            val cancellable = t.cancellable || (t.options?.let { host.canonOptions(it).cancellable } ?: false)
             val task = currentTask()
-            val event = if (t.cancellable && task.deliverPendingCancel()) Event(EventCode.TASK_CANCELLED, 0, 0) else wset.poll()
+            val event = if (cancellable && task.deliverPendingCancel()) Event(EventCode.TASK_CANCELLED, 0, 0) else wset.poll()
             unpackEvent(memoryOf(t.options), args[1].toInt(), event)
         }
         "waitable-set-drop" -> {
@@ -1584,10 +1634,50 @@ class AsyncAbi(private val host: AsyncBackendHost) {
 
         override fun read(n: Int): CopiedValues {
             val start = source.values.size - reader.remaining
-            if (element != null) repeat(n) { skip(element, reader) }
+            if (element != null) {
+                val wireSize = fixedWireSize(element)
+                if (wireSize > 0) {
+                    val total = n.toLong() * wireSize
+                    require(total <= reader.remaining.toLong()) { "WIT value ends early: need $total bytes, ${reader.remaining} left" }
+                    reader.region(total.toInt()) { _, _ -> }
+                } else if (wireSize < 0) {
+                    repeat(n) { skip(element, reader) }
+                }
+            }
             val end = source.values.size - reader.remaining
             progress += n
             return CopiedValues(n, source.values.copyOfRange(start, end), emptyList())
+        }
+
+        /** Fixed byte width of [t] in the binary format (ADR-0015), or `-1` when variable-width. */
+        private fun fixedWireSize(t: WitType): Int = when (t) {
+            WitType.Bool, WitType.S8, WitType.U8 -> 1
+            WitType.S16, WitType.U16 -> 2
+            WitType.S32, WitType.U32, WitType.F32, WitType.Char -> 4
+            WitType.S64, WitType.U64, WitType.F64 -> 8
+            is WitType.Flags -> t.size
+            is WitType.Own, is WitType.Borrow, is WitType.Stream, is WitType.Future, WitType.ErrorContext -> 4
+            is WitType.Record -> {
+                var sum = 0L
+                for (i in t.fields.indices) {
+                    val s = fixedWireSize(t.fields[i].second)
+                    if (s < 0) return -1
+                    sum += s
+                    if (sum > Int.MAX_VALUE) return -1
+                }
+                sum.toInt()
+            }
+            is WitType.Tuple -> {
+                var sum = 0L
+                for (i in t.types.indices) {
+                    val s = fixedWireSize(t.types[i])
+                    if (s < 0) return -1
+                    sum += s
+                    if (sum > Int.MAX_VALUE) return -1
+                }
+                sum.toInt()
+            }
+            WitType.Str, is WitType.ListOf, is WitType.Variant, is WitType.Unsupported -> -1
         }
 
         /** Reads past one value of [t] in the binary format (ADR-0015). */
@@ -1597,15 +1687,29 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                 WitType.S16, WitType.U16 -> r.short()
                 WitType.S32, WitType.U32, WitType.F32, WitType.Char -> r.int()
                 WitType.S64, WitType.U64, WitType.F64 -> r.long()
-                WitType.Str -> r.string()
-                is WitType.ListOf -> repeat(r.length()) { skip(t.element, r) }
+                WitType.Str -> r.region(r.length()) { _, _ -> }
+                is WitType.ListOf -> {
+                    val n = r.length()
+                    val elem = t.element
+                    val wireSize = fixedWireSize(elem)
+                    if (wireSize == 0) {
+                        require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "List length $n exceeds the Canonical ABI limit" }
+                    } else if (wireSize > 0) {
+                        val total = n.toLong() * wireSize
+                        require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "List of $total bytes exceeds the Canonical ABI limit" }
+                        require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                        r.region(total.toInt()) { _, _ -> }
+                    } else {
+                        repeat(n) { skip(elem, r) }
+                    }
+                }
                 is WitType.Record -> t.fields.forEach { skip(it.second, r) }
                 is WitType.Tuple -> t.types.forEach { skip(it, r) }
                 is WitType.Flags -> when {
                     t.names.isEmpty() -> Unit
                     t.names.size <= 8 -> r.byte()
                     t.names.size <= 16 -> r.short()
-                    else -> repeat((t.names.size + 31) / 32) { r.int() }
+                    else -> r.region(4 * ((t.names.size + 31) / 32)) { _, _ -> }
                 }
                 is WitType.Variant -> {
                     val case = when (t.kind) {

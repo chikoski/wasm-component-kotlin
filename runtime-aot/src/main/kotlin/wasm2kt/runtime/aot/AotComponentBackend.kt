@@ -29,11 +29,14 @@ import wasm2kt.runtime.canonical.HandleTable
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.Lifter
 import wasm2kt.runtime.canonical.Lowerer
+import wasm2kt.runtime.canonical.ResourceHandle
 import wasm2kt.runtime.canonical.ResourceTable
+import wasm2kt.runtime.canonical.StackSwitching
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.UnsupportedAsyncIntrinsicException
 import wasm2kt.runtime.canonical.UnsupportedWitTypeException
 import wasm2kt.runtime.canonical.WitType
+import wasm2kt.runtime.canonical.checkRange
 import wasm2kt.runtime.canonical.shortInterfaceName
 import wasm2kt.runtime.canonical.trap
 import wasm2kt.runtime.canonical.unversionedInterfaceName
@@ -187,6 +190,8 @@ class AotComponentBackend(
 
     override fun handleTableForInstance(instanceIndex: Int): HandleTable =
         async?.state(instanceIndex)?.handles ?: super.handleTableForInstance(instanceIndex)
+
+    override fun isCallInProgress(): Boolean = guard.entered || (usesAsync && StackSwitching.currentHandler() != null)
 
     override fun onPoison() {
         async?.abandon()
@@ -419,45 +424,56 @@ class AotComponentBackend(
         val paramTypes = type.paramTypes
         val flatParamCount = mapAotUnsupported { type.flatParamCount }
         val flatResultCount = mapAotUnsupported { type.flatResultCount }
-
-        mapAotUnsupported {
-            if (flatParamCount > CanonicalAbi.MAX_FLAT_PARAMS) {
-                lifter.loadTuple(coreArgs[0].toInt(), type.paramTuple)
-            } else if (paramTypes.isNotEmpty()) {
-                val reader = Lifter.FlatReader(coreArgs)
-                for (i in paramTypes.indices) {
-                    lifter.liftFlat(paramTypes[i], reader)
-                }
+        val retPtr = if (flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS) {
+            val p = coreArgs[coreArgs.size - 1].toInt()
+            mapAotUnsupported {
+                val resultTuple = type.resultTuple
+                checkRange(cx.memory, p, resultTuple.size.toLong(), resultTuple.align, "return pointer")
             }
+            p
+        } else {
+            null
         }
 
-        val results = WitWriter()
-        bind { guard.hostImport { fn.call(args.toReader(), results) } }
-        val reader = results.toReader()
-
-        val lowerer = Lowerer(cx, reader)
         return try {
-            val lowered = mapAotUnsupported {
-                if (flatResultCount > CanonicalAbi.MAX_FLAT_RESULTS) {
-                    val retPtr = coreArgs[coreArgs.size - 1].toInt()
-                    lowerer.storeTupleAt(type.resultTuple, retPtr)
-                    null
-                } else if (type.results.isEmpty()) {
-                    null
-                } else {
-                    val out = LongArray(flatResultCount)
-                    lowerer.lowerFlat(type.results[0], out, 0)
-                    out
+            mapAotUnsupported {
+                if (flatParamCount > CanonicalAbi.MAX_FLAT_PARAMS) {
+                    lifter.loadTuple(coreArgs[0].toInt(), type.paramTuple)
+                } else if (paramTypes.isNotEmpty()) {
+                    val reader = Lifter.FlatReader(coreArgs)
+                    for (i in paramTypes.indices) {
+                        lifter.liftFlat(paramTypes[i], reader)
+                    }
                 }
             }
-            if (reader.remaining != 0) {
-                throw IllegalStateException("${reader.remaining} unread bytes after the results of host import '$dispatchKey'")
+
+            val results = WitWriter()
+            bind { guard.hostImport { fn.call(args.toReader(), results) } }
+            val reader = results.toReader()
+
+            val lowerer = Lowerer(cx, reader)
+            try {
+                val lowered = mapAotUnsupported {
+                    if (retPtr != null) {
+                        lowerer.storeTupleAt(type.resultTuple, retPtr)
+                        null
+                    } else if (type.results.isEmpty()) {
+                        null
+                    } else {
+                        val out = LongArray(flatResultCount)
+                        lowerer.lowerFlat(type.results[0], out, 0)
+                        out
+                    }
+                }
+                if (reader.remaining != 0) {
+                    throw IllegalStateException("${reader.remaining} unread bytes after the results of host import '$dispatchKey'")
+                }
+                rc.commitMoves()
+                lowered
+            } catch (t: Throwable) {
+                rc.rollbackLowering()
+                throw t
             }
-            rc.commitMoves()
-            lowered
-        } catch (t: Throwable) {
-            rc.rollbackLowering()
-            throw t
         } finally {
             rc.releaseLends()
         }
@@ -726,5 +742,6 @@ class AotComponentBackend(
         override fun rollbackLowering() = rc.rollbackLowering()
         override fun releaseLends() = rc.releaseLends()
         override fun checkBorrowsDropped() = rc.checkBorrowsDropped()
+        override fun takeGuestLenders(target: (ResourceHandle) -> Unit) = rc.takeGuestLenders(target)
     }
 }

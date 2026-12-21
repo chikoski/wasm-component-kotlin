@@ -1453,4 +1453,137 @@ class RuntimeAotTest {
             AotDispatchSupport.invokeExternalRaw(FuncRef.core(voidCore, 0, "(R)V"), longArrayOf(1L), 0)
         }
     }
+
+    @Test
+    fun `async AotComponentBackend invokes onPoison and abandons store on may_leave violation in resourceNew and resourceDrop (#270)`() {
+        val opts = AotCanonOptions(StringEncoding.UTF8, instance = 0, memoryIndex = null, async = false)
+        val tableDesc = AotResourceTableDesc(index = 0, resource = 0, imported = false, instance = 0, definedInInstance = 0)
+        for (op in listOf("new", "drop")) {
+            val rt = AotComponentBackend(
+                imports = null,
+                resourceTables = arrayOf(tableDesc),
+                usesAsync = true,
+            ).apply {
+                registerOptions(0, opts)
+                setExports(
+                    arrayOf(
+                        AotExportDesc(
+                            instance = null,
+                            name = "violate",
+                            type = FuncType(emptyList(), emptyList()),
+                            options = opts,
+                            optionsIndex = 0,
+                            func = AotCoreFunction {
+                                val h = if (op == "drop") resourceNew(0, 123) else 0
+                                guard.withoutLeaving {
+                                    if (op == "new") resourceNew(0, 1) else resourceDrop(0, h)
+                                }
+                                null
+                            },
+                        ),
+                    ),
+                )
+            }
+            assertThrows<ComponentTrapException>("may_leave violation in resource.$op must trap") {
+                rt.invoke(rt.resolve("violate"), WitWriter().toReader())
+            }
+            assertTrue(rt.async!!.store.abandoned, "onPoison must call async.abandon() on resource.$op may_leave trap")
+            assertThrows<ComponentTrapException> { rt.resolve("violate") }
+            rt.close()
+        }
+    }
+
+    @Test
+    fun `AotComponentBackend rejects invalid retPtr before calling host import (#281) and detects async dropResource reentry (#279)`() {
+        val mem = LinearMemory(1, 2)
+        val opts = AotCanonOptions(StringEncoding.UTF8, instance = 0, memoryIndex = 0, async = false).apply {
+            memory = mem
+        }
+        var hostCalls = 0
+        val dispatcher = object : WitHostImportDispatcher {
+            override fun hostFunction(name: String): WitHostFunction? = WitHostFunction { _, r ->
+                hostCalls++
+                r.int(1); r.int(2)
+            }
+        }
+        val rt = AotComponentBackend(
+            imports = dispatcher,
+            resourceTables = emptyArray(),
+            usesAsync = false,
+            importDescs = arrayOf(AotImportDesc(0, "env#pair")),
+        ).apply {
+            registerOptions(0, opts)
+            registerMemory(0, mem)
+        }
+        val pairType = FuncType(emptyList(), listOf(WitType.S32, WitType.S32))
+        assertThrows<ComponentTrapException> { rt.callHost("env#pair", pairType, opts, longArrayOf(2L)) } // misaligned
+        assertThrows<ComponentTrapException> { rt.callHost("env#pair", pairType, opts, longArrayOf(65_536L)) } // OOB
+        assertEquals(0, hostCalls)
+        rt.close()
+
+        // #279: dropResource from inside a guest thread on an async component with a destructor poisons and abandons.
+        val resDesc = AotResourceTableDesc(index = 0, resource = 0, imported = false, instance = 0, definedInInstance = 0)
+        var dtorCalls = 0
+        lateinit var asyncRt: AotComponentBackend
+        asyncRt = AotComponentBackend(
+            imports = object : WitHostImportDispatcher {
+                override fun hostFunction(name: String): WitHostFunction? = WitHostFunction { a, _ ->
+                    asyncRt.dropResource(a.int())
+                }
+            },
+            resourceTables = arrayOf(resDesc),
+            usesAsync = true,
+            importDescs = arrayOf(AotImportDesc(0, "env#drop-now")),
+        ).apply {
+            registerOptions(0, opts)
+            registerMemory(0, mem)
+            registerResourceDtor(0, AotResourceDtor { dtorCalls++ })
+            setExports(
+                arrayOf(
+                    AotExportDesc(
+                        instance = null,
+                        name = "make",
+                        type = FuncType(emptyList(), listOf(WitType.Own(0))),
+                        options = opts,
+                        optionsIndex = 0,
+                        func = AotCoreFunction { longArrayOf(resourceNew(0, 77).toLong()) },
+                    ),
+                    AotExportDesc(
+                        instance = null,
+                        name = "reenter-drop",
+                        type = FuncType(listOf("h" to WitType.S32), emptyList()),
+                        options = opts,
+                        optionsIndex = 0,
+                        func = AotCoreFunction { a ->
+                            callHostAsyncAware(0, FuncType(listOf("h" to WitType.S32), emptyList()), 0, a)
+                        },
+                    ),
+                ),
+            )
+        }
+        val handle = asyncRt.invoke(asyncRt.resolve("make"), WitWriter().toReader()).int()
+        assertThrows<ComponentTrapException> {
+            asyncRt.invoke(asyncRt.resolve("reenter-drop"), WitWriter().apply { int(handle) }.toReader())
+        }
+        assertEquals(0, dtorCalls)
+        assertTrue(asyncRt.async!!.store.abandoned)
+        asyncRt.close()
+
+        // #278: DirectResourceContext.liftBorrow tracks numLends, transfers to takeGuestLenders, and releases.
+        val importedDesc = AotResourceTableDesc(index = 0, resource = 0, imported = true, instance = 0, definedInInstance = -1)
+        val borrowRt = AotComponentBackend(imports = null, resourceTables = arrayOf(importedDesc), usesAsync = true)
+        val h = borrowRt.resourceNew(0, 55)
+        val rc = borrowRt.newResourceContext(AbiDirection.GUEST_TO_HOST)
+        assertEquals(55, rc.liftBorrow(0, h))
+        assertThrows<ComponentTrapException> { borrowRt.resourceDrop(0, h) }
+        val transferred = ArrayList<wasm2kt.runtime.canonical.ResourceHandle>()
+        rc.takeGuestLenders { transferred.add(it) }
+        assertEquals(1, transferred.size)
+        assertEquals(1, transferred[0].numLends)
+        rc.releaseLends()
+        assertEquals(1, transferred[0].numLends) // already moved to external scope
+        transferred[0].numLends--
+        borrowRt.resourceDrop(0, h)
+        borrowRt.close()
+    }
 }

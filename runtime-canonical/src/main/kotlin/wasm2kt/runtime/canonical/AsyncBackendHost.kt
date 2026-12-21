@@ -37,6 +37,7 @@ class AsyncCanonOptions(
     val callback: ((LongArray) -> LongArray)?,
     val async: Boolean,
     val instance: Int = 0,
+    val cancellable: Boolean = false,
 )
 
 @InternalWasm2KtApi
@@ -81,6 +82,11 @@ interface AsyncAbiContext : AbiContext {
     fun rollbackLowering()
     fun releaseLends()
     fun checkBorrowsDropped()
+    /**
+     * Moves guest resource handles lent during argument lifting to a caller-managed scope (such as
+     * a [Subtask]) without changing their `numLends` counts.
+     */
+    fun takeGuestLenders(target: (ResourceHandle) -> Unit) {}
 }
 
 @InternalWasm2KtApi
