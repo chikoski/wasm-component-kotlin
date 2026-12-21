@@ -1348,4 +1348,109 @@ class RuntimeAotTest {
         assertThrows<IllegalStateException> { rtSync.exitSyncCall() } // syncCallStack was unwound by exitDirect
         assertThrows<ComponentTrapException> { rtSync.enterDirect() }
     }
+
+    @Test
+    fun `LinearMemory verified direct helpers round-trip 16, 32, and 64 bit values`() {
+        val mem = LinearMemory(1, 1)
+        val data = mem.backingArray()
+        LinearMemory.writeI16Verified(data, 0, -12345)
+        LinearMemory.writeI16Verified(data, 2, 0xBEEF)
+        LinearMemory.writeI32Verified(data, 4, Int.MIN_VALUE)
+        LinearMemory.writeI32Verified(data, 8, 0x1234_5678)
+        LinearMemory.writeI64Verified(data, 16, Long.MIN_VALUE + 0x0102_0304_0506_0708L)
+
+        assertEquals(-12345, LinearMemory.readI16SVerified(data, 0))
+        assertEquals((-12345) and 0xFFFF, LinearMemory.readI16UVerified(data, 0))
+        assertEquals(0xBEEF, LinearMemory.readI16UVerified(data, 2))
+        assertEquals(0xBEEF.toShort().toInt(), LinearMemory.readI16SVerified(data, 2))
+        assertEquals(Int.MIN_VALUE, LinearMemory.readI32Verified(data, 4))
+        assertEquals(0x1234_5678, LinearMemory.readI32Verified(data, 8))
+        assertEquals(Long.MIN_VALUE + 0x0102_0304_0506_0708L, LinearMemory.readI64Verified(data, 16))
+        // Matches checked LinearMemory reads on the same addresses.
+        assertEquals(mem.loadI32(4), LinearMemory.readI32Verified(data, 4))
+        assertEquals(mem.loadI64(16), LinearMemory.readI64Verified(data, 16))
+    }
+
+    @Test
+    fun `AotDispatchSupport caches signatures and dispatches raw Host and RawCallableCoreModule calls`() {
+        // 0-arg host trampoline reuses EMPTY_LONGS without allocating input arrays.
+        var observedZeroArgArray: LongArray? = null
+        val zeroHost = FuncRef.host("()V", HostTrampoline { args ->
+            observedZeroArgArray = args
+            null
+        })
+        assertNull(AotDispatchSupport.invokeExternal(zeroHost, emptyArray()))
+        assertSame(AotDispatchSupport.EMPTY_LONGS, observedZeroArgArray)
+        observedZeroArgArray = null
+        assertNull(AotDispatchSupport.invokeExternalRaw(zeroHost, AotDispatchSupport.EMPTY_LONGS, 0))
+        assertSame(AotDispatchSupport.EMPTY_LONGS, observedZeroArgArray)
+
+        // Multi-type host trampoline via raw path preserves float/double raw bits and validates result count.
+        val nanF32Bits = 0x7FC0_1234
+        val nanF64Bits = 0x7FF8_0123_4567_89ABuL.toLong()
+        val mixedHost = FuncRef.host("(IJFD)FD", HostTrampoline { args ->
+            assertEquals(7L, args[0])
+            assertEquals(-9L, args[1])
+            assertEquals(nanF32Bits, args[2].toInt())
+            assertEquals(nanF64Bits, args[3])
+            longArrayOf(args[2], args[3])
+        })
+        val mixedRes = AotDispatchSupport.invokeExternalRaw(
+            mixedHost,
+            longArrayOf(7L, -9L, nanF32Bits.toLong(), nanF64Bits),
+            2,
+        )!!
+        assertEquals(nanF32Bits, mixedRes[0].toInt())
+        assertEquals(nanF64Bits, mixedRes[1])
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternalRaw(mixedHost, longArrayOf(7L, -9L, nanF32Bits.toLong(), nanF64Bits), 1)
+        }
+
+        // RawCallableCoreModule bypasses invokeIndirect completely.
+        val rawCore = object : RawCallableCoreModule {
+            override fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>? =
+                throw AssertionError("invokeIndirect must not be called for RawCallableCoreModule")
+
+            override fun invokeRaw(funcIndex: Int, args: LongArray): LongArray? =
+                longArrayOf(funcIndex.toLong() + args[0] + args[1])
+        }
+        val rawRef = FuncRef.core(rawCore, 3, "(II)I")
+        assertEquals(13L, AotDispatchSupport.invokeExternalRaw(rawRef, longArrayOf(4L, 6L), 1)!!.single())
+
+        // Non-raw CoreModuleInstance falls back via cached signature parsing.
+        var indirectCalls = 0
+        val plainCore = object : CoreModuleInstance {
+            override fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>? {
+                indirectCalls++
+                return arrayOf((args[0] as Int) * 3, (args[1] as Long) + 1L)
+            }
+        }
+        val plainRef = FuncRef.core(plainCore, 2, "(IJ)IJ")
+        val fallback1 = AotDispatchSupport.invokeExternalRaw(plainRef, longArrayOf(5L, 10L), 2)!!
+        val fallback2 = AotDispatchSupport.invokeExternalRaw(plainRef, longArrayOf(7L, 20L), 2)!!
+        assertEquals(2, indirectCalls)
+        assertEquals(listOf(15L, 11L), fallback1.toList())
+        assertEquals(listOf(21L, 21L), fallback2.toList())
+
+        // Void CoreModuleInstance fallback and error cases for malformed/unsupported signatures.
+        val voidCore = object : CoreModuleInstance {
+            override fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>? = null
+        }
+        assertNull(AotDispatchSupport.invokeExternalRaw(FuncRef.core(voidCore, 0, "()V"), AotDispatchSupport.EMPTY_LONGS, 0))
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternal(FuncRef.host("", HostTrampoline { null }), emptyArray())
+        }
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternal(FuncRef.host("(X)I", HostTrampoline { null }), arrayOf(1))
+        }
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternal(FuncRef.host("(I)VV", HostTrampoline { null }), arrayOf(1))
+        }
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternal(FuncRef.host("(II)I", HostTrampoline { null }), arrayOf(1))
+        }
+        assertThrows<IllegalStateException> {
+            AotDispatchSupport.invokeExternalRaw(FuncRef.core(voidCore, 0, "(R)V"), longArrayOf(1L), 0)
+        }
+    }
 }

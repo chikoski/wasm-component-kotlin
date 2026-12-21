@@ -9,6 +9,7 @@ import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.LineNumberNode
 import wasm2kt.runtime.ComponentTrapException
+import wasm2kt.runtime.aot.AotDispatchSupport
 import wasm2kt.runtime.aot.FuncRef
 import wasm2kt.runtime.aot.FuncTable
 import wasm2kt.runtime.aot.HostTrampoline
@@ -29,6 +30,7 @@ import kotlin.io.path.nameWithoutExtension
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class AotCoreCompilerTest {
@@ -1533,5 +1535,108 @@ class AotCoreCompilerTest {
         AotCoreCompiler.verifyAll(compiledOutlined)
         val outlinedLoader = CompiledModuleLoader(compiledOutlined)
         assertEquals(60, outlinedLoader.invoke(outlinedLoader.instantiate(), "splitSum", 2))
+    }
+
+    @Test
+    fun `external call_indirect uses invokeExternalRaw fast path for pure numeric Host and RawCallableCoreModule targets`() {
+        // Module has call_indirect signatures: ()I, (II)I, (FD)FD, and (R)I.
+        val callerMod = wasmModule(
+            1 to typeSection(
+                funcType(emptyList(), listOf(I32)),           // type 0: () -> i32
+                funcType(listOf(I32, I32), listOf(I32)),      // type 1: (i32, i32) -> i32
+                funcType(listOf(F32, F64), listOf(F32, F64)), // type 2: (f32, f64) -> (f32, f64)
+                funcType(listOf(FUNCREF), listOf(I32)),       // type 3: (funcref) -> i32
+            ),
+            3 to funcSection(0, 1, 2, 3),
+            4 to tableSection(funcrefTable(8)),
+            7 to exportSection(
+                "tab" to (0x01 to 0),
+                "call0" to (0x00 to 0),
+                "call2" to (0x00 to 1),
+                "callMv" to (0x00 to 2),
+                "callRef" to (0x00 to 3),
+            ),
+            10 to codeSection(
+                // call0(): call_indirect[0] type 0
+                codeBody(emptyList(), listOf(0x41, 0x00, 0x11, 0x00, 0x00)),
+                // call2(a, b): call_indirect[1] type 1
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x41, 0x01, 0x11, 0x01, 0x00)),
+                // callMv(f, d): call_indirect[2] type 2
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x41, 0x02, 0x11, 0x02, 0x00)),
+                // callRef(r): call_indirect[3] type 3
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x41, 0x03, 0x11, 0x03, 0x00)),
+            ),
+        )
+        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(callerMod, 0), "wasm2kt.test.rawind", "Core0")
+        AotCoreCompiler.verifyAll(compiled)
+
+        // Inspect emitted Dispatch_0 bytecode to confirm raw fast path is emitted for numeric signatures only.
+        val dispatchBytes = compiled.classes.entries.single { it.key.contains("Dispatch_") }.value
+        val cn = org.objectweb.asm.tree.ClassNode()
+        org.objectweb.asm.ClassReader(dispatchBytes).accept(cn, 0)
+        fun methodCalls(name: String): Set<String> =
+            cn.methods.single { it.name == name }.instructions.toArray()
+                .filterIsInstance<org.objectweb.asm.tree.MethodInsnNode>()
+                .mapTo(HashSet()) { "${it.owner.substringAfterLast('/')}.${it.name}${it.desc}" }
+        val call0Calls = methodCalls("callIndirect_0")
+        val call2Calls = methodCalls("callIndirect_1")
+        val callMvCalls = methodCalls("callIndirect_2")
+        val callRefCalls = methodCalls("callIndirect_3")
+        assertTrue(call0Calls.any { it.startsWith("AotDispatchSupport.invokeExternalRaw(") })
+        assertTrue(call2Calls.any { it.startsWith("AotDispatchSupport.invokeExternalRaw(") })
+        assertTrue(callMvCalls.any { it.startsWith("AotDispatchSupport.invokeExternalRaw(") })
+        assertFalse(callRefCalls.any { it.startsWith("AotDispatchSupport.invokeExternalRaw(") })
+        assertTrue(callRefCalls.any { it.startsWith("AotDispatchSupport.invokeExternal(") })
+
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate()
+        val tab = loader.exportedTable<FuncRef>(inst, "tab")
+
+        // 1. HostTrampoline targets (0-arg, numeric, multi-value float/double preserving NaN payload).
+        val nanF32Bits = 0x7FC0_2468
+        val nanF64Bits = 0x7FF8_1357_9BDF_2468uL.toLong()
+        tab.registerHostTrampoline(0, "()I", HostTrampoline { args ->
+            assertSame(AotDispatchSupport.EMPTY_LONGS, args)
+            longArrayOf(42L)
+        })
+        tab.registerHostTrampoline(1, "(II)I", HostTrampoline { args -> longArrayOf(args[0] * 10L + args[1]) })
+        tab.registerHostTrampoline(2, "(FD)FD", HostTrampoline { args -> longArrayOf(args[0], args[1]) })
+        tab.set(3, FuncRef.core(object : wasm2kt.runtime.aot.CoreModuleInstance {
+            override fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>? =
+                arrayOf(if (args[0] == null) 7 else 99)
+        }, 0, "(R)I"))
+
+        assertEquals(42, loader.invoke(inst, "call0"))
+        assertEquals(37, loader.invoke(inst, "call2", 3, 7))
+        val mvRes = loader.invoke(inst, "callMv", java.lang.Float.intBitsToFloat(nanF32Bits), java.lang.Double.longBitsToDouble(nanF64Bits))!!
+        assertEquals(nanF32Bits, java.lang.Float.floatToRawIntBits(mvRes.javaClass.getField("v0").getFloat(mvRes)))
+        assertEquals(nanF64Bits, java.lang.Double.doubleToRawLongBits(mvRes.javaClass.getField("v1").getDouble(mvRes)))
+        assertEquals(7, loader.invoke(inst, "callRef", null))
+
+        // 2. Foreign RawCallableCoreModule target bypasses invokeIndirect.
+        val foreignRaw = wasmModule(
+            1 to typeSection(funcType(listOf(I32, I32), listOf(I32))),
+            3 to funcSection(0),
+            7 to exportSection("add" to (0x00 to 0)),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x6A))),
+        )
+        val foreignRawCompiled = AotCoreCompiler.compile(
+            ChicoryWasmAdapter.convert(foreignRaw, 1),
+            "wasm2kt.test.rawforeign",
+            "Core1",
+            options = AotCompileOptions(emitRawCallDispatch = true),
+        )
+        AotCoreCompiler.verifyAll(foreignRawCompiled)
+        val foreignRawInst = CompiledModuleLoader(foreignRawCompiled).instantiate()
+        tab.set(1, FuncRef.core(foreignRawInst, 0, "(II)I"))
+        assertEquals(19, loader.invoke(inst, "call2", 12, 7))
+
+        // 3. Foreign non-raw CoreModuleInstance target still works via Object[] fallback.
+        val foreignPlainInst = object : wasm2kt.runtime.aot.CoreModuleInstance {
+            override fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>? =
+                arrayOf((args[0] as Int) - (args[1] as Int))
+        }
+        tab.set(1, FuncRef.core(foreignPlainInst, 0, "(II)I"))
+        assertEquals(5, loader.invoke(inst, "call2", 12, 7))
     }
 }

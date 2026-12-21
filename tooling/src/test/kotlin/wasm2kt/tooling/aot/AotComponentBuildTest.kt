@@ -674,6 +674,72 @@ class AotComponentBuildTest {
         assertTrue("rt.guard.withoutLeaving" in mappedSrc, "Expected withoutLeaving when mapped imports exist")
     }
 
+    @Test
+    fun `DirectAotComponentEmitter hoists backingArray and uses verified accessors for fixed POD lists`(@TempDir dir: Path) {
+        val typesWorkDir = dir.resolve("types-pod-list")
+        val typesOut = AotComponentBuild.run(
+            component = fixtures.resolve("types.wasm"),
+            componentName = "types",
+            packageName = "com.example.aot.podlist.types",
+            workDir = typesWorkDir,
+        )
+        val typesSrc = Files.readString(typesOut.kotlinDir.resolve("com/example/aot/podlist/types/TypesComponent.kt"))
+        val compactBody = extractFunBody(typesSrc, "compact")
+        assertTrue(".backingArray()" in compactBody, "Expected hoisted backingArray() in compact:\n$compactBody")
+        assertTrue("LinearMemory.readI32Verified(" in compactBody, "Expected readI32Verified in compact:\n$compactBody")
+        assertTrue("LinearMemory.writeI32Verified(" in compactBody, "Expected writeI32Verified in compact:\n$compactBody")
+        assertTrue("cursor" in compactBody && "+= 4" in compactBody && "+= 8" in compactBody, "Expected incremental cursor in compact:\n$compactBody")
+        val loopBodies = extractForLoopBodies(compactBody)
+        assertEquals(2, loopBodies.size, "Expected 2 POD list loops in compact:\n$compactBody")
+        for (loop in loopBodies) {
+            assertTrue("mem_0.load" !in loop, "Did not expect checked mem_0.load* in POD list loop:\n$loop")
+            assertTrue("mem_0.store" !in loop, "Did not expect checked mem_0.store* in POD list loop:\n$loop")
+        }
+
+        // Also ensure generated Kotlin compiles cleanly against runtime-aot/runtime-canonical.
+        compileKotlin(
+            walkFiles(typesOut.kotlinDir).filter { it.name.endsWith(".kt") },
+            typesOut.classesDir,
+            typesWorkDir.resolve("compiled-kotlin"),
+        )
+
+        // Verify list<u32> in composed-str also hoists backingArray() and uses verified accessors.
+        val abiOut = AotComponentBuild.run(
+            component = fixtures.resolve("composed-str.wasm"),
+            componentName = "composed-str",
+            packageName = "com.example.aot.podlist.composed",
+            workDir = dir.resolve("composed-pod-list"),
+        )
+        val composedSrc = Files.readString(abiOut.kotlinDir.resolve("com/example/aot/podlist/composed/ComposedStrComponent.kt"))
+        val echoListBody = extractFunBody(composedSrc, "echoList")
+        assertTrue(".backingArray()" in echoListBody, "Expected hoisted backingArray() in echoList (list<u32>):\n$echoListBody")
+        assertTrue("LinearMemory.writeI32Verified(" in echoListBody, "Expected writeI32Verified in echoList:\n$echoListBody")
+        assertTrue("LinearMemory.readI32Verified(" in echoListBody, "Expected readI32Verified in echoList:\n$echoListBody")
+    }
+
+    private fun extractForLoopBodies(source: String): List<String> {
+        val out = mutableListOf<String>()
+        var searchFrom = 0
+        while (true) {
+            val match = Regex("""for \([^)]+\) \{""").find(source, searchFrom) ?: break
+            var depth = 0
+            var end = match.range.last
+            while (end < source.length) {
+                when (source[end]) {
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) break
+                    }
+                }
+                end++
+            }
+            out += source.substring(match.range.first, end + 1)
+            searchFrom = end + 1
+        }
+        return out
+    }
+
     private fun extractFunBody(source: String, exportSuffix: String): String {
         val m = Regex("""fun __export_\d+_${Regex.escape(exportSuffix)}\(""").find(source)
         assertTrue(m != null, "Missing function '__export_*_$exportSuffix' in:\n$source")
