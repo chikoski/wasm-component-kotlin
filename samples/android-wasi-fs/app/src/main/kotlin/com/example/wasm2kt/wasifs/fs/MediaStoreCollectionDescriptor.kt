@@ -12,9 +12,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import wasm2kt.wasi.Tuple2
 import wasm2kt.wasi.WitResult
 import wasm2kt.wasi.wasi.filesystem.types.Advice
@@ -97,6 +99,7 @@ class MediaStoreCollectionDescriptor private constructor(
                         isDirectory = isDirectory,
                         flags = flags,
                         dispatcher = dispatcher,
+                        closeStream = false,
                     )
                 }
             }
@@ -113,8 +116,14 @@ class MediaStoreCollectionDescriptor private constructor(
             validate = {
                 when {
                     handle == null -> ErrorCode.BadDescriptor
-                    startPos < 0L -> ErrorCode.Overflow
-                    handle is OpenedUriHandle.SequentialPipe && startPos > 0L -> ErrorCode.InvalidSeek
+                    startPos < 0L -> {
+                        handle.markFailed()
+                        ErrorCode.Overflow
+                    }
+                    handle is OpenedUriHandle.SequentialPipe && startPos > 0L -> {
+                        handle.markFailed()
+                        ErrorCode.InvalidSeek
+                    }
                     else -> null
                 }
             },
@@ -389,44 +398,66 @@ class MediaStoreCollectionDescriptor private constructor(
             is WitResult.Ok -> r.value
             is WitResult.Err -> return r
         }
-        return withContext(dispatcher) {
-            try {
-                backend.ensureAccess(write = wantWrite)
-                if (resolved.isEmpty()) {
-                    return@withContext if (wantWrite) {
-                        WitResult.Err(ErrorCode.IsDirectory)
-                    } else {
-                        WitResult.Ok(MediaStoreCollectionDescriptor(backend, readOnlyMount, null, null, flags, dispatcher))
+        val openedHandle = AtomicReference<OpenedUriHandle?>(null)
+        return try {
+            withContext(dispatcher) {
+                try {
+                    backend.ensureAccess(write = wantWrite)
+                    if (resolved.isEmpty()) {
+                        return@withContext if (wantWrite) {
+                            WitResult.Err(ErrorCode.IsDirectory)
+                        } else {
+                            WitResult.Ok(MediaStoreCollectionDescriptor(backend, readOnlyMount, null, null, flags, dispatcher))
+                        }
                     }
-                }
-                if (resolved.size > 1) return@withContext WitResult.Err(ErrorCode.NoEntry)
-                if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
-                    return@withContext WitResult.Err(ErrorCode.NotDirectory)
-                }
-                val name = resolved[0]
-                val existing = backend.listItems().firstOrNull { it.displayName == name }
-                if (openFlags.create) {
-                    if (existing != null && openFlags.exclusive) return@withContext WitResult.Err(ErrorCode.Exist)
-                    if (existing != null) {
-                        if (!openFlags.truncate) return@withContext WitResult.Err(ErrorCode.Unsupported)
-                        if (!backend.deleteItem(existing)) return@withContext WitResult.Err(ErrorCode.Access)
+                    if (resolved.size > 1) return@withContext WitResult.Err(ErrorCode.NoEntry)
+                    if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
+                        return@withContext WitResult.Err(ErrorCode.NotDirectory)
                     }
-                    val (createdItem, opened) = backend.createPending(name)
-                    return@withContext WitResult.Ok(
-                        MediaStoreCollectionDescriptor(backend, readOnlyMount, createdItem, opened, flags, dispatcher),
+                    val name = resolved[0]
+                    val existing = backend.listItems().firstOrNull { it.displayName == name }
+                    if (openFlags.create) {
+                        if (existing != null && openFlags.exclusive) return@withContext WitResult.Err(ErrorCode.Exist)
+                        if (existing != null && !openFlags.truncate) return@withContext WitResult.Err(ErrorCode.Unsupported)
+                        val (createdItem, opened) = backend.createPending(name)
+                        openedHandle.set(opened)
+                        ensureActive()
+                        if (existing != null) {
+                            val deleted = try {
+                                backend.deleteItem(existing)
+                            } catch (t: Throwable) {
+                                runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                                throw t
+                            }
+                            if (!deleted) {
+                                runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                                return@withContext WitResult.Err(ErrorCode.Access)
+                            }
+                        }
+                        ensureActive()
+                        return@withContext WitResult.Ok(
+                            MediaStoreCollectionDescriptor(backend, readOnlyMount, createdItem, opened, flags, dispatcher),
+                        )
+                    }
+                    val target = existing ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
+                    if (wantWrite) return@withContext WitResult.Err(ErrorCode.Unsupported)
+                    val opened = backend.openRead(target)
+                    openedHandle.set(opened)
+                    ensureActive()
+                    WitResult.Ok(
+                        MediaStoreCollectionDescriptor(backend, readOnlyMount, target, opened, flags, dispatcher),
                     )
+                } catch (e: CancellationException) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    throw e
+                } catch (t: Throwable) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    WitResult.Err(WasiFsErrorMapper.map(t))
                 }
-                val target = existing ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
-                if (wantWrite) return@withContext WitResult.Err(ErrorCode.Unsupported)
-                val opened = backend.openRead(target)
-                WitResult.Ok(
-                    MediaStoreCollectionDescriptor(backend, readOnlyMount, target, opened, flags, dispatcher),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                WitResult.Err(WasiFsErrorMapper.map(t))
             }
+        } catch (e: CancellationException) {
+            runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+            throw e
         }
     }
 

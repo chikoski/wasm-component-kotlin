@@ -216,8 +216,14 @@ fun Linker.addWasiFilesystem(configure: WasiMountsBuilder.() -> Unit): Linker = 
  * Sandboxed [Descriptor] implementation backed by `java.nio.file.Path` and [FileChannel].
  *
  * Compatible with JVM 17 and Android API 26+. All relative operations stay strictly confined to
- * [rootPath]; attempts to escape via leading `/`, `\`, NUL bytes, `..`, or symlinks pointing
- * outside [rootPath] fail with [ErrorCode.NotPermitted].
+ * this descriptor's base directory (including subdirectory descriptors opened from a preopen root);
+ * attempts to escape via leading `/`, `\`, NUL bytes, `..`, or symlinks pointing outside the base
+ * directory fail with [ErrorCode.NotPermitted].
+ *
+ * Platform limitation: `java.nio.file.Path` does not expose fd-relative `openat` on JVM 17 or
+ * Android API 26. Leaf symlink replacement is guarded with [LinkOption.NOFOLLOW_LINKS] when
+ * `symlinkFollow` is false, but concurrent replacement of an intermediate parent directory
+ * component cannot be prevented atomically at the OS level.
  */
 class WasiPathDescriptor private constructor(
     private val rootPath: Path,
@@ -251,12 +257,13 @@ class WasiPathDescriptor private constructor(
                 while (true) {
                     val bytes = withContext(dispatcher) {
                         if (!ch.isOpen) throw ClosedChannelException()
-                        val buf = ByteBuffer.allocate(chunkSize)
+                        val backing = ByteArray(chunkSize)
+                        val buf = ByteBuffer.wrap(backing)
                         val n = ch.read(buf, pos)
                         if (n <= 0) null
                         else {
                             pos += n
-                            buf.array().copyOf(n)
+                            if (n == backing.size) backing else backing.copyOf(n)
                         }
                     } ?: break
                     emit(bytes)
@@ -537,21 +544,21 @@ class WasiPathDescriptor private constructor(
             is WitResult.Ok -> newResolved.value
             is WitResult.Err -> return newResolved
         }
-        return ioResult {
-            val noFollow = if (followOld) emptyArray() else arrayOf(LinkOption.NOFOLLOW_LINKS)
-            if (!Files.exists(oldTarget, *noFollow)) {
-                throw NoSuchFileException(oldTarget.toString())
-            }
-            if (Files.isDirectory(oldTarget, *noFollow)) {
-                return@ioResult
-            }
-            Files.createLink(newTarget, oldTarget)
-            Unit
-        }.let { result ->
-            if (result is WitResult.Ok && Files.isDirectory(oldTarget, *(if (followOld) emptyArray() else arrayOf(LinkOption.NOFOLLOW_LINKS)))) {
-                WitResult.Err(ErrorCode.NotPermitted)
-            } else {
-                result
+        return withContext(dispatcher) {
+            try {
+                val noFollow = linkOptions(followOld)
+                if (!Files.exists(oldTarget, *noFollow)) {
+                    return@withContext WitResult.Err(ErrorCode.NoEntry)
+                }
+                if (Files.isDirectory(oldTarget, *noFollow)) {
+                    return@withContext WitResult.Err(ErrorCode.NotPermitted)
+                }
+                Files.createLink(newTarget, oldTarget)
+                WitResult.Ok(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                WitResult.Err(mapException(t))
             }
         }
     }
@@ -563,6 +570,9 @@ class WasiPathDescriptor private constructor(
         flags: DescriptorFlags,
     ): WitResult<Descriptor, ErrorCode> {
         if (!isDirectory) return WitResult.Err(ErrorCode.NotDirectory)
+        if (!openFlags.create && openFlags.exclusive) {
+            return WitResult.Err(ErrorCode.Invalid)
+        }
         if (flags.mutateDirectory && !this.flags.mutateDirectory) {
             return WitResult.Err(ErrorCode.ReadOnly)
         }
@@ -581,11 +591,15 @@ class WasiPathDescriptor private constructor(
         return try {
             withContext(dispatcher) {
                 try {
+                    val followOptions = linkOptions(follow)
                     if (!follow && Files.isSymbolicLink(target)) {
                         return@withContext WitResult.Err(ErrorCode.Loop)
                     }
-                    val isExistingDir = Files.isDirectory(target)
+                    val isExistingDir = Files.isDirectory(target, *followOptions)
                     if (isExistingDir) {
+                        if (openFlags.create && openFlags.exclusive) {
+                            return@withContext WitResult.Err(ErrorCode.Exist)
+                        }
                         if (openFlags.create || openFlags.truncate || flags.write) {
                             return@withContext WitResult.Err(ErrorCode.IsDirectory)
                         }
@@ -628,8 +642,6 @@ class WasiPathDescriptor private constructor(
                         } else {
                             options.add(StandardOpenOption.CREATE)
                         }
-                    } else if (openFlags.exclusive) {
-                        return@withContext WitResult.Err(ErrorCode.Invalid)
                     }
                     if (openFlags.truncate && !openFlags.exclusive) {
                         options.add(StandardOpenOption.TRUNCATE_EXISTING)
@@ -638,6 +650,9 @@ class WasiPathDescriptor private constructor(
                         options.add(StandardOpenOption.SYNC)
                     } else if (flags.dataIntegritySync) {
                         options.add(StandardOpenOption.DSYNC)
+                    }
+                    if (!follow) {
+                        options.add(LinkOption.NOFOLLOW_LINKS)
                     }
                     val channel = FileChannel.open(target, options)
                     openedChannel.set(channel)
@@ -678,8 +693,9 @@ class WasiPathDescriptor private constructor(
             try {
                 val linkTarget = Files.readSymbolicLink(target)
                 val targetStr = linkTarget.toString()
-                val resolvedDest = (target.parent ?: rootPath).resolve(linkTarget).normalize()
-                if (linkTarget.isAbsolute || targetStr.startsWith("/") || targetStr.contains("\\") || !resolvedDest.startsWith(rootPath)) {
+                val baseDir = this@WasiPathDescriptor.path
+                val linkParent = target.parent ?: baseDir
+                if (linkTarget.isAbsolute || !linkTargetStaysWithin(linkParent, baseDir, targetStr)) {
                     WitResult.Err(ErrorCode.NotPermitted)
                 } else {
                     WitResult.Ok(targetStr)
@@ -750,7 +766,7 @@ class WasiPathDescriptor private constructor(
         }
         return withContext(dispatcher) {
             try {
-                if (Files.exists(oldTarget, LinkOption.NOFOLLOW_LINKS) && !symlinkStaysWithinRoot(oldTarget, newTarget, targetDir.rootPath)) {
+                if (Files.exists(oldTarget, LinkOption.NOFOLLOW_LINKS) && !symlinkStaysWithinRoot(oldTarget, newTarget, targetDir.path)) {
                     return@withContext WitResult.Err(ErrorCode.NotPermitted)
                 }
                 Files.move(oldTarget, newTarget, StandardCopyOption.REPLACE_EXISTING)
@@ -774,9 +790,9 @@ class WasiPathDescriptor private constructor(
             is WitResult.Ok -> resolved.value
             is WitResult.Err -> return resolved
         }
-        val parent = newTarget.parent ?: rootPath
-        val resolvedLinkDestination = parent.resolve(oldPath).normalize()
-        if (!resolvedLinkDestination.startsWith(rootPath)) {
+        val baseDir = this@WasiPathDescriptor.path
+        val parent = newTarget.parent ?: baseDir
+        if (!linkTargetStaysWithin(parent, baseDir, oldPath)) {
             return WitResult.Err(ErrorCode.NotPermitted)
         }
         return ioResult {
@@ -870,14 +886,16 @@ class WasiPathDescriptor private constructor(
         }
         return withContext(dispatcher) {
             try {
-                val baseRel = rootPath.relativize(this@WasiPathDescriptor.path)
+                val baseDir = this@WasiPathDescriptor.path
+                val baseRel = rootPath.relativize(baseDir)
                 val stack = mutableListOf<String>()
-                if (this@WasiPathDescriptor.path != rootPath) {
+                if (baseDir != rootPath) {
                     for (part in baseRel) {
                         val s = part.toString()
                         if (s.isNotEmpty() && s != ".") stack.add(s)
                     }
                 }
+                val baseDepth = stack.size
                 val queue = ArrayDeque<String>()
                 for (seg in subpath.split('/')) {
                     queue.addLast(seg)
@@ -887,7 +905,7 @@ class WasiPathDescriptor private constructor(
                     val seg = queue.removeFirst()
                     if (seg.isEmpty() || seg == ".") continue
                     if (seg == "..") {
-                        if (stack.isEmpty()) return@withContext WitResult.Err(ErrorCode.NotPermitted)
+                        if (stack.size <= baseDepth) return@withContext WitResult.Err(ErrorCode.NotPermitted)
                         stack.removeAt(stack.lastIndex)
                         continue
                     }
@@ -920,11 +938,12 @@ class WasiPathDescriptor private constructor(
                     stack.add(seg)
                 }
                 val resolved = stack.fold(rootPath) { acc, s -> acc.resolve(s) }.normalize()
-                if (!resolved.startsWith(rootPath)) {
+                if (!resolved.startsWith(rootPath) || !resolved.startsWith(baseDir)) {
                     return@withContext WitResult.Err(ErrorCode.NotPermitted)
                 }
                 if (Files.exists(rootPath)) {
                     val realRoot = rootPath.toRealPath()
+                    val realBase = if (Files.exists(baseDir)) baseDir.toRealPath() else realRoot
                     var check: Path? = resolved
                     while (check != null && !Files.exists(check, LinkOption.NOFOLLOW_LINKS)) {
                         check = check.parent
@@ -932,12 +951,12 @@ class WasiPathDescriptor private constructor(
                     if (check != null && Files.exists(check, LinkOption.NOFOLLOW_LINKS)) {
                         if (Files.isSymbolicLink(check) && !followLeafSymlink && check == resolved) {
                             val parentReal = check.parent?.toRealPath()
-                            if (parentReal != null && !parentReal.startsWith(realRoot)) {
+                            if (parentReal != null && (!parentReal.startsWith(realRoot) || !parentReal.startsWith(realBase))) {
                                 return@withContext WitResult.Err(ErrorCode.NotPermitted)
                             }
                         } else if (Files.exists(check)) {
                             val realExisting = check.toRealPath()
-                            if (!realExisting.startsWith(realRoot)) {
+                            if (!realExisting.startsWith(realRoot) || !realExisting.startsWith(realBase)) {
                                 return@withContext WitResult.Err(ErrorCode.NotPermitted)
                             }
                         }
@@ -1045,14 +1064,41 @@ class WasiPathDescriptor private constructor(
         private fun linkOptions(followSymlinks: Boolean): Array<LinkOption> =
             if (followSymlinks) emptyArray() else arrayOf(LinkOption.NOFOLLOW_LINKS)
 
-        private fun symlinkTargetWithinRoot(linkFile: Path, relocatedLinkFile: Path, sandboxRoot: Path): Boolean {
-            val linkTarget = Files.readSymbolicLink(linkFile)
-            val linkStr = linkTarget.toString()
-            if (linkTarget.isAbsolute || linkStr.startsWith("/") || linkStr.contains("\\")) {
+        private fun linkTargetStaysWithin(linkParent: Path, baseDir: Path, linkTarget: String): Boolean {
+            if (linkTarget.startsWith("/") || linkTarget.contains("\\")) {
                 return false
             }
-            val resolvedDest = (relocatedLinkFile.parent ?: sandboxRoot).resolve(linkTarget).normalize()
-            return resolvedDest.startsWith(sandboxRoot)
+            val normalizedBase = baseDir.toAbsolutePath().normalize()
+            val normalizedParent = linkParent.toAbsolutePath().normalize()
+            if (!normalizedParent.startsWith(normalizedBase)) {
+                return false
+            }
+            val stack = mutableListOf<String>()
+            if (normalizedParent != normalizedBase) {
+                for (part in normalizedBase.relativize(normalizedParent)) {
+                    val s = part.toString()
+                    if (s.isNotEmpty() && s != ".") stack.add(s)
+                }
+            }
+            for (seg in linkTarget.split('/')) {
+                if (seg.isEmpty() || seg == ".") continue
+                if (seg == "..") {
+                    if (stack.isEmpty()) return false
+                    stack.removeAt(stack.lastIndex)
+                } else {
+                    stack.add(seg)
+                }
+            }
+            return true
+        }
+
+        private fun symlinkTargetWithinRoot(linkFile: Path, relocatedLinkFile: Path, baseDir: Path): Boolean {
+            val linkTarget = Files.readSymbolicLink(linkFile)
+            if (linkTarget.isAbsolute) {
+                return false
+            }
+            val relocatedParent = relocatedLinkFile.parent ?: baseDir
+            return linkTargetStaysWithin(relocatedParent, baseDir, linkTarget.toString())
         }
 
         private fun symlinkStaysWithinRoot(sourceRoot: Path, destRoot: Path, sandboxRoot: Path): Boolean {

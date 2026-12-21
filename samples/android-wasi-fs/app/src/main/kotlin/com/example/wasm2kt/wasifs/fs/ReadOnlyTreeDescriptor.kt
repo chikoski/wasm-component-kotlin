@@ -8,9 +8,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import wasm2kt.wasi.Tuple2
 import wasm2kt.wasi.WitResult
 import wasm2kt.wasi.wasi.filesystem.types.Advice
@@ -224,26 +227,36 @@ class ReadOnlyTreeDescriptor private constructor(
             is WitResult.Ok -> r.value
             is WitResult.Err -> return r
         }
-        return withContext(dispatcher) {
-            try {
-                val st = source.stat(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
-                if (st.isDirectory) {
-                    return@withContext WitResult.Ok(
-                        ReadOnlyTreeDescriptor(source, sourceTag, resolved, true, flags, null, dispatcher),
+        val openedFile = AtomicReference<OpenedReadOnlyFile?>(null)
+        return try {
+            withContext(dispatcher) {
+                try {
+                    val st = source.stat(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
+                    if (st.isDirectory) {
+                        return@withContext WitResult.Ok(
+                            ReadOnlyTreeDescriptor(source, sourceTag, resolved, true, flags, null, dispatcher),
+                        )
+                    }
+                    if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
+                        return@withContext WitResult.Err(ErrorCode.NotDirectory)
+                    }
+                    val opened = source.open(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
+                    openedFile.set(opened)
+                    ensureActive()
+                    WitResult.Ok(
+                        ReadOnlyTreeDescriptor(source, sourceTag, resolved, false, flags, opened, dispatcher),
                     )
+                } catch (e: CancellationException) {
+                    runCatching { openedFile.getAndSet(null)?.close() }
+                    throw e
+                } catch (t: Throwable) {
+                    runCatching { openedFile.getAndSet(null)?.close() }
+                    WitResult.Err(WasiFsErrorMapper.map(t))
                 }
-                if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
-                    return@withContext WitResult.Err(ErrorCode.NotDirectory)
-                }
-                val opened = source.open(resolved) ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
-                WitResult.Ok(
-                    ReadOnlyTreeDescriptor(source, sourceTag, resolved, false, flags, opened, dispatcher),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                WitResult.Err(WasiFsErrorMapper.map(t))
             }
+        } catch (e: CancellationException) {
+            runCatching { openedFile.getAndSet(null)?.close() }
+            throw e
         }
     }
 
@@ -352,15 +365,16 @@ class AndroidAssetTreeSource(
 ) : ReadOnlyTreeSource {
 
     private val dirIndex: Map<List<String>, List<TreeEntry>>
-    private val statIndex: Map<List<String>, TreeNodeStat>
+    private val nodeIsDir: Map<List<String>, Boolean>
+    private val sizeCache = ConcurrentHashMap<List<String>, Long>()
 
     init {
         val dirs = LinkedHashMap<List<String>, MutableList<TreeEntry>>()
-        val stats = LinkedHashMap<List<String>, TreeNodeStat>()
-        stats[emptyList()] = TreeNodeStat(isDirectory = true, size = 0L)
-        scan(emptyList(), dirs, stats)
+        val types = LinkedHashMap<List<String>, Boolean>()
+        types[emptyList()] = true
+        scan(emptyList(), dirs, types)
         dirIndex = dirs
-        statIndex = stats
+        nodeIsDir = types
     }
 
     private fun assetPathFor(segments: List<String>): String =
@@ -371,7 +385,7 @@ class AndroidAssetTreeSource(
     private fun scan(
         segments: List<String>,
         dirs: MutableMap<List<String>, MutableList<TreeEntry>>,
-        stats: MutableMap<List<String>, TreeNodeStat>,
+        types: MutableMap<List<String>, Boolean>,
     ) {
         val children = assetManager.list(assetPathFor(segments)).orEmpty().sorted()
         val entries = ArrayList<TreeEntry>(children.size)
@@ -380,11 +394,9 @@ class AndroidAssetTreeSource(
             val subChildren = assetManager.list(assetPathFor(childSegs)).orEmpty()
             val isDir = subChildren.isNotEmpty()
             entries.add(TreeEntry(name = name, isDirectory = isDir))
+            types[childSegs] = isDir
             if (isDir) {
-                stats[childSegs] = TreeNodeStat(isDirectory = true, size = 0L)
-                scan(childSegs, dirs, stats)
-            } else {
-                stats[childSegs] = TreeNodeStat(isDirectory = false, size = measureSize(childSegs))
+                scan(childSegs, dirs, types)
             }
         }
         dirs[segments] = entries
@@ -412,11 +424,16 @@ class AndroidAssetTreeSource(
 
     override fun list(segments: List<String>): List<TreeEntry>? = dirIndex[segments]
 
-    override fun stat(segments: List<String>): TreeNodeStat? = statIndex[segments]
+    override fun stat(segments: List<String>): TreeNodeStat? {
+        val isDir = nodeIsDir[segments] ?: return null
+        if (isDir) return TreeNodeStat(isDirectory = true, size = 0L)
+        val size = sizeCache.computeIfAbsent(segments) { measureSize(segments) }
+        return TreeNodeStat(isDirectory = false, size = size)
+    }
 
     override fun open(segments: List<String>): OpenedReadOnlyFile? {
-        val st = statIndex[segments] ?: return null
-        if (st.isDirectory) return null
+        val isDir = nodeIsDir[segments] ?: return null
+        if (isDir) return null
         val path = assetPathFor(segments)
         return try {
             val afd: AssetFileDescriptor = assetManager.openFd(path)
@@ -447,6 +464,7 @@ class AndroidRawResourceTreeSource(
     private val entries: Map<String, Int>,
 ) : ReadOnlyTreeSource {
     private val sortedNames = entries.keys.sorted()
+    private val sizeCache = ConcurrentHashMap<String, Long>()
 
     override fun list(segments: List<String>): List<TreeEntry>? =
         if (segments.isEmpty()) sortedNames.map { TreeEntry(it, isDirectory = false) } else null
@@ -454,19 +472,22 @@ class AndroidRawResourceTreeSource(
     override fun stat(segments: List<String>): TreeNodeStat? {
         if (segments.isEmpty()) return TreeNodeStat(isDirectory = true, size = 0L)
         if (segments.size > 1) return null
-        val resId = entries[segments[0]] ?: return null
-        val size = runCatching {
-            resources.openRawResourceFd(resId).use { it.length.coerceAtLeast(0L) }
-        }.getOrElse {
-            resources.openRawResource(resId).use { input ->
-                var total = 0L
-                val buf = ByteArray(4096)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
+        val name = segments[0]
+        val resId = entries[name] ?: return null
+        val size = sizeCache.computeIfAbsent(name) {
+            runCatching {
+                resources.openRawResourceFd(resId).use { it.length.coerceAtLeast(0L) }
+            }.getOrElse {
+                resources.openRawResource(resId).use { input ->
+                    var total = 0L
+                    val buf = ByteArray(4096)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                    }
+                    total
                 }
-                total
             }
         }
         return TreeNodeStat(isDirectory = false, size = size)

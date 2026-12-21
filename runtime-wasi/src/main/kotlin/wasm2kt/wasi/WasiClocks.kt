@@ -27,17 +27,25 @@ class WasiMonotonicClock(
     override fun getResolution(): Duration = resolutionNanos
 
     override suspend fun waitUntil(`when`: Mark) {
-        val current = now()
-        if (`when` > current) {
+        while (true) {
+            val current = now()
+            if (current >= `when`) return
             waitFor(`when` - current)
         }
     }
 
     override suspend fun waitFor(howLong: Duration) {
         if (howLong == 0uL) return
-        val millis = (howLong / 1_000_000uL).coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
-        val remNanos = (howLong % 1_000_000uL).toInt()
-        delay(if (millis == 0L && remNanos > 0) 1L else millis)
+        val fullMillis = howLong / 1_000_000uL
+        val remNanos = howLong % 1_000_000uL
+        val maxMillis = Long.MAX_VALUE.toULong()
+        val delayMillis = if (fullMillis >= maxMillis) {
+            Long.MAX_VALUE
+        } else {
+            val base = fullMillis.toLong()
+            if (remNanos > 0uL) base + 1L else base
+        }
+        delay(delayMillis)
     }
 }
 

@@ -11,9 +11,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import wasm2kt.wasi.Tuple2
 import wasm2kt.wasi.WitResult
 import wasm2kt.wasi.wasi.filesystem.types.Advice
@@ -168,6 +170,7 @@ class UriCollectionDescriptor private constructor(
                         flags = flags,
                         dispatcher = dispatcher,
                         nonSeekablePolicy = NonSeekableReadPolicy.REJECT_NON_ZERO,
+                        closeStream = false,
                     )
                 }
             }
@@ -343,9 +346,7 @@ class UriCollectionDescriptor private constructor(
             try {
                 val entries = withContext(dispatcher) {
                     val list = backend.listEntries()
-                    for (item in list) {
-                        backend.probeEntryAccess(item, write = false)
-                    }
+                    list.firstOrNull()?.let { backend.probeEntryAccess(it, write = false) }
                     list
                 }
                 for (item in entries) {
@@ -375,9 +376,7 @@ class UriCollectionDescriptor private constructor(
             val target = entry
             if (target == null) {
                 val entries = backend.listEntries()
-                for (item in entries) {
-                    backend.probeEntryAccess(item, write = false)
-                }
+                entries.firstOrNull()?.let { backend.probeEntryAccess(it, write = false) }
                 WitResult.Ok(
                     DescriptorStat(
                         type = DescriptorType.Directory,
@@ -417,11 +416,11 @@ class UriCollectionDescriptor private constructor(
         }
         if (resolved.isEmpty()) return stat()
         if (resolved.size > 1) return WitResult.Err(ErrorCode.NoEntry)
-        val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
-            ?: return WitResult.Err(ErrorCode.NoEntry)
-        if (SandboxPath.hasTrailingSlash(path)) return WitResult.Err(ErrorCode.NotDirectory)
         return withContext(dispatcher) {
             try {
+                val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
+                    ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
+                if (SandboxPath.hasTrailingSlash(path)) return@withContext WitResult.Err(ErrorCode.NotDirectory)
                 val info = backend.statEntry(target)
                 val ts = if (info.lastModifiedMillis > 0L) SandboxPath.instantMillis(info.lastModifiedMillis) else null
                 WitResult.Ok(
@@ -486,24 +485,33 @@ class UriCollectionDescriptor private constructor(
             }
         }
         if (resolved.size > 1) return WitResult.Err(ErrorCode.NoEntry)
-        val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
-            ?: return WitResult.Err(if (openFlags.create) ErrorCode.Unsupported else ErrorCode.NoEntry)
-        if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
-            return WitResult.Err(ErrorCode.NotDirectory)
-        }
-        if (openFlags.create && openFlags.exclusive) {
-            return WitResult.Err(ErrorCode.Exist)
-        }
-        return withContext(dispatcher) {
-            try {
-                backend.probeEntryAccess(target, write = wantWrite)
-                val opened = backend.openEntry(target, write = wantWrite, truncate = openFlags.truncate)
-                WitResult.Ok(UriCollectionDescriptor(backend, readOnlyMount, target, opened, flags, dispatcher))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                WitResult.Err(WasiFsErrorMapper.map(t))
+        val openedHandle = AtomicReference<OpenedUriHandle?>(null)
+        return try {
+            withContext(dispatcher) {
+                try {
+                    val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
+                        ?: return@withContext WitResult.Err(if (openFlags.create) ErrorCode.Unsupported else ErrorCode.NoEntry)
+                    if (openFlags.directory || SandboxPath.hasTrailingSlash(path)) {
+                        return@withContext WitResult.Err(ErrorCode.NotDirectory)
+                    }
+                    if (openFlags.create && openFlags.exclusive) {
+                        return@withContext WitResult.Err(ErrorCode.Exist)
+                    }
+                    val opened = backend.openEntry(target, write = wantWrite, truncate = openFlags.truncate)
+                    openedHandle.set(opened)
+                    ensureActive()
+                    WitResult.Ok(UriCollectionDescriptor(backend, readOnlyMount, target, opened, flags, dispatcher))
+                } catch (e: CancellationException) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    throw e
+                } catch (t: Throwable) {
+                    runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+                    WitResult.Err(WasiFsErrorMapper.map(t))
+                }
             }
+        } catch (e: CancellationException) {
+            runCatching { openedHandle.getAndSet(null)?.let { it.markFailed(); it.close() } }
+            throw e
         }
     }
 
@@ -565,10 +573,10 @@ class UriCollectionDescriptor private constructor(
         }
         if (resolved.isEmpty()) return metadataHash()
         if (resolved.size > 1) return WitResult.Err(ErrorCode.NoEntry)
-        val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
-            ?: return WitResult.Err(ErrorCode.NoEntry)
         return withContext(dispatcher) {
             try {
+                val target = backend.listEntries().firstOrNull { it.name == resolved[0] }
+                    ?: return@withContext WitResult.Err(ErrorCode.NoEntry)
                 val st = backend.statEntry(target)
                 WitResult.Ok(SandboxPath.metadataHash(target.uriString, st.size, st.lastModifiedMillis))
             } catch (e: CancellationException) {
@@ -683,17 +691,24 @@ internal fun openAndroidParcelFd(
         val fis = FileInputStream(pfd.fileDescriptor)
         val fos = FileOutputStream(pfd.fileDescriptor)
         val writeChannel = fos.channel
+        val owner = Closeable {
+            DescriptorStreamHelpers.closeQuietly(fos)
+            DescriptorStreamHelpers.closeQuietly(fis)
+            DescriptorStreamHelpers.closeQuietly(pfd)
+        }
         if (truncate) {
-            runCatching { writeChannel.truncate(0L) }
+            try {
+                writeChannel.truncate(0L)
+            } catch (t: Throwable) {
+                DescriptorStreamHelpers.closeQuietly(owner)
+                runCatching { onAbort?.invoke() }
+                throw t
+            }
         }
         OpenedUriHandle.SeekableChannel(
             readChannel = fis.channel,
             writeChannel = writeChannel,
-            owner = Closeable {
-                DescriptorStreamHelpers.closeQuietly(fos)
-                DescriptorStreamHelpers.closeQuietly(fis)
-                DescriptorStreamHelpers.closeQuietly(pfd)
-            },
+            owner = owner,
             onCommit = onCommit,
             onAbort = onAbort,
         )
