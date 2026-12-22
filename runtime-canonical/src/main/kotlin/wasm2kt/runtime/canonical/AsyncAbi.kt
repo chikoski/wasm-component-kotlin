@@ -313,6 +313,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             val hostCanRead = hostObjects.values.any {
                 it is End && it.isReadable && it.other?.state == End.EndState.COPYING && hostReads.none { r -> r.end === it }
             }
+            // `backpressure` can only be cleared by a guest task calling `backpressure.dec`.
+            // If no guest thread is ready and `hostWork == 0 && !loop.hasQueued() && !hostCanRead`,
+            // any remaining uncancelled call or read waiting behind `backpressure > 0` cannot make
+            // further progress and is a true deadlock.
             if ((pendingCalls.isNotEmpty() || hostReads.isNotEmpty()) && hostWork == 0 && !loop.hasQueued() && !hostCanRead) {
                 val waiting = pendingCalls.joinToString { "'${it.name}'" }.ifEmpty { "a stream or future the host reads" }
                 host.poison("deadlock detected: $waiting cannot finish because every task is waiting")
