@@ -19,7 +19,7 @@ Tool and runtime versions verified and pinned in this repository.
 | Tool / Library | Version | Purpose and Policy |
 | :--- | :--- | :--- |
 | **Chicory** | `1.7.5` | `runtime-chicory` (runtime) and `tooling` (build-time compiler, WASI runner for the decomposer) |
-| **Wasmtime / `wasmtime-environ`** | `=48.0.11` (LTS) | `wasmtime` in `rust-bridge` and `wasmtime-environ` in `decomposer` are pinned to the exact same LTS patch release ([ADR-0010](../../adr/0010-wasmtime-lts.md), Japanese) |
+| **Wasmtime / `wasmtime-environ`** | `=48.0.12` (LTS) | `wasmtime` in `rust-bridge` and `wasmtime-environ` in `decomposer` are pinned to the exact same LTS patch release ([ADR-0010](../../adr/0010-wasmtime-lts.md), Japanese) |
 | **Rust toolchain** | `1.97.0` | Pinned in `rust-bridge/rust-toolchain.toml` and `decomposer/rust-toolchain.toml` ([#38](https://github.com/chikoski/wasm-component-kotlin/issues/38)) |
 | **`wasm-tools`** | `1.258.0` | Used in CI and local `integration-tests` / CLI (`cargo install wasm-tools --version 1.258.0 --locked`). Not needed when using only the Gradle plugin |
 

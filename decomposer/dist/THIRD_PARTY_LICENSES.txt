@@ -16,9 +16,9 @@ Linked Crates Summary
 - block-buffer 0.10.4 (MIT OR Apache-2.0)
 - cfg-if 1.0.5 (MIT OR Apache-2.0)
 - cobs 0.3.0 (MIT OR Apache-2.0)
-- cranelift-bforest 0.135.11 (Apache-2.0 WITH LLVM-exception)
-- cranelift-bitset 0.135.11 (Apache-2.0 WITH LLVM-exception)
-- cranelift-entity 0.135.11 (Apache-2.0 WITH LLVM-exception)
+- cranelift-bforest 0.135.12 (Apache-2.0 WITH LLVM-exception)
+- cranelift-bitset 0.135.12 (Apache-2.0 WITH LLVM-exception)
+- cranelift-entity 0.135.12 (Apache-2.0 WITH LLVM-exception)
 - crc32fast 1.5.3 (MIT OR Apache-2.0)
 - crypto-common 0.1.7 (MIT OR Apache-2.0)
 - digest 0.10.7 (MIT OR Apache-2.0)
@@ -53,9 +53,9 @@ Linked Crates Summary
 - wasm-metadata 0.254.2 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT)
 - wasmparser 0.254.2 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT)
 - wasmprinter 0.254.2 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT)
-- wasmtime-environ 48.0.11 (Apache-2.0 WITH LLVM-exception)
-- wasmtime-internal-component-util 48.0.11 (Apache-2.0 WITH LLVM-exception)
-- wasmtime-internal-core 48.0.11 (Apache-2.0 WITH LLVM-exception)
+- wasmtime-environ 48.0.12 (Apache-2.0 WITH LLVM-exception)
+- wasmtime-internal-component-util 48.0.12 (Apache-2.0 WITH LLVM-exception)
+- wasmtime-internal-core 48.0.12 (Apache-2.0 WITH LLVM-exception)
 - wit-component 0.254.2 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT)
 - wit-parser 0.254.2 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT)
 - zmij 1.0.23 (MIT)
@@ -65,14 +65,14 @@ Crate License Texts and Copyright Notices
 
 ================================================================================
 License: Apache-2.0 WITH LLVM-exception
-Used by: cranelift-bforest 0.135.11, cranelift-bitset 0.135.11, cranelift-entity 0.135.11, target-lexicon 0.13.5, wasmtime-environ 48.0.11, wasmtime-internal-component-util 48.0.11, wasmtime-internal-core 48.0.11
-  - cranelift-bforest 0.135.11 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
-  - cranelift-bitset 0.135.11 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
-  - cranelift-entity 0.135.11 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
+Used by: cranelift-bforest 0.135.12, cranelift-bitset 0.135.12, cranelift-entity 0.135.12, target-lexicon 0.13.5, wasmtime-environ 48.0.12, wasmtime-internal-component-util 48.0.12, wasmtime-internal-core 48.0.12
+  - cranelift-bforest 0.135.12 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
+  - cranelift-bitset 0.135.12 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
+  - cranelift-entity 0.135.12 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
   - target-lexicon 0.13.5 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/target-lexicon
-  - wasmtime-environ 48.0.11 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
-  - wasmtime-internal-component-util 48.0.11 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
-  - wasmtime-internal-core 48.0.11 [Apache-2.0 WITH LLVM-exception]
+  - wasmtime-environ 48.0.12 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
+  - wasmtime-internal-component-util 48.0.12 [Apache-2.0 WITH LLVM-exception] - https://github.com/bytecodealliance/wasmtime
+  - wasmtime-internal-core 48.0.12 [Apache-2.0 WITH LLVM-exception]
 --------------------------------------------------------------------------------
 
                                  Apache License
