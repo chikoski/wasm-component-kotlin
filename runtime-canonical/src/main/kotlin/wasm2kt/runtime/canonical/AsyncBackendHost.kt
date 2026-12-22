@@ -45,6 +45,7 @@ class AsyncResourceTableInfo(
     val imported: Boolean,
     val instance: Int,
     val definedInInstance: Int,
+    val resource: Int = -1,
 )
 
 @InternalWasm2KtApi
@@ -119,6 +120,21 @@ interface AsyncBackendHost {
 
     fun resourceTable(tableIndex: Int): ResourceTable
     fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo?
+
+    /**
+     * Registers a guest-defined resource representation [rep] lifted from [tableIndex] as a new
+     * host-owned resource handle and returns the host handle ID.
+     */
+    fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int
+
+    /**
+     * Validates that [hostHandle] is a live, unborrowed host-owned handle for a resource compatible
+     * with [tableIndex] and returns its underlying guest representation without removing it.
+     */
+    fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int
+
+    /** Removes a previously validated host-owned guest resource handle [hostHandle]. */
+    fun consumeHostResourceHandle(hostHandle: Int)
     fun transmitTableInfo(tableIndex: Int, stream: Boolean): AsyncTransmitTableInfo
     fun errorContextInstance(tableIndex: Int): Int
     fun canonOptions(optionsIndex: Int): AsyncCanonOptions

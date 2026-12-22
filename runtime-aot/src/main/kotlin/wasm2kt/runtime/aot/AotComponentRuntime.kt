@@ -314,6 +314,31 @@ open class AotComponentRuntime(
 
     protected fun isImported(tableIndex: Int): Boolean = resourceTablesByIndex[tableIndex]?.imported == true
 
+    protected fun sameResourceType(tableA: Int, tableB: Int): Boolean {
+        if (tableA == tableB) return true
+        val resA = resourceTablesByIndex[tableA]?.resource ?: -1
+        val resB = resourceTablesByIndex[tableB]?.resource ?: -1
+        return resA >= 0 && resA == resB
+    }
+
+    protected fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int {
+        val h = nextHostHandle++
+        hostHandles[h] = HostHandle(tableIndex, rep)
+        return h
+    }
+
+    protected fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int {
+        val h = hostHandles[hostHandle]
+            ?: throw IllegalStateException("Resource handle $hostHandle not found or already consumed")
+        check(sameResourceType(h.table, tableIndex)) { "Resource handle $hostHandle belongs to a different resource type" }
+        check(h.lends == 0) { "Cannot move resource handle $hostHandle while it is borrowed by a call in progress" }
+        return h.rep
+    }
+
+    protected fun consumeHostResourceHandle(hostHandle: Int) {
+        hostHandles.remove(hostHandle)
+    }
+
     private fun hasDestructor(tableIndex: Int): Boolean =
         resourceTablesByIndex[tableIndex]?.let { !it.imported && it.resource >= 0 && resourceDtors.containsKey(it.resource) } == true
 
@@ -487,7 +512,7 @@ open class AotComponentRuntime(
         private fun hostHandle(id: Int, table: Int): HostHandle {
             if (moves?.contains(id) == true) throw IllegalStateException("Resource handle $id is moved in this call and cannot be used again")
             val h = hostHandles[id] ?: throw IllegalStateException("Resource handle $id not found or already consumed")
-            check(h.table == table) { "Resource handle $id belongs to a different resource type" }
+            check(sameResourceType(h.table, table)) { "Resource handle $id belongs to a different resource type" }
             return h
         }
 

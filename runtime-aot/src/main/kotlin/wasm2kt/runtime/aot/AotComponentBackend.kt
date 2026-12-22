@@ -660,8 +660,17 @@ class AotComponentBackend(
 
         override fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo? =
             resourceTableDesc(tableIndex)?.let { desc ->
-                AsyncResourceTableInfo(desc.imported, desc.instance, desc.definedInInstance)
+                AsyncResourceTableInfo(desc.imported, desc.instance, desc.definedInInstance, desc.resource)
             }
+
+        override fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int =
+            this@AotComponentBackend.registerHostResourceHandle(tableIndex, rep)
+
+        override fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int =
+            this@AotComponentBackend.peekHostResourceRep(tableIndex, hostHandle)
+
+        override fun consumeHostResourceHandle(hostHandle: Int) =
+            this@AotComponentBackend.consumeHostResourceHandle(hostHandle)
 
         override fun transmitTableInfo(tableIndex: Int, stream: Boolean): AsyncTransmitTableInfo {
             val info = (if (stream) streamTablesByIndex[tableIndex] else futureTablesByIndex[tableIndex])

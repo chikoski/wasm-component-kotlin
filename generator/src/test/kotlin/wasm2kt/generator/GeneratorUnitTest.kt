@@ -810,4 +810,128 @@ class GeneratorUnitTest {
         }
         assertTrue("Cyclic type alias" in err.message.orEmpty(), err.message)
     }
+
+    @Test
+    fun `handle-bearing stream and future bindings track moved guest resources, pass session, and preserve direct passthrough`() {
+        val wit = WitResolve(
+            packages = listOf(wasm2kt.ast.WitPackage("example:handles@0.1.0")),
+            interfaces = listOf(
+                wasm2kt.ast.WitInterface(
+                    name = "api",
+                    `package` = 0,
+                    types = mapOf(
+                        "item" to 0,
+                        "holder" to 5,
+                        "payload" to 9,
+                    ),
+                    functions = mapOf(
+                        "produce-items" to wasm2kt.ast.WitFunction(
+                            name = "produce-items",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            result = wasm2kt.ast.WitTypeRef.Id(2),
+                        ),
+                        "consume-items" to wasm2kt.ast.WitFunction(
+                            name = "consume-items",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            params = listOf(wasm2kt.ast.WitParam("xs", wasm2kt.ast.WitTypeRef.Id(2))),
+                            result = wasm2kt.ast.WitTypeRef.Primitive("u32"),
+                        ),
+                        "produce-result-future" to wasm2kt.ast.WitFunction(
+                            name = "produce-result-future",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            result = wasm2kt.ast.WitTypeRef.Id(4),
+                        ),
+                        "consume-result-future" to wasm2kt.ast.WitFunction(
+                            name = "consume-result-future",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            params = listOf(wasm2kt.ast.WitParam("f", wasm2kt.ast.WitTypeRef.Id(4))),
+                            result = wasm2kt.ast.WitTypeRef.Primitive("u32"),
+                        ),
+                        "get-holder" to wasm2kt.ast.WitFunction(
+                            name = "get-holder",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            result = wasm2kt.ast.WitTypeRef.Id(5),
+                        ),
+                        "pass-composite" to wasm2kt.ast.WitFunction(
+                            name = "pass-composite",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            params = listOf(
+                                wasm2kt.ast.WitParam("h", wasm2kt.ast.WitTypeRef.Id(5)),
+                                wasm2kt.ast.WitParam("p", wasm2kt.ast.WitTypeRef.Id(9)),
+                            ),
+                        ),
+                        "nested-streams" to wasm2kt.ast.WitFunction(
+                            name = "nested-streams",
+                            kind = wasm2kt.ast.WitFunctionKind.Freestanding(isAsync = true),
+                            params = listOf(wasm2kt.ast.WitParam("s", wasm2kt.ast.WitTypeRef.Id(7))),
+                            result = wasm2kt.ast.WitTypeRef.Id(7),
+                        ),
+                    ),
+                ),
+            ),
+            types = listOf(
+                // 0: resource item (guest-defined in exported interface)
+                wasm2kt.ast.WitTypeDef("item", wasm2kt.ast.WitTypeDefKind.Resource, wasm2kt.ast.WitTypeOwner(`interface` = 0)),
+                // 1: own<item>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.Handle(kind = wasm2kt.ast.HandleKind.OWN, resourceId = 0), null),
+                // 2: stream<own<item>>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.StreamType(wasm2kt.ast.WitTypeRef.Id(1), null), null),
+                // 3: result<own<item>, u32>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.ResultType(wasm2kt.ast.WitTypeRef.Id(1), wasm2kt.ast.WitTypeRef.Primitive("u32")), null),
+                // 4: future<result<own<item>, u32>>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.FutureType(wasm2kt.ast.WitTypeRef.Id(3)), null),
+                // 5: record holder { items: stream<own<item>> }
+                wasm2kt.ast.WitTypeDef(
+                    "holder",
+                    wasm2kt.ast.WitTypeDefKind.Record(listOf(wasm2kt.ast.WitField("items", wasm2kt.ast.WitTypeRef.Id(2)))),
+                    wasm2kt.ast.WitTypeOwner(`interface` = 0),
+                ),
+                // 6: stream<u8>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.StreamType(wasm2kt.ast.WitTypeRef.Primitive("u8"), null), null),
+                // 7: stream<stream<u8>>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.StreamType(wasm2kt.ast.WitTypeRef.Id(6), null), null),
+                // 8: future<u32>
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.FutureType(wasm2kt.ast.WitTypeRef.Primitive("u32")), null),
+                // 9: variant payload { bytes(stream<u8>), fut(future<u32>) }
+                wasm2kt.ast.WitTypeDef(
+                    "payload",
+                    wasm2kt.ast.WitTypeDefKind.Variant(
+                        listOf(
+                            wasm2kt.ast.WitVariantCase("bytes", wasm2kt.ast.WitTypeRef.Id(6)),
+                            wasm2kt.ast.WitVariantCase("fut", wasm2kt.ast.WitTypeRef.Id(8)),
+                        ),
+                    ),
+                    wasm2kt.ast.WitTypeOwner(`interface` = 0),
+                ),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "app",
+                    exports = mapOf("example:handles/api@0.1.0" to wasm2kt.ast.WitWorldItem.InterfaceRef(0)),
+                ),
+            ),
+        )
+        val api = WitToKotlinPoetConverter(wit, "com.example.handles").generate()
+            .associate { it.name to it.content }
+            .getValue("Api")
+        // Decoder passes session into witStream/witFuture element decoders and Holder.read
+        assertTrue("Item(session, __sr0.int())" in api, api)
+        assertTrue("Item(session, __fr0.int())" in api, api)
+        assertTrue("Holder.read(__r, session)" in api, api)
+        // Direct passthrough via WitReadableHandle.find + peekHandleFor + commitTransfer
+        assertTrue("WitReadableHandle.find(" in api, api)
+        assertTrue(".peekHandleFor(ComponentBackend.current())" in api, api)
+        assertTrue(".commitTransfer()" in api, api)
+        // Chunk-local move tracking + session check for own<item> inside stream and future encoders
+        assertTrue(".handleFor(session)" in api, api)
+        assertTrue(".markMoved()" in api, api)
+        // Nested stream<stream<u8>> uses distinct reader variables __sr0 and __sr1
+        assertTrue("__sr0" in api && "__sr1" in api, api)
+        // Record and Variant containing stream/future emit deferred writeTo(writer, __moved) and use peekHandleFor + commitTransfer
+        assertTrue("(h).writeTo(__w, __moved)" in api, api)
+        assertTrue("Payload.writeTo(p, __w, __moved)" in api, api)
+        assertTrue("internal fun writeTo(writer: WitWriter, __moved: MutableList<() -> Unit>?)" in api, api)
+        assertTrue("internal fun writeTo(\n      `value`: Payload," in api, api)
+        assertTrue("__moved?.add { __rh0.commitTransfer() }" in api, api)
+    }
 }
