@@ -27,6 +27,7 @@ sealed interface JsonWitType {
     data class Record(val fields: List<Pair<String, JsonWitType>>) : JsonWitType
     data class Tuple(val types: List<JsonWitType>) : JsonWitType
     data class ListOf(val element: JsonWitType) : JsonWitType
+    data class MapOf(val key: JsonWitType, val value: JsonWitType) : JsonWitType
     data class Flags(val names: List<String>) : JsonWitType
     data class Enum(val names: List<String>) : JsonWitType
     data class Variant(val cases: List<Pair<String, JsonWitType?>>) : JsonWitType
@@ -39,6 +40,7 @@ sealed interface JsonWitType {
             "record" -> Record(o.getValue("fields").jsonArray.map { f -> f.jsonObject.let { it.str("name") to parse(it.obj("type")) } })
             "tuple" -> Tuple(o.getValue("types").jsonArray.map { parse(it.jsonObject) })
             "list" -> ListOf(parse(o.obj("element")))
+            "map" -> MapOf(parse(o.obj("key")), parse(o.obj("value")))
             "flags" -> Flags(o.getValue("names").jsonArray.map { it.jsonPrimitive.content })
             "enum" -> Enum(o.getValue("names").jsonArray.map { it.jsonPrimitive.content })
             "variant" -> Variant(o.getValue("cases").jsonArray.map { c -> c.jsonObject.let { it.str("name") to it.optType("type") } })
@@ -87,6 +89,17 @@ object JsonWire {
                 val a = v as? JsonArray ?: throw IllegalArgumentException("Expected a list, got $v")
                 w.length(a.size)
                 a.forEach { write(it, t.element, w) }
+            }
+            is JsonWitType.MapOf -> {
+                val a = v as? JsonArray ?: throw IllegalArgumentException("Expected a map entry array [[k, v], ...], got $v")
+                w.length(a.size)
+                for (entry in a) {
+                    val pair = entry as? JsonArray
+                        ?: throw IllegalArgumentException("Expected a map entry [k, v], got $entry")
+                    require(pair.size == 2) { "Expected a map entry of 2 elements [k, v], got ${pair.size}" }
+                    write(pair[0], t.key, w)
+                    write(pair[1], t.value, w)
+                }
             }
             is JsonWitType.Flags -> {
                 val bits: Long = if (v is JsonArray) {
@@ -159,6 +172,7 @@ object JsonWire {
         is JsonWitType.Record -> JsonObject(t.fields.associate { (name, ft) -> name to read(ft, r) })
         is JsonWitType.Tuple -> JsonArray(t.types.map { read(it, r) })
         is JsonWitType.ListOf -> JsonArray(List(r.length()) { read(t.element, r) })
+        is JsonWitType.MapOf -> JsonArray(List(r.length()) { JsonArray(listOf(read(t.key, r), read(t.value, r))) })
         is JsonWitType.Flags -> {
             val bits: ULong = when (t.names.size) {
                 0 -> 0uL

@@ -6,6 +6,10 @@
 
 ### 破壊的変更
 
+* `plan.json` のバージョンを v6 へ更新
+
+[#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) および [ADR-0026](docs/adr/0026-map-type-support.md) に伴い、`plan.json` に `{"k": "map", "key": ..., "value": ...}` 型記述子を追加し、プランのバージョンを `5` から `6` へ引き上げました。古い `plan.json` を直接読み込む場合はコンポーネントを再分解する必要があります。
+
 * バージョンの `0.2.0-SNAPSHOT` への更新
 * Gradle プラグイン `io.github.wasm2kt` の既定バックエンド変更
 * `ComponentBuild.run` の既定バックエンド変更
@@ -65,6 +69,7 @@
 
 ### 主な追加・改善
 
+* [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) と [ADR-0026](docs/adr/0026-map-type-support.md) に伴う Component Model `map<K, V>` 型のエンドツーエンド対応
 * [#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) に伴う Binaryen `wasm-opt` 適用比較と ART・Host JVM・R8 実測の記録
 * [#233](https://github.com/chikoski/wasm-component-kotlin/issues/233) に伴う Rust ゲスト側ビルド最適化の比較構成追加とガイド整備
 * [#217](https://github.com/chikoski/wasm-component-kotlin/issues/217) に伴う `cabi_realloc` 直接静的呼び出し化、単一 `guardGuest` 統合、および `canLeave` に応じた `withoutLeaving` 省略

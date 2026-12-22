@@ -1,5 +1,6 @@
 package wasm2kt.conformance
 
+import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
@@ -579,6 +580,26 @@ private fun emitPhase2Bridge(
                         }
                         CodeBlock.of("%L", resVar)
                     }
+                    is AotTypeInfo.MapInfo -> {
+                        val arrVar = tmp("mapArr")
+                        out.addStatement("val %L = %L.%M.getValue(\"value\").%M", arrVar, expr, JSON_OBJECT_FN, JSON_ARRAY_FN)
+                        val resVar = tmp("mapRes")
+                        out.addStatement(
+                            "val %L = %T<%T, %T>(%L.size)",
+                            resVar, ClassName("java.util", "LinkedHashMap"), info.keyKotlinType, info.valueKotlinType, arrVar,
+                        )
+                        out.beginControlFlow("for (entry in %L)", arrVar)
+                        out.addStatement("val pair = entry.%M", JSON_ARRAY_FN)
+                        val innerK = CodeBlock.builder()
+                        val kExpr = fromJsonExpr(info.key, CodeBlock.of("pair[0]"), innerK)
+                        out.add(innerK.build())
+                        val innerV = CodeBlock.builder()
+                        val vExpr = fromJsonExpr(info.value, CodeBlock.of("pair[1]"), innerV)
+                        out.add(innerV.build())
+                        out.addStatement("%L[%L] = %L", resVar, kExpr, vExpr)
+                        out.endControlFlow()
+                        CodeBlock.of("%L", resVar)
+                    }
                     is AotTypeInfo.VariantInfo -> {
                         val kind = resolve.types[ref.index].kind as WitTypeDefKind.Variant
                         val objVar = tmp("varObj")
@@ -748,6 +769,21 @@ private fun emitPhase2Bridge(
                             out.endControlFlow()
                         }
                         typed("list", CodeBlock.of("%T(%L)", JSON_ARRAY_CLASS, v))
+                    }
+                    is AotTypeInfo.MapInfo -> {
+                        val v = tmp("mapJson")
+                        val src = tmp("mapSrc")
+                        out.addStatement("val %L = %L", src, expr)
+                        out.beginControlFlow("val %L = %L.entries.map { (k, mv) ->", v, src)
+                        val innerK = CodeBlock.builder()
+                        val kJson = toJsonExpr(info.key, CodeBlock.of("k"), innerK)
+                        out.add(innerK.build())
+                        val innerV = CodeBlock.builder()
+                        val vJson = toJsonExpr(info.value, CodeBlock.of("mv"), innerV)
+                        out.add(innerV.build())
+                        out.addStatement("%T(listOf(%L, %L))", JSON_ARRAY_CLASS, kJson, vJson)
+                        out.endControlFlow()
+                        typed("map", CodeBlock.of("%T(%L)", JSON_ARRAY_CLASS, v))
                     }
                     is AotTypeInfo.VariantInfo -> {
                         val kind = resolve.types[ref.index].kind as WitTypeDefKind.Variant

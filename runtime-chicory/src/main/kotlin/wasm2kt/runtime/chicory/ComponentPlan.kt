@@ -53,7 +53,7 @@ class ComponentPlan internal constructor(
     }
 
     companion object {
-        const val SUPPORTED_VERSION = 5
+        const val SUPPORTED_VERSION = 6
 
         fun parse(json: String): ComponentPlan = fromJson(Json.parseToJsonElement(json).jsonObject)
 
@@ -220,6 +220,10 @@ class ComponentPlan internal constructor(
             })
             "tuple" -> WitType.Tuple(o.getValue("types").jsonArray.map { witTypeFromJson(it.jsonObject) })
             "list" -> WitType.ListOf(witTypeFromJson(o.getValue("element").jsonObject))
+            "map" -> WitType.MapOf(
+                witTypeFromJson(o.getValue("key").jsonObject),
+                witTypeFromJson(o.getValue("value").jsonObject),
+            )
             "flags" -> WitType.Flags(o.getValue("names").jsonArray.map { it.jsonPrimitive.content })
             "enum" -> WitType.Variant(WitType.VariantKind.ENUM, o.getValue("names").jsonArray.map { it.jsonPrimitive.content to null })
             "variant" -> WitType.Variant(WitType.VariantKind.VARIANT, o.getValue("cases").jsonArray.map {

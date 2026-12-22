@@ -1140,6 +1140,53 @@ internal class DirectAotComponentEmitter(
                     listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", nVar))
                 }
             }
+            is WitType.MapOf -> {
+                val mapInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.MapInfo
+                val mem = ctx.requireMemory()
+                val allocFn = allocFunName(ctx.requireReallocIndex())
+                val mapVar = fresh("map")
+                out.add("val %L = ", mapVar).add(expr).add("\n")
+                val nVar = fresh("len")
+                val entryTuple = planType.entryTuple
+                val entrySize = entryTuple.size
+                val valRelOffset = CanonicalAbi.alignTo(planType.key.size, planType.value.align)
+                out.addStatement("val %L = %L.size", nVar, mapVar)
+                val byteLenVar = fresh("byteLen")
+                out.addStatement("val %L = %T.checkLowerListLength(%L, %L)", byteLenVar, DirectCanonicalAbi::class, nVar, entrySize)
+                val ptrVar = fresh("mapPtr")
+                out.addStatement("val %L = %L(%L, %L, %L)", ptrVar, allocFn, mem, entryTuple.align, byteLenVar)
+                if (isFixedPod(entryTuple)) {
+                    if (entrySize > 0) {
+                        val dataVar = fresh("data")
+                        val cursorVar = fresh("cursor")
+                        val kVar = fresh("k")
+                        val vVar = fresh("v")
+                        out.beginControlFlow("if (%L > 0)", nVar)
+                        out.addStatement("val %L = %L.backingArray()", dataVar, mem)
+                        out.addStatement("var %L = %L", cursorVar, ptrVar)
+                        val directCtx = ctx.copy(verifiedDataVar = dataVar)
+                        out.beginControlFlow("for ((%L, %L) in %L)", kVar, vVar, mapVar)
+                        emitStore(out, planType.key, mapInfo.key, CodeBlock.of("%L", kVar), cursorVar, 0, directCtx)
+                        emitStore(out, planType.value, mapInfo.value, CodeBlock.of("%L", vVar), cursorVar, valRelOffset, directCtx)
+                        out.addStatement("%L += %L", cursorVar, entrySize)
+                        out.endControlFlow()
+                        out.endControlFlow()
+                    }
+                } else {
+                    val idxVar = fresh("i")
+                    val kVar = fresh("k")
+                    val vVar = fresh("v")
+                    out.addStatement("var %L = 0", idxVar)
+                    out.beginControlFlow("for ((%L, %L) in %L)", kVar, vVar, mapVar)
+                    val entryPtrVar = fresh("entryPtr")
+                    out.addStatement("val %L = %L + %L * %L", entryPtrVar, ptrVar, idxVar, entrySize)
+                    emitStore(out, planType.key, mapInfo.key, CodeBlock.of("%L", kVar), entryPtrVar, 0, ctx)
+                    emitStore(out, planType.value, mapInfo.value, CodeBlock.of("%L", vVar), entryPtrVar, valRelOffset, ctx)
+                    out.addStatement("%L++", idxVar)
+                    out.endControlFlow()
+                }
+                listOf(CodeBlock.of("%L", ptrVar), CodeBlock.of("%L", nVar))
+            }
             is WitType.Record -> {
                 val recInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.RecordInfo
                 if (recInfo.fields.isEmpty()) {
@@ -1357,6 +1404,70 @@ internal class DirectAotComponentEmitter(
                     }
                     CodeBlock.of("%L", outVar)
                 }
+            }
+            is WitType.MapOf -> {
+                val mapInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.MapInfo
+                val mem = ctx.requireMemory()
+                val ptrVar = fresh("mapPtr")
+                val nVar = fresh("mapLen")
+                val outVar = fresh("map")
+                val entryTuple = planType.entryTuple
+                val entrySize = entryTuple.size
+                val valRelOffset = CanonicalAbi.alignTo(planType.key.size, planType.value.align)
+                out.add("val %L = ", ptrVar).add(slots[0]).add("\n")
+                out.addStatement(
+                    "val %L = %T.checkLiftList(%L, %L, %L, %L, %L)",
+                    nVar, DirectCanonicalAbi::class, mem, ptrVar, slots[1], entrySize, entryTuple.align,
+                )
+                out.addStatement(
+                    "val %L = %T<%T, %T>(%L)",
+                    outVar, ClassName("java.util", "LinkedHashMap"), mapInfo.keyKotlinType, mapInfo.valueKotlinType, nVar,
+                )
+                val idxVar = fresh("i")
+                if (isFixedPod(entryTuple)) {
+                    if (entrySize > 0) {
+                        val dataVar = fresh("data")
+                        val cursorVar = fresh("cursor")
+                        out.beginControlFlow("if (%L > 0)", nVar)
+                        out.addStatement("val %L = %L.backingArray()", dataVar, mem)
+                        out.addStatement("var %L = %L", cursorVar, ptrVar)
+                        val directCtx = ctx.copy(verifiedDataVar = dataVar)
+                        out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                        val kVar = fresh("k")
+                        val vVar = fresh("v")
+                        val kExpr = emitLoad(out, planType.key, mapInfo.key, cursorVar, 0, directCtx)
+                        out.add("val %L = ", kVar).add(kExpr).add("\n")
+                        val vExpr = emitLoad(out, planType.value, mapInfo.value, cursorVar, valRelOffset, directCtx)
+                        out.add("val %L = ", vVar).add(vExpr).add("\n")
+                        out.addStatement("%L[%L] = %L", outVar, kVar, vVar)
+                        out.addStatement("%L += %L", cursorVar, entrySize)
+                        out.endControlFlow()
+                        out.endControlFlow()
+                    } else {
+                        out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                        val kVar = fresh("k")
+                        val vVar = fresh("v")
+                        val kExpr = emitLoad(out, planType.key, mapInfo.key, ptrVar, 0, ctx)
+                        out.add("val %L = ", kVar).add(kExpr).add("\n")
+                        val vExpr = emitLoad(out, planType.value, mapInfo.value, ptrVar, valRelOffset, ctx)
+                        out.add("val %L = ", vVar).add(vExpr).add("\n")
+                        out.addStatement("%L[%L] = %L", outVar, kVar, vVar)
+                        out.endControlFlow()
+                    }
+                } else {
+                    out.beginControlFlow("for (%L in 0 until %L)", idxVar, nVar)
+                    val entryPtrVar = fresh("entryPtr")
+                    out.addStatement("val %L = %L + %L * %L", entryPtrVar, ptrVar, idxVar, entrySize)
+                    val kVar = fresh("k")
+                    val vVar = fresh("v")
+                    val kExpr = emitLoad(out, planType.key, mapInfo.key, entryPtrVar, 0, ctx)
+                    out.add("val %L = ", kVar).add(kExpr).add("\n")
+                    val vExpr = emitLoad(out, planType.value, mapInfo.value, entryPtrVar, valRelOffset, ctx)
+                    out.add("val %L = ", vVar).add(vExpr).add("\n")
+                    out.addStatement("%L[%L] = %L", outVar, kVar, vVar)
+                    out.endControlFlow()
+                }
+                CodeBlock.of("%L", outVar)
             }
             is WitType.Record -> {
                 val recInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, ctx.exportCtx) as AotTypeInfo.RecordInfo
@@ -1631,7 +1742,7 @@ internal class DirectAotComponentEmitter(
             WitType.F32 -> out.add("%L.storeI32(", mem).add(ptrExpr).add(", %L, %T.lowerF32Bits(", offset, DirectCanonicalAbi::class).add(expr).add("))\n")
             WitType.F64 -> out.add("%L.storeI64(", mem).add(ptrExpr).add(", %L, %T.lowerF64Bits(", offset, DirectCanonicalAbi::class).add(expr).add("))\n")
             WitType.Char -> out.add("%L.storeI32(", mem).add(ptrExpr).add(", %L, %T.lowerChar((", offset, DirectCanonicalAbi::class).add(expr).add(").value))\n")
-            WitType.Str, is WitType.ListOf -> {
+            WitType.Str, is WitType.ListOf, is WitType.MapOf -> {
                 val baseVar = ensurePtrVar(out, ptrExpr)
                 val flatSlots = emitLowerFlat(out, planType, unwrapped, expr, ctx)
                 out.add("%L.storeI32(%L, %L, ", mem, baseVar, offset).add(flatSlots[0]).add(")\n")
@@ -1918,7 +2029,7 @@ internal class DirectAotComponentEmitter(
             WitType.F32 -> CodeBlock.builder().add("%T.liftF32Bits(%L.loadI32(", DirectCanonicalAbi::class, mem).add(ptrExpr).add(", %L))", offset).build()
             WitType.F64 -> CodeBlock.builder().add("%T.liftF64Bits(%L.loadI64(", DirectCanonicalAbi::class, mem).add(ptrExpr).add(", %L))", offset).build()
             WitType.Char -> CodeBlock.builder().add("%T(%T.liftChar(%L.loadI32(", codePointClass, DirectCanonicalAbi::class, mem).add(ptrExpr).add(", %L)))", offset).build()
-            WitType.Str, is WitType.ListOf -> {
+            WitType.Str, is WitType.ListOf, is WitType.MapOf -> {
                 val baseVar = ensurePtrVar(out, ptrExpr)
                 val ptrSlot = CodeBlock.of("%L.loadI32(%L, %L)", mem, baseVar, offset)
                 val lenSlot = CodeBlock.of("%L.loadI32(%L, %L)", mem, baseVar, offset + 4)
@@ -2225,6 +2336,7 @@ internal class DirectAotComponentEmitter(
         is WitType.Variant -> t.cases.all { (_, payload) -> payload == null || isFixedPod(payload) }
         WitType.Str,
         is WitType.ListOf,
+        is WitType.MapOf,
         is WitType.Own,
         is WitType.Borrow,
         is WitType.Stream,
@@ -2280,6 +2392,7 @@ internal class DirectAotComponentEmitter(
     private fun hasResources(t: WitType): Boolean = when (t) {
         is WitType.Own, is WitType.Borrow -> true
         is WitType.ListOf -> hasResources(t.element)
+        is WitType.MapOf -> hasResources(t.key) || hasResources(t.value)
         is WitType.Record -> t.fields.any { hasResources(it.second) }
         is WitType.Tuple -> t.types.any(::hasResources)
         is WitType.Variant -> t.cases.any { c -> c.second?.let(::hasResources) ?: false }
@@ -2292,6 +2405,7 @@ internal class DirectAotComponentEmitter(
             table != null && !table.imported
         }
         is WitType.ListOf -> hasGuestOwn(t.element, exportCtx)
+        is WitType.MapOf -> hasGuestOwn(t.key, exportCtx) || hasGuestOwn(t.value, exportCtx)
         is WitType.Record -> t.fields.any { hasGuestOwn(it.second, exportCtx) }
         is WitType.Tuple -> t.types.any { hasGuestOwn(it, exportCtx) }
         is WitType.Variant -> t.cases.any { c -> c.second?.let { hasGuestOwn(it, exportCtx) } ?: false }
@@ -2313,6 +2427,11 @@ internal class DirectAotComponentEmitter(
             is WitType.ListOf -> {
                 val listInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, exportCtx) as AotTypeInfo.ListInfo
                 collectGuestOwnClasses(t.element, listInfo.element, exportCtx, out)
+            }
+            is WitType.MapOf -> {
+                val mapInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, exportCtx) as AotTypeInfo.MapInfo
+                collectGuestOwnClasses(t.key, mapInfo.key, exportCtx, out)
+                collectGuestOwnClasses(t.value, mapInfo.value, exportCtx, out)
             }
             is WitType.Record -> {
                 val recInfo = model.typeCatalog.get((unwrapped as WitTypeRef.Id).index, exportCtx) as AotTypeInfo.RecordInfo
@@ -2352,6 +2471,7 @@ internal class DirectAotComponentEmitter(
         is WitType.Future -> "future"
         WitType.ErrorContext -> "error-context"
         is WitType.ListOf -> findUnsupportedInType(t.element)
+        is WitType.MapOf -> findUnsupportedInType(t.key) ?: findUnsupportedInType(t.value)
         is WitType.Record -> t.fields.firstNotNullOfOrNull { findUnsupportedInType(it.second) }
         is WitType.Tuple -> t.types.firstNotNullOfOrNull(::findUnsupportedInType)
         is WitType.Variant -> t.cases.firstNotNullOfOrNull { c -> c.second?.let(::findUnsupportedInType) }

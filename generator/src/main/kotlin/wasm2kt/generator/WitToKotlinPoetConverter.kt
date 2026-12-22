@@ -21,6 +21,7 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.LIST
 import com.squareup.kotlinpoet.LONG
 import com.squareup.kotlinpoet.LambdaTypeName
+import com.squareup.kotlinpoet.MAP
 import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.NOTHING
 import com.squareup.kotlinpoet.ParameterSpec
@@ -844,6 +845,10 @@ class WitToKotlinPoetConverter(
                 is WitTypeDefKind.OptionType -> visit(kind.type)
                 is WitTypeDefKind.ResultType -> { visit(kind.ok); visit(kind.err) }
                 is WitTypeDefKind.ListType -> visit(kind.type)
+                is WitTypeDefKind.MapType -> {
+                    visit(kind.key)
+                    visit(kind.value)
+                }
                 is WitTypeDefKind.Tuple -> kind.types.forEach(::visit)
                 is WitTypeDefKind.Record -> kind.fields.forEach { visit(it.type) }
                 is WitTypeDefKind.Variant -> kind.cases.forEach { visit(it.type) }
@@ -1425,6 +1430,8 @@ class WitToKotlinPoetConverter(
                             (kind.ok?.let { containsGuestResource(it, visited) } ?: false) ||
                                 (kind.err?.let { containsGuestResource(it, visited) } ?: false)
                         is WitTypeDefKind.ListType -> containsGuestResource(kind.type, visited)
+                        is WitTypeDefKind.MapType ->
+                            containsGuestResource(kind.key, visited) || containsGuestResource(kind.value, visited)
                         is WitTypeDefKind.Tuple -> kind.types.any { containsGuestResource(it, visited) }
                         is WitTypeDefKind.Record -> kind.fields.any { containsGuestResource(it.type, visited) }
                         is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsGuestResource(it, visited) } ?: false }
@@ -2199,6 +2206,7 @@ class WitToKotlinPoetConverter(
                     }
                 }
                 is WitTypeDefKind.ListType,
+                is WitTypeDefKind.MapType,
                 is WitTypeDefKind.Resource,
                 is WitTypeDefKind.Handle,
                 is WitTypeDefKind.FutureType,
@@ -2259,6 +2267,8 @@ class WitToKotlinPoetConverter(
                             (kind.ok?.let { containsDeferredTransfer(it, visited) } ?: false) ||
                                 (kind.err?.let { containsDeferredTransfer(it, visited) } ?: false)
                         is WitTypeDefKind.ListType -> containsDeferredTransfer(kind.type, visited)
+                        is WitTypeDefKind.MapType ->
+                            containsDeferredTransfer(kind.key, visited) || containsDeferredTransfer(kind.value, visited)
                         is WitTypeDefKind.Tuple -> kind.types.any { containsDeferredTransfer(it, visited) }
                         is WitTypeDefKind.Record -> kind.fields.any { containsDeferredTransfer(it.type, visited) }
                         is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsDeferredTransfer(it, visited) } ?: false }
@@ -2376,6 +2386,18 @@ class WitToKotlinPoetConverter(
                 b.addStatement("$w.length($v.size)")
                 b.beginControlFlow("for ($e in $v)")
                 b.add(buildWrite(kind.type, CodeBlock.of(e), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
+                b.endControlFlow()
+            }
+            is WitTypeDefKind.MapType -> {
+                val id = localVarCounter++
+                val v = "__m$id"
+                val k = "__k$id"
+                val mv = "__v$id"
+                b.addStatement("val $v = %L", value)
+                b.addStatement("$w.length($v.size)")
+                b.beginControlFlow("for (($k, $mv) in $v)")
+                b.add(buildWrite(kind.key, CodeBlock.of(k), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
+                b.add(buildWrite(kind.value, CodeBlock.of(mv), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
                 b.endControlFlow()
             }
             is WitTypeDefKind.Tuple -> {
@@ -2606,6 +2628,26 @@ class WitToKotlinPoetConverter(
             } else {
                 val minSize = minEncodedByteSize(kind.type)
                 CodeBlock.of("List($r.listLength($minSize)) { %L }", buildRead(kind.type, r, depth + 1, sessionExpr))
+            }
+            is WitTypeDefKind.MapType -> {
+                val id = localVarCounter++
+                val nVar = "__mn$id"
+                val mapVar = "__mm$id"
+                val keyVar = "__mk$id"
+                val minEntry = (minEncodedByteSize(kind.key).toLong() + minEncodedByteSize(kind.value).toLong())
+                    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val kType = mapTypeRef(kind.key, currentWorldClassName)
+                val vType = mapTypeRef(kind.value, currentWorldClassName)
+                val kRead = buildRead(kind.key, r, depth + 1, sessionExpr)
+                val vRead = buildRead(kind.value, r, depth + 1, sessionExpr)
+                CodeBlock.of(
+                    "kotlin.run { val $nVar = $r.listLength($minEntry); val $mapVar = %T<%T, %T>($nVar); repeat($nVar) { val $keyVar = %L; $mapVar[$keyVar] = %L }; $mapVar }",
+                    ClassName("java.util", "LinkedHashMap"),
+                    kType,
+                    vType,
+                    kRead,
+                    vRead,
+                )
             }
             is WitTypeDefKind.Tuple -> {
                 generatedTupleArities += kind.types.size
@@ -2893,6 +2935,7 @@ class WitToKotlinPoetConverter(
                         }
                     }
                     is WitTypeDefKind.ListType -> "list<${witTypeName(kind.type)}>"
+                    is WitTypeDefKind.MapType -> "map<${witTypeName(kind.key)}, ${witTypeName(kind.value)}>"
                     is WitTypeDefKind.Tuple -> "tuple<${kind.types.joinToString(", ") { witTypeName(it) }}>"
                     is WitTypeDefKind.Handle -> {
                         val res = resolve.types.getOrNull(kind.resourceId)?.name ?: "resource"
@@ -2977,6 +3020,12 @@ class WitToKotlinPoetConverter(
                 } else {
                     LIST.parameterizedBy(mapTypeRef(kind.type, worldClassName))
                 }
+            }
+            is WitTypeDefKind.MapType -> {
+                MAP.parameterizedBy(
+                    mapTypeRef(kind.key, worldClassName),
+                    mapTypeRef(kind.value, worldClassName),
+                )
             }
             is WitTypeDefKind.Tuple -> {
                 val arity = kind.types.size
@@ -4653,6 +4702,16 @@ class WitToKotlinPoetConverter(
                         element = kind.type,
                         isByteArray = isPrimitive(kind.type, "u8"),
                         elementKotlinType = mapTypeRef(kind.type, currentWorldClassName),
+                    )
+                }
+                is WitTypeDefKind.MapType -> {
+                    catalogTypeRef(kind.key, exportCtx)
+                    catalogTypeRef(kind.value, exportCtx)
+                    AotTypeInfo.MapInfo(
+                        key = kind.key,
+                        value = kind.value,
+                        keyKotlinType = mapTypeRef(kind.key, currentWorldClassName),
+                        valueKotlinType = mapTypeRef(kind.value, currentWorldClassName),
                     )
                 }
                 is WitTypeDefKind.Tuple -> {

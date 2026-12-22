@@ -934,4 +934,74 @@ class GeneratorUnitTest {
         assertTrue("internal fun writeTo(\n      `value`: Payload," in api, api)
         assertTrue("__moved?.add { __rh0.commitTransfer() }" in api, api)
     }
+
+    @Test
+    fun `map AST parsing accepts 2-element arrays and rejects invalid shapes`() {
+        val valid = WitResolve.parse(
+            """
+            {
+              "worlds": [],
+              "interfaces": [],
+              "types": [
+                {"name": null, "kind": {"map": ["string", "u32"]}, "owner": null},
+                {"name": null, "kind": {"map": ["string", 0]}, "owner": null}
+              ],
+              "packages": []
+            }
+            """.trimIndent(),
+        )
+        val inner = valid.types[0].kind as wasm2kt.ast.WitTypeDefKind.MapType
+        assertEquals(wasm2kt.ast.WitTypeRef.Primitive("string"), inner.key)
+        assertEquals(wasm2kt.ast.WitTypeRef.Primitive("u32"), inner.value)
+        val nested = valid.types[1].kind as wasm2kt.ast.WitTypeDefKind.MapType
+        assertEquals(wasm2kt.ast.WitTypeRef.Primitive("string"), nested.key)
+        assertEquals(wasm2kt.ast.WitTypeRef.Id(0), nested.value)
+
+        for (badKind in listOf(
+            """{"map": "string"}""",
+            """{"map": ["string"]}""",
+            """{"map": ["string", "u32", "bool"]}""",
+        )) {
+            assertFailsWith<kotlinx.serialization.SerializationException>("expected failure for $badKind") {
+                WitResolve.parse("""{"worlds":[],"interfaces":[],"types":[{"name":null,"kind":$badKind,"owner":null}],"packages":[]}""")
+            }
+        }
+    }
+
+    @Test
+    fun `map types generate Map signatures, KDoc, and JVM-17 LinkedHashMap wire codecs`() {
+        val wit = WitResolve.parse(
+            """
+            {
+              "worlds": [{
+                "name": "map-demo",
+                "imports": {},
+                "exports": {
+                  "echo-opt": {"function": {"name": "echo-opt", "kind": "freestanding", "params": [{"name": "m", "type": 1}], "result": 1}},
+                  "echo-nested": {"function": {"name": "echo-nested", "kind": "freestanding", "params": [{"name": "m", "type": 4}], "result": 4}}
+                }
+              }],
+              "interfaces": [],
+              "types": [
+                {"name": null, "kind": {"option": "string"}, "owner": null},
+                {"name": null, "kind": {"map": ["s16", 0]}, "owner": null},
+                {"name": null, "kind": {"list": "u8"}, "owner": null},
+                {"name": null, "kind": {"map": ["string", 2]}, "owner": null},
+                {"name": null, "kind": {"map": ["string", 3]}, "owner": null}
+              ],
+              "packages": []
+            }
+            """.trimIndent(),
+        )
+        val world = WitToKotlinPoetConverter(wit, "com.example.mapdemo")
+            .generate()
+            .associate { it.name to it.content }
+            .getValue("MapDemoWorld")
+        assertTrue("fun echoOpt(m: Map<Short, String?>): Map<Short, String?>" in world, world)
+        assertTrue("fun echoNested(m: Map<String, Map<String, ByteArray>>): Map<String, Map<String, ByteArray>>" in world, world)
+        assertTrue("map<s16, option<string>>" in world, world)
+        assertTrue("map<string, map<string, list<u8>>>" in world, world)
+        assertTrue("LinkedHashMap<" in world, world)
+        assertFalse("newLinkedHashMap" in world, "must stay JVM 17 / Android API 26 compatible")
+    }
 }

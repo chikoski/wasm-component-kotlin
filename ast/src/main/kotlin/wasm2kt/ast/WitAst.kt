@@ -10,6 +10,7 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -155,6 +156,7 @@ sealed interface WitTypeDefKind {
     data class OptionType(val type: WitTypeRef) : WitTypeDefKind
     data class ResultType(val ok: WitTypeRef?, val err: WitTypeRef?) : WitTypeDefKind
     data class ListType(val type: WitTypeRef) : WitTypeDefKind
+    data class MapType(val key: WitTypeRef, val value: WitTypeRef) : WitTypeDefKind
     data class TypeAlias(val type: WitTypeRef) : WitTypeDefKind
     data object Resource : WitTypeDefKind
     data class Handle(val kind: HandleKind, val resourceId: Int) : WitTypeDefKind
@@ -342,6 +344,18 @@ object WitTypeDefKindSerializer : KSerializer<WitTypeDefKind> {
                 "list" in elem -> {
                     val inner = json.decodeFromJsonElement<WitTypeRef>(elem.getValue("list"))
                     WitTypeDefKind.ListType(inner)
+                }
+                "map" in elem -> {
+                    val raw = elem.getValue("map")
+                    val arr = raw as? JsonArray
+                        ?: throw SerializationException("Expected JSON array [key, value] for map type, got: $raw")
+                    if (arr.size != 2) {
+                        throw SerializationException("Expected 2 elements [key, value] for map type, got ${arr.size}: $arr")
+                    }
+                    WitTypeDefKind.MapType(
+                        key = json.decodeFromJsonElement<WitTypeRef>(arr[0]),
+                        value = json.decodeFromJsonElement<WitTypeRef>(arr[1]),
+                    )
                 }
                 "type" in elem -> {
                     val inner = json.decodeFromJsonElement<WitTypeRef>(elem.getValue("type"))

@@ -850,6 +850,10 @@ internal class FuncTypePool {
                     is WitType.Record -> t.fields.forEach { countType(it.second) }
                     is WitType.Tuple -> t.types.forEach { countType(it) }
                     is WitType.ListOf -> countType(t.element)
+                    is WitType.MapOf -> {
+                        countType(t.key)
+                        countType(t.value)
+                    }
                     is WitType.Variant -> t.cases.forEach { it.second?.let(::countType) }
                     else -> {}
                 }
@@ -986,6 +990,13 @@ internal class FuncTypePool {
                 .add(emitWitTypeExpr(t.element, helpers, allowHelperForRoot = true))
                 .add(")")
                 .build()
+            is WitType.MapOf -> CodeBlock.builder()
+                .add("%T(", WitType.MapOf::class)
+                .add(emitWitTypeExpr(t.key, helpers, allowHelperForRoot = true))
+                .add(", ")
+                .add(emitWitTypeExpr(t.value, helpers, allowHelperForRoot = true))
+                .add(")")
+                .build()
             is WitType.Tuple -> {
                 val b = CodeBlock.builder().add("%T(", WitType.Tuple::class)
                 if (t.types.isEmpty()) {
@@ -1054,6 +1065,7 @@ internal class FuncTypePool {
         is WitType.Record,
         is WitType.Tuple,
         is WitType.ListOf,
+        is WitType.MapOf,
         is WitType.Flags,
         is WitType.Variant,
         -> true
@@ -1096,6 +1108,7 @@ internal class FuncTypePool {
         is WitType.Future -> "future(${t.table})"
         is WitType.Unsupported -> "unsup(${t.detail.length}:${t.detail})"
         is WitType.ListOf -> "list(${witTypeKey(t.element)})"
+        is WitType.MapOf -> "map(${witTypeKey(t.key)},${witTypeKey(t.value)})"
         is WitType.Tuple -> t.types.joinToString(",", prefix = "tuple(", postfix = ")", transform = ::witTypeKey)
         is WitType.Flags -> t.names.joinToString(",", prefix = "flags(", postfix = ")") { "${it.length}:$it" }
         is WitType.Record -> t.fields.joinToString(",", prefix = "rec(", postfix = ")") { (n, ft) ->

@@ -63,20 +63,20 @@ class ComponentBuildTest {
         Decomposer.decompose(fixtures.resolve("composed-res.wasm"), dir.resolve("composed"))
         assertEquals(emptyList(), PlanCheck.unsupportedFeatures(dir.resolve("composed")))
 
-        // A map<K, V> (#71) is not.
-        Decomposer.decompose(fixtures.resolve("map-type.wasm"), dir.resolve("map"))
+        // A fixed-length list (list<T, N>) is not supported yet.
+        Decomposer.decompose(fixtures.resolve("fixed-length-list.wasm"), dir.resolve("fll"))
         assertEquals(
-            listOf("export 'size' uses a type not supported by this backend: Map(TypeMapIndex(0))"),
-            PlanCheck.unsupportedFeatures(dir.resolve("map")),
+            listOf("export 'take' uses a type not supported by this backend: FixedLengthList(TypeFixedLengthListIndex(0))"),
+            PlanCheck.unsupportedFeatures(dir.resolve("fll")),
         )
     }
 
     @Test
     fun `a component with an unsupported type still instantiates and fails only when it is used`(@TempDir dir: Path) {
-        Decomposer.decompose(fixtures.resolve("map-type.wasm"), dir)
+        Decomposer.decompose(fixtures.resolve("fixed-length-list.wasm"), dir)
         wasm2kt.runtime.chicory.ChicoryComponent.fromDirectory(dir).instantiate(null).use { c ->
             assertEquals(42, c.invoke(c.resolve("answer"), wasm2kt.runtime.WitWriter().toReader()).int())
-            val e = runCatching { c.invoke(c.resolve("size"), wasm2kt.runtime.WitWriter().apply { length(0) }.toReader()) }.exceptionOrNull()
+            val e = runCatching { c.invoke(c.resolve("take"), wasm2kt.runtime.WitWriter().apply { int(1); int(2) }.toReader()) }.exceptionOrNull()
             assertTrue(e is UnsupportedOperationException && "not supported by the Chicory backend" in e.message!!, "got $e")
             assertEquals(42, c.invoke(c.resolve("answer"), wasm2kt.runtime.WitWriter().toReader()).int(), "the instance stays usable")
         }
@@ -96,7 +96,7 @@ class ComponentBuildTest {
         Files.writeString(
             dir.resolve("plan.json"),
             """
-            {"version": 5,
+            {"version": 6,
              "options": [{"index": 0, "async": false}, {"index": 1, "async": true}],
              "imports": [{"index": 0, "name": "my:pkg/io", "path": ["read"]}],
              "streamTables": [

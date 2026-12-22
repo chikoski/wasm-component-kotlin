@@ -1878,6 +1878,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         is WitType.Record -> t.fields.any { containsHandles(it.second) }
         is WitType.Tuple -> t.types.any(::containsHandles)
         is WitType.ListOf -> containsHandles(t.element)
+        is WitType.MapOf -> containsHandles(t.key) || containsHandles(t.value)
         is WitType.Variant -> t.cases.any { c -> c.second?.let(::containsHandles) ?: false }
         else -> false
     }
@@ -1887,6 +1888,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         is WitType.Record -> t.fields.any { containsBorrow(it.second) }
         is WitType.Tuple -> t.types.any(::containsBorrow)
         is WitType.ListOf -> containsBorrow(t.element)
+        is WitType.MapOf -> containsBorrow(t.key) || containsBorrow(t.value)
         is WitType.Variant -> t.cases.any { c -> c.second?.let(::containsBorrow) ?: false }
         else -> false
     }
@@ -1906,6 +1908,8 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             a is WitType.Stream && b is WitType.Stream -> sameTransmitType(a.table, b.table, stream = true, seen)
             a is WitType.Future && b is WitType.Future -> sameTransmitType(a.table, b.table, stream = false, seen)
             a is WitType.ListOf && b is WitType.ListOf -> sameWitType(a.element, b.element, seen)
+            a is WitType.MapOf && b is WitType.MapOf ->
+                sameWitType(a.key, b.key, seen) && sameWitType(a.value, b.value, seen)
             a is WitType.Tuple && b is WitType.Tuple ->
                 a.types.size == b.types.size && a.types.indices.all { sameWitType(a.types[it], b.types[it], seen) }
             a is WitType.Record && b is WitType.Record ->
@@ -1976,7 +1980,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             }
             sum.toInt()
         }
-        WitType.Str, is WitType.ListOf, is WitType.Variant, is WitType.Unsupported -> -1
+        WitType.Str, is WitType.ListOf, is WitType.MapOf, is WitType.Variant, is WitType.Unsupported -> -1
     }
 
     /** The host's side of a copy into its own memory: collects the values' bytes and converts handles to host IDs. */
@@ -2041,6 +2045,23 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         }
                     } else {
                         repeat(n) { rewriteToHost(elem, r, w, objects) }
+                    }
+                }
+                is WitType.MapOf -> {
+                    val n = r.length()
+                    w.length(n)
+                    val entry = t.entryTuple
+                    if (!containsHandles(entry)) {
+                        val wireSize = fixedWireSize(entry)
+                        if (wireSize > 0) {
+                            val total = n.toLong() * wireSize
+                            require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                            if (total > 0) r.region(total.toInt()) { a, off -> w.raw(a, off, total.toInt()) }
+                        } else if (wireSize < 0) {
+                            repeat(n) { rewriteToHost(entry, r, w, objects) }
+                        }
+                    } else {
+                        repeat(n) { rewriteToHost(entry, r, w, objects) }
                     }
                 }
                 is WitType.Variant -> {
@@ -2284,6 +2305,31 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         repeat(n) { validate(elem, r) }
                     }
                 }
+                is WitType.MapOf -> {
+                    val n = r.length()
+                    val entry = t.entryTuple
+                    val entrySize = entry.size
+                    if (entrySize == 0) {
+                        require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) {
+                            "Map length $n exceeds the Canonical ABI limit"
+                        }
+                    } else {
+                        DirectCanonicalAbi.checkLowerListLength(n, entrySize)
+                    }
+                    val rawWireSize = fixedUnconstrainedWireSize(entry)
+                    if (rawWireSize > 0) {
+                        val total = n.toLong() * rawWireSize
+                        require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) {
+                            "Map of $total bytes exceeds the Canonical ABI limit"
+                        }
+                        require(total <= r.remaining.toLong()) {
+                            "WIT value ends early: need $total bytes, ${r.remaining} left"
+                        }
+                        r.region(total.toInt()) { _, _ -> }
+                    } else if (rawWireSize < 0) {
+                        repeat(n) { validate(entry, r) }
+                    }
+                }
                 is WitType.Record -> t.fields.forEach { validate(it.second, r) }
                 is WitType.Tuple -> t.types.forEach { validate(it, r) }
                 is WitType.Flags -> {
@@ -2379,6 +2425,30 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         repeat(n) { rewriteFromHost(elem, r, w, objects, movedResources, rollbacks) }
                     }
                 }
+                is WitType.MapOf -> {
+                    val n = r.length()
+                    val entry = t.entryTuple
+                    if (!containsHandles(entry)) {
+                        val wireSize = fixedWireSize(entry)
+                        if (wireSize == 0) {
+                            require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "Map length $n exceeds the Canonical ABI limit" }
+                            w.length(n)
+                        } else if (wireSize > 0) {
+                            val total = n.toLong() * wireSize
+                            require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "Map of $total bytes exceeds the Canonical ABI limit" }
+                            require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                            w.length(n)
+                            if (total > 0) r.region(total.toInt()) { a, off -> w.raw(a, off, total.toInt()) }
+                        } else {
+                            w.length(n)
+                            repeat(n) { rewriteFromHost(entry, r, w, objects, movedResources, rollbacks) }
+                        }
+                    } else {
+                        DirectCanonicalAbi.checkLowerListLength(n, entry.size)
+                        w.length(n)
+                        repeat(n) { rewriteFromHost(entry, r, w, objects, movedResources, rollbacks) }
+                    }
+                }
                 is WitType.Variant -> {
                     val disc = when (t.discSize) {
                         1 -> (r.byte().toInt() and 0xFF).also { w.byte(it) }
@@ -2442,6 +2512,21 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         r.region(total.toInt()) { _, _ -> }
                     } else {
                         repeat(n) { skip(elem, r) }
+                    }
+                }
+                is WitType.MapOf -> {
+                    val n = r.length()
+                    val entry = t.entryTuple
+                    val wireSize = fixedWireSize(entry)
+                    if (wireSize == 0) {
+                        require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "Map length $n exceeds the Canonical ABI limit" }
+                    } else if (wireSize > 0) {
+                        val total = n.toLong() * wireSize
+                        require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "Map of $total bytes exceeds the Canonical ABI limit" }
+                        require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                        r.region(total.toInt()) { _, _ -> }
+                    } else {
+                        repeat(n) { skip(entry, r) }
                     }
                 }
                 is WitType.Record -> t.fields.forEach { skip(it.second, r) }

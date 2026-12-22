@@ -19,7 +19,7 @@ class TypedBridgeTest {
     fun `the crate has the core, the lock file and a typed module per component`(@TempDir tmp: Path) {
         // WASM2KT_TYPED_BRIDGE_OUT keeps the crate, e.g. to build it by hand.
         val dir = System.getenv("WASM2KT_TYPED_BRIDGE_OUT")?.let { Paths.get(it) } ?: tmp
-        val names = listOf("roundtrip", "types", "host-res", "counter", "abi-edge", "res-edge", "same-name", "arithmetic")
+        val names = listOf("roundtrip", "types", "host-res", "counter", "abi-edge", "res-edge", "same-name", "arithmetic", "map-type")
         TypedBridge.generateCrate(names.map(::component), dir)
 
         assertTrue(Files.exists(dir.resolve("core/src/lib.rs")))
@@ -328,5 +328,60 @@ class TypedBridgeTest {
         )
         val e1 = runCatching { TypedBridge.generateCrate(listOf(TypedBridge.Component("cyc1", cyclicType)), dir.resolve("c1")) }.exceptionOrNull()
         assertTrue(e1 is IllegalArgumentException && "Cyclic type alias" in e1.message.orEmpty(), "got $e1")
+    }
+
+    @Test
+    fun `generateCrate emits HashMap for valid maps and rejects invalid keys or handle values`(@TempDir dir: Path) {
+        val validDir = dir.resolve("valid")
+        TypedBridge.generateCrate(listOf(component("map-type")), validDir)
+        val generated = Files.readString(validDir.resolve("src/c0.rs"))
+        assertTrue("Called through the generic path" !in generated, generated)
+        assertTrue("std::collections::HashMap<" in generated, generated)
+
+        val badKeyResolve = wasm2kt.ast.WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.MapType(wasm2kt.ast.WitTypeRef.Primitive("f32"), wasm2kt.ast.WitTypeRef.Primitive("u32")), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "bad-key",
+                    exports = mapOf(
+                        "f" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("m", wasm2kt.ast.WitTypeRef.Id(0))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val keyErr = runCatching { TypedBridge.generateCrate(listOf(TypedBridge.Component("bad-key", badKeyResolve)), dir.resolve("bad-key")) }.exceptionOrNull()
+        assertTrue(keyErr is IllegalArgumentException && "map key type" in keyErr.message.orEmpty(), "got $keyErr")
+
+        val handleValResolve = wasm2kt.ast.WitResolve(
+            types = listOf(
+                wasm2kt.ast.WitTypeDef("r", wasm2kt.ast.WitTypeDefKind.Resource, wasm2kt.ast.WitTypeOwner(world = 0)),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.Handle(wasm2kt.ast.HandleKind.OWN, 0), null),
+                wasm2kt.ast.WitTypeDef(null, wasm2kt.ast.WitTypeDefKind.MapType(wasm2kt.ast.WitTypeRef.Primitive("string"), wasm2kt.ast.WitTypeRef.Id(1)), null),
+            ),
+            worlds = listOf(
+                wasm2kt.ast.WitWorld(
+                    name = "bad-val",
+                    exports = mapOf(
+                        "f" to wasm2kt.ast.WitWorldItem.FunctionItem(
+                            wasm2kt.ast.WitFunction(
+                                name = "f",
+                                kind = wasm2kt.ast.WitFunctionKind.Freestanding(),
+                                params = listOf(wasm2kt.ast.WitParam("m", wasm2kt.ast.WitTypeRef.Id(2))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val valErr = runCatching { TypedBridge.generateCrate(listOf(TypedBridge.Component("bad-val", handleValResolve)), dir.resolve("bad-val")) }.exceptionOrNull()
+        assertTrue(valErr is IllegalArgumentException && "Map value" in valErr.message.orEmpty(), "got $valErr")
     }
 }

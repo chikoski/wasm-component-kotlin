@@ -3,7 +3,7 @@
 > [日本語](../../reference/type-mapping.md)
 
 This document defines how `wasm2kt` converts WIT (WebAssembly Interface Type) constructs into Kotlin code.
-Design rationale is recorded in [ADR-0006](../../adr/0006-type-mapping.md), [ADR-0011](../../adr/0011-qualified-interface-keys.md), and [ADR-0012](../../adr/0012-world-at-package-top-level.md) (Japanese).
+Design rationale is recorded in [ADR-0006](../../adr/0006-type-mapping.md), [ADR-0011](../../adr/0011-qualified-interface-keys.md), [ADR-0012](../../adr/0012-world-at-package-top-level.md), and [ADR-0026](../../adr/0026-map-type-support.md) (Japanese).
 
 ## Quick Reference
 
@@ -18,6 +18,7 @@ Design rationale is recorded in [ADR-0006](../../adr/0006-type-mapping.md), [ADR
 | `string` | `String` |
 | `list<u8>` | `ByteArray` |
 | `list<T>` | `List<T>` |
+| `map<K, V>` | `Map<K, V>` (lifted into `LinkedHashMap`; duplicate keys use last-key-wins semantics; [ADR-0026](../../adr/0026-map-type-support.md), Japanese) |
 | `option<T>` | `T?` |
 | `option<T>` (where `T` is nullable, e.g., `option<option<U>>`) | `WitOption<T>` (e.g., `WitOption<U?>`) |
 | `result<T, E>` | `WitResult<T, E>` (`getOrThrow()` / `getOrNull()` / `errorOrNull()` / `fold` / `map` …) |
@@ -243,7 +244,15 @@ sealed interface WitResult<out T, out E> {
 | `map { }` / `mapError { }` / `fold({ }, { })` | Transformation and branching helpers |
 | `isOk` / `isErr` | State checks |
 
-### 3.7 `tuple<T0, T1, ...>` and `type` Aliases
+### 3.7 `map<K, V>` → `Map<K, V>`
+
+`map<K, V>` maps to Kotlin's `kotlin.collections.Map<K, V>`. Lifted maps are backed by `java.util.LinkedHashMap<K, V>`, preserving the first occurrence order of keys while applying last-key-wins semantics for duplicate keys.
+
+Valid key types `K` are limited to the 11 non-float, non-`error-context` primitive types (`bool`, `s8`, `u8`, `s16`, `u16`, `s32`, `u32`, `s64`, `u64`, `char`, `string`) and type aliases to them. Value types `V` must not contain handle types (`own`, `borrow`, `stream`, `future`, or `error-context`).
+
+Known constraints: records and variants containing `map<K, list<u8>>` compare `ByteArray` values inside the `Map` by reference rather than by content, and Wasmtime's typed bridge uses Rust's `std::collections::HashMap<K, V>`, so entry iteration order is unspecified on that path. See [ADR-0026](../../adr/0026-map-type-support.md) (Japanese) for details.
+
+### 3.8 `tuple<T0, T1, ...>` and `type` Aliases
 
 * **Tuples**: Generate `data class Tuple2<out T0, out T1>(val f0: T0, val f1: T1)` and corresponding arities.
 * **Type aliases**: `type user-id = u64` generates `typealias UserId = ULong`.

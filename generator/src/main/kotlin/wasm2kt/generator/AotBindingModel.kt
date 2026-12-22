@@ -126,6 +126,13 @@ sealed interface AotTypeInfo {
         val elementKotlinType: TypeName,
     ) : AotTypeInfo
 
+    data class MapInfo(
+        val key: WitTypeRef,
+        val value: WitTypeRef,
+        val keyKotlinType: TypeName,
+        val valueKotlinType: TypeName,
+    ) : AotTypeInfo
+
     data class TupleInfo(
         val types: List<WitTypeRef>,
         val tupleClass: ClassName,
