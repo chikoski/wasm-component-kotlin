@@ -385,6 +385,33 @@ class CanonicalRuntimeTest {
                 hasExtractCallback = false,
             ),
         )
+        assertTrue(
+            PlanAsyncRules.usesAsync(
+                trampolineKinds = emptyList(),
+                hasAsyncOptionOrCallback = false,
+                hasAsyncExport = false,
+                hasExtractCallback = false,
+                hasStreamTables = true,
+            ),
+        )
+        assertTrue(
+            PlanAsyncRules.usesAsync(
+                trampolineKinds = emptyList(),
+                hasAsyncOptionOrCallback = false,
+                hasAsyncExport = false,
+                hasExtractCallback = false,
+                hasFutureTables = true,
+            ),
+        )
+        assertTrue(
+            PlanAsyncRules.usesAsync(
+                trampolineKinds = emptyList(),
+                hasAsyncOptionOrCallback = false,
+                hasAsyncExport = false,
+                hasExtractCallback = false,
+                hasErrorContextTables = true,
+            ),
+        )
     }
 
     @Test
