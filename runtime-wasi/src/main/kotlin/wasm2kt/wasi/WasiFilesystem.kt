@@ -3,7 +3,6 @@ package wasm2kt.wasi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -349,7 +348,9 @@ class WasiPathDescriptor private constructor(
             closeData()
             return CompletableDeferred(WitResult.Err(err))
         }
-        return GlobalScope.async(Dispatchers.Unconfined, start = CoroutineStart.LAZY) {
+        // Start eagerly on a background dispatcher: WASI 0.3 guests write to `data` before reading
+        // the returned completion future, so collection must not wait for the future to be awaited.
+        return GlobalScope.async(Dispatchers.Default) {
             try {
                 writeLoop(ch)
                 WitResult.Ok(Unit)

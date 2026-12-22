@@ -380,4 +380,45 @@ class SuspendingCallsTest {
             assertEquals(6, c.call("fetch-plus-one", 5))
         }
     }
+
+    @Test
+    fun `failing host future and stream propagate errors and encoding IllegalArgumentException keeps instance usable (#308)`(): Unit = runBlocking {
+        // 1. Failing newFuture traps and poisons instead of dropping unwritten future
+        open("async-stream").use { c ->
+            val failingFuture = c.newFuture { throw IllegalStateException("future exploded") }
+            val err = assertThrows<ComponentTrapException> {
+                c.invokeSuspending(c.resolve("times-ten"), WitWriter().apply { int(failingFuture) }.toReader())
+            }
+            assertTrue("future exploded" in err.message!!, err.message)
+            assertThrows<ComponentTrapException> { c.call("double", 2) }
+        }
+
+        // 2. Mid-stream Flow failure traps and poisons instead of turning into silent EOF
+        open("async-stream").use { c ->
+            val failingStream = c.newStream(
+                flow {
+                    emit(WitStreamChunk(1, WitWriter().apply { int(10) }.toByteArray()))
+                    throw IllegalStateException("mid-stream io error")
+                },
+            )
+            val err = assertThrows<ComponentTrapException> {
+                c.invokeSuspending(c.resolve("sum"), WitWriter().apply { int(failingStream) }.toReader())
+            }
+            assertTrue("mid-stream io error" in err.message!!, err.message)
+            assertThrows<ComponentTrapException> { c.call("double", 2) }
+        }
+
+        // 3. Encoding IllegalArgumentException inside Flow or bad WitStreamChunk does not poison instance
+        open("async-stream").use { c ->
+            val badChunkStream = c.newStream(
+                flow {
+                    emit(WitStreamChunk(1, ByteArray(8))) // 4 trailing unread bytes for stream<u32>
+                },
+            )
+            assertThrows<IllegalArgumentException> {
+                c.invokeSuspending(c.resolve("sum"), WitWriter().apply { int(badChunkStream) }.toReader())
+            }
+            assertEquals(14, c.call("double", 7))
+        }
+    }
 }

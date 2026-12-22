@@ -2,7 +2,10 @@
 
 package wasm2kt.runtime.canonical
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,9 +19,12 @@ import wasm2kt.runtime.HostFunction
 import wasm2kt.runtime.WitReader
 import wasm2kt.runtime.WitStreamChunk
 import wasm2kt.runtime.WitWriter
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AsyncAbiRegressionTest {
@@ -64,6 +70,8 @@ class AsyncAbiRegressionTest {
         var asyncImport: AsyncHostFunction? = null,
         var cancellableOption: Boolean = false,
         var streamElement: WitType? = null,
+        val transmitTables: MutableMap<Pair<Boolean, Int>, AsyncTransmitTableInfo> = HashMap(),
+        var reallocFn: (align: Int, size: Int) -> Int = { _, _ -> 256 },
     ) : AsyncBackendHost {
         override val guard = ComponentGuard()
         var commitCount = 0
@@ -135,13 +143,13 @@ class AsyncAbiRegressionTest {
         override fun resourceTable(tableIndex: Int): ResourceTable = resTable
         override fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo = AsyncResourceTableInfo(true, 0, -1)
         override fun transmitTableInfo(tableIndex: Int, stream: Boolean): AsyncTransmitTableInfo =
-            AsyncTransmitTableInfo(0, streamElement)
+            transmitTables[stream to tableIndex] ?: AsyncTransmitTableInfo(0, streamElement)
         override fun errorContextInstance(tableIndex: Int): Int = 0
         override fun canonOptions(optionsIndex: Int): AsyncCanonOptions = AsyncCanonOptions(
             stringEncoding = StringEncoding.UTF8,
             memoryIndex = 0,
             memory = { mem },
-            realloc = { _, _ -> 256 },
+            realloc = { align, size -> reallocFn(align, size) },
             postReturn = null,
             callback = null,
             async = true,
@@ -391,6 +399,761 @@ class AsyncAbiRegressionTest {
         assertThrows<IllegalArgumentException> {
             zeroListAbi.invokeSuspending(badSpec, WitReader(ByteArray(0)))
         }
+        assertNull(zeroListHost.guard.poisoned, "Host value error must not poison the instance")
         zeroListAbi.close()
+    }
+
+    @Test
+    fun `intra-component stream and future copy traps on bool and char including zero-length (#306)`() = runBlocking {
+        // 1. future<char> and future<bool> trap on read-after-write and write-after-read
+        for (elemType in listOf(WitType.Char, WitType.Bool)) {
+            for (writeFirst in listOf(true, false)) {
+                val host = FakeHost(streamElement = elemType)
+                val abi = AsyncAbi(host)
+                var reachedAfterCopy = false
+                val spec = AsyncExportSpec("intra-future", FuncType(emptyList(), emptyList(), async = true), 0) {
+                    val pair = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+                    val rx = pair.toInt()
+                    val tx = (pair ushr 32).toInt()
+                    if (writeFirst) {
+                        assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("future-write", table = 0, options = 0), null, longArrayOf(tx.toLong(), 0L))!![0].toInt())
+                        abi.invokeTrampoline(AsyncTrampolineSpec("future-read", table = 0, options = 0), null, longArrayOf(rx.toLong(), 8L))
+                    } else {
+                        assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("future-read", table = 0, options = 0), null, longArrayOf(rx.toLong(), 8L))!![0].toInt())
+                        abi.invokeTrampoline(AsyncTrampolineSpec("future-write", table = 0, options = 0), null, longArrayOf(tx.toLong(), 0L))
+                    }
+                    reachedAfterCopy = true
+                    LongArray(0)
+                }
+                val err = assertThrows<ComponentTrapException> {
+                    abi.invokeSuspending(spec, WitReader(ByteArray(0)))
+                }
+                assertTrue(!reachedAfterCopy, "built-in must trap directly for $elemType (writeFirst=$writeFirst)")
+                assertTrue("non-numeric payload" in err.message!!, err.message)
+                abi.close()
+            }
+        }
+
+        // 2. stream<bool> traps for all zero-length and non-zero combinations in both orders
+        for (writeFirst in listOf(true, false)) {
+            for (wLen in listOf(0, 1)) {
+                for (rLen in listOf(0, 1)) {
+                    val host = FakeHost(streamElement = WitType.Bool)
+                    val abi = AsyncAbi(host)
+                    var reachedAfterCopy = false
+                    val spec = AsyncExportSpec("intra-stream-bool", FuncType(emptyList(), emptyList(), async = true), 0) {
+                        val pair = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                        val rx = pair.toInt()
+                        val tx = (pair ushr 32).toInt()
+                        if (writeFirst) {
+                            assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(tx.toLong(), 0L, wLen.toLong()))!![0].toInt())
+                            abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rx.toLong(), 8L, rLen.toLong()))
+                        } else {
+                            assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rx.toLong(), 8L, rLen.toLong()))!![0].toInt())
+                            abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(tx.toLong(), 0L, wLen.toLong()))
+                        }
+                        reachedAfterCopy = true
+                        LongArray(0)
+                    }
+                    val err = assertThrows<ComponentTrapException> {
+                        abi.invokeSuspending(spec, WitReader(ByteArray(0)))
+                    }
+                    assertTrue(!reachedAfterCopy, "stream<bool> must trap (writeFirst=$writeFirst, wLen=$wLen, rLen=$rLen)")
+                    assertTrue("non-numeric payload" in err.message!!, err.message)
+                    abi.close()
+                }
+            }
+        }
+
+        // 3. Empty payload and numeric payloads remain allowed intra-component
+        for (elemType in listOf(null, WitType.U8, WitType.S32, WitType.F64)) {
+            val host = FakeHost(streamElement = elemType)
+            val abi = AsyncAbi(host)
+            val spec = AsyncExportSpec("intra-numeric", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val pair = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rx = pair.toInt()
+                val tx = (pair ushr 32).toInt()
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(tx.toLong(), 0L, 1L))!![0].toInt())
+                val res = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rx.toLong(), 16L, 1L))!![0].toInt()
+                assertEquals(CopyResult.COMPLETED or (1 shl 4), res)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(1L))
+                LongArray(0)
+            }
+            assertEquals(1, abi.invokeSuspending(spec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+    }
+
+    @Test
+    fun `failing host future and stream propagate errors without unwritten future drop or silent EOF (#308)`() = runBlocking {
+        // 1. Failing newHostFuture (IllegalStateException) traps and poisons, never delivering DROPPED to live reader
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            var readerResumedWithDropped = false
+            val futureId = abi.onSession { abi.newHostFuture { throw IllegalStateException("upstream boom") } }
+            val spec = AsyncExportSpec("read-future", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, futureId, stream = false)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("future-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                    if (host.mem.readInt(132) == CopyResult.DROPPED) readerResumedWithDropped = true
+                } else if (rc == CopyResult.DROPPED) {
+                    readerResumedWithDropped = true
+                }
+                LongArray(0)
+            }
+            val err = assertThrows<ComponentTrapException> { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
+            assertTrue("upstream boom" in err.message!!, err.message)
+            assertTrue(!readerResumedWithDropped, "live future reader must never receive DROPPED")
+            assertNotNull(host.guard.poisoned)
+            abi.close()
+        }
+
+        // 2. Cancelled host future (CancellationException while reader is live) also traps, never delivering DROPPED
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            var readerResumedWithDropped = false
+            val cancelled = CompletableDeferred<ByteArray>().apply { cancel() }
+            val futureId = abi.onSession { abi.newHostFuture { cancelled.await() } }
+            val spec = AsyncExportSpec("read-cancelled-future", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, futureId, stream = false)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("future-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                    if (host.mem.readInt(132) == CopyResult.DROPPED) readerResumedWithDropped = true
+                }
+                LongArray(0)
+            }
+            assertThrows<ComponentTrapException> { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
+            assertTrue(!readerResumedWithDropped)
+            assertNotNull(host.guard.poisoned)
+            abi.close()
+        }
+
+        // 3. Mid-stream Flow exception traps instead of silently ending the stream
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            var sawEof = false
+            val streamId = abi.onSession {
+                abi.newHostStream(
+                    flow {
+                        emit(WitStreamChunk(1, WitWriter().apply { int(42) }.toByteArray()))
+                        throw IllegalStateException("stream broke")
+                    },
+                )
+            }
+            val spec = AsyncExportSpec("read-failing-stream", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, streamId, stream = true)
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                while (true) {
+                    val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                    val status = if (rc == BLOCKED) {
+                        abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                        host.mem.readInt(132)
+                    } else {
+                        rc
+                    }
+                    if ((status and 0xf) == CopyResult.DROPPED) {
+                        sawEof = true
+                        break
+                    }
+                }
+                LongArray(0)
+            }
+            val err = assertThrows<ComponentTrapException> { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
+            assertTrue("stream broke" in err.message!!, err.message)
+            assertTrue(!sawEof, "failing host stream must not appear as normal EOF")
+            assertNotNull(host.guard.poisoned)
+            abi.close()
+        }
+    }
+
+    @Test
+    fun `bad WitStreamChunk and Flow encoding errors throw IllegalArgumentException without poisoning while cabi_realloc traps poison (#308)`() = runBlocking {
+        // 1. Negative count, empty chunk with trailing bytes, non-empty chunk with trailing bytes, bad char, bad UTF-8, Flow encoding IAE
+        val badCases: List<Pair<WitType, () -> kotlinx.coroutines.flow.Flow<WitStreamChunk>>> = listOf(
+            WitType.U32 to { flow { emit(WitStreamChunk(-1, ByteArray(0))) } },
+            WitType.U32 to { flow { emit(WitStreamChunk(0, ByteArray(4))) } },
+            WitType.U32 to { flow { emit(WitStreamChunk(1, ByteArray(8))) } },
+            WitType.U32 to { flow { emit(WitStreamChunk(2, ByteArray(4))) } },
+            WitType.Bool to { flow { emit(WitStreamChunk(1, byteArrayOf(2))) } },
+            WitType.Char to { flow { emit(WitStreamChunk(1, WitWriter().apply { int(0xD800) }.toByteArray())) } },
+            WitType.Str to { flow { emit(WitStreamChunk(1, WitWriter().apply { length(1); byte(0xFF) }.toByteArray())) } },
+            WitType.Str to { flow { emit(WitStreamChunk(1, WitWriter().apply { string("\uD800") }.toByteArray())) } },
+        )
+        for ((elemType, chunkFlowFactory) in badCases) {
+            val host = FakeHost(streamElement = elemType)
+            val abi = AsyncAbi(host)
+            val streamId = abi.onSession { abi.newHostStream(chunkFlowFactory()) }
+            val readSpec = AsyncExportSpec("read-bad", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, streamId, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                }
+                LongArray(0)
+            }
+            assertThrows<IllegalArgumentException> {
+                abi.invokeSuspending(readSpec, WitReader(ByteArray(0)))
+            }
+            assertNull(host.guard.poisoned, "Host value error for $elemType must NOT poison instance")
+
+            // Instance remains usable after host value error
+            val pingSpec = AsyncExportSpec("ping", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(7L))
+                LongArray(0)
+            }
+            assertEquals(7, abi.invokeSuspending(pingSpec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+
+        // 2. Guest cabi_realloc trap during valid host string chunk copy MUST trap and poison the instance
+        val trapHost = FakeHost(
+            streamElement = WitType.Str,
+            reallocFn = { _, _ -> trap("guest cabi_realloc exploded") },
+        )
+        val trapAbi = AsyncAbi(trapHost)
+        val validStringStream = trapAbi.onSession {
+            trapAbi.newHostStream(WitWriter().apply { string("hello") }.toByteArray(), 1)
+        }
+        val trapSpec = AsyncExportSpec("read-realloc-trap", FuncType(emptyList(), emptyList(), async = true), 0) {
+            val h = trapAbi.lowerEndFromHost(0, validStringStream, stream = true)
+            val rc = trapAbi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+            if (rc == BLOCKED) {
+                val wset = trapAbi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                trapAbi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                trapAbi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+            }
+            LongArray(0)
+        }
+        val trapErr = assertThrows<ComponentTrapException> {
+            trapAbi.invokeSuspending(trapSpec, WitReader(ByteArray(0)))
+        }
+        assertTrue("guest cabi_realloc exploded" in trapErr.message!!, trapErr.message)
+        assertNotNull(trapHost.guard.poisoned, "Guest cabi_realloc trap MUST poison instance")
+        trapAbi.close()
+    }
+
+    @Test
+    fun `host future and stream start lazily on first read and unread drop closes AutoCloseable without invoking producer (#311)`() = runBlocking {
+        // 1. Unread drop of host future and stream never evaluates producer, still closes AutoCloseable
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val futureInvocations = AtomicInteger(0)
+            val streamCollections = AtomicInteger(0)
+            val streamClosed = AtomicInteger(0)
+            val futureId = abi.onSession {
+                abi.newHostFuture {
+                    futureInvocations.incrementAndGet()
+                    WitWriter().apply { int(123) }.toByteArray()
+                }
+            }
+            val streamId = abi.onSession {
+                val chunks = flow {
+                    streamCollections.incrementAndGet()
+                    emit(WitStreamChunk(1, WitWriter().apply { int(456) }.toByteArray()))
+                }
+                abi.newHostStream(object : kotlinx.coroutines.flow.Flow<WitStreamChunk> by chunks, AutoCloseable {
+                    override fun close() {
+                        streamClosed.incrementAndGet()
+                    }
+                })
+            }
+            val dropUnreadSpec = AsyncExportSpec("drop-unread", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val fh = abi.lowerEndFromHost(0, futureId, stream = false)
+                val sh = abi.lowerEndFromHost(0, streamId, stream = true)
+                // Neither producer has been started after lowering
+                assertEquals(0, futureInvocations.get())
+                assertEquals(0, streamCollections.get())
+                abi.invokeTrampoline(AsyncTrampolineSpec("future-drop-readable", table = 0), null, longArrayOf(fh.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-drop-readable", table = 0), null, longArrayOf(sh.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(99L))
+                LongArray(0)
+            }
+            assertEquals(99, abi.invokeSuspending(dropUnreadSpec, WitReader(ByteArray(0))).int())
+            assertEquals(0, futureInvocations.get(), "unread future lambda must not be evaluated")
+            assertEquals(0, streamCollections.get(), "unread stream flow must not be collected")
+            assertEquals(1, streamClosed.get(), "unread AutoCloseable stream must be closed on drop")
+            abi.close()
+        }
+
+        // 2. Zero-length stream.read triggers lazy evaluation and subsequent read receives the buffered chunk
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val collections = AtomicInteger(0)
+            val streamId = abi.onSession {
+                abi.newHostStream(
+                    flow {
+                        collections.incrementAndGet()
+                        emit(WitStreamChunk(2, WitWriter().apply { int(11); int(22) }.toByteArray()))
+                    },
+                )
+            }
+            val zeroReadSpec = AsyncExportSpec("zero-read", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, streamId, stream = true)
+                assertEquals(0, collections.get(), "must not collect before first read")
+                val rc0 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 0L))!![0].toInt()
+                assertEquals(BLOCKED, rc0)
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                val evCode = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))!![0].toInt()
+                assertEquals(EventCode.STREAM_READ, evCode)
+                assertEquals(CopyResult.COMPLETED, host.mem.readInt(132))
+                assertEquals(1, collections.get(), "zero-length read must trigger collection")
+                val rc2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 2L))!![0].toInt()
+                assertEquals(CopyResult.COMPLETED or (2 shl 4), rc2)
+                val sum = host.mem.readInt(64) + host.mem.readInt(68)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(sum.toLong()))
+                LongArray(0)
+            }
+            assertEquals(33, abi.invokeSuspending(zeroReadSpec, WitReader(ByteArray(0))).int())
+            assertEquals(1, collections.get())
+            abi.close()
+        }
+
+        // 3. Unread host future does not keep hostWork > 0 and does not mask a real deadlock
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val futureEvaluated = AtomicInteger(0)
+            val futureId = abi.onSession {
+                abi.newHostFuture {
+                    futureEvaluated.incrementAndGet()
+                    awaitCancellation()
+                }
+            }
+            val deadlockSpec = AsyncExportSpec("deadlock-with-unread-future", FuncType(emptyList(), emptyList(), async = true), 0) {
+                abi.lowerEndFromHost(0, futureId, stream = false)
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                LongArray(0)
+            }
+            val err = assertThrows<ComponentTrapException> {
+                withTimeout(5_000) { abi.invokeSuspending(deadlockSpec, WitReader(ByteArray(0))) }
+            }
+            assertTrue("deadlock" in err.message!!, err.message)
+            assertEquals(0, futureEvaluated.get())
+            abi.close()
+        }
+
+        // 4. Closing session with an unread lowered AutoCloseable stream closes it without collecting
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val collected = AtomicInteger(0)
+            val closed = AtomicInteger(0)
+            val streamId = abi.onSession {
+                val chunks = flow {
+                    collected.incrementAndGet()
+                    emit(WitStreamChunk(1, WitWriter().apply { int(1) }.toByteArray()))
+                }
+                abi.newHostStream(object : kotlinx.coroutines.flow.Flow<WitStreamChunk> by chunks, AutoCloseable {
+                    override fun close() {
+                        closed.incrementAndGet()
+                    }
+                })
+            }
+            val leakSpec = AsyncExportSpec("keep-unread", FuncType(emptyList(), emptyList(), async = true), 0) {
+                abi.lowerEndFromHost(0, streamId, stream = true)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
+                LongArray(0)
+            }
+            abi.invokeSuspending(leakSpec, WitReader(ByteArray(0)))
+            assertEquals(0, collected.get())
+            assertEquals(0, closed.get())
+            abi.close()
+            assertEquals(0, collected.get())
+            assertEquals(1, closed.get())
+        }
+    }
+
+    @Test
+    fun `stream-forward and future-forward wire End_forward with full spec checks (#310)`() = runBlocking {
+        // 1. Stream rendezvous during forward with asymmetric buffer sizes & zero-length readiness
+        run {
+            val host = FakeHost(streamElement = WitType.U8)
+            val abi = AsyncAbi(host)
+            val spec = AsyncExportSpec("stream-forward-rendezvous", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                // Case A: rb.remain() < wb.remain() (read 2, write 4)
+                val pairA = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rA = pairA.toInt(); val wA = (pairA ushr 32).toInt()
+                val pairB = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rB = pairB.toInt(); val wB = (pairB ushr 32).toInt()
+                host.mem.writeInt(0, 0x04030201)
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(wA.toLong(), 0L, 4L))!![0].toInt())
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rB.toLong(), 16L, 2L))!![0].toInt())
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(rA.toLong(), wB.toLong()))
+                assertEquals(0x0201, host.mem.readShort(16).toInt() and 0xFFFF)
+                val ws = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(wA.toLong(), ws.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(rB.toLong(), ws.toLong()))
+                val ev1 = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-poll", instance = 0, options = 0), null, longArrayOf(ws.toLong(), 32L))!![0].toInt()
+                val ev2 = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-poll", instance = 0, options = 0), null, longArrayOf(ws.toLong(), 40L))!![0].toInt()
+                assertEquals(setOf(EventCode.STREAM_WRITE, EventCode.STREAM_READ), setOf(ev1, ev2))
+                assertEquals(CopyResult.COMPLETED or (2 shl 4), host.mem.readInt(36))
+                assertEquals(CopyResult.COMPLETED or (2 shl 4), host.mem.readInt(44))
+
+                // Case B: zero-length read (rb.remain() == 0) + non-zero write (wb.remain() == 4) during forward
+                val pairC = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rC = pairC.toInt(); val wC = (pairC ushr 32).toInt()
+                val pairD = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rD = pairD.toInt(); val wD = (pairD ushr 32).toInt()
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(wC.toLong(), 0L, 4L))!![0].toInt())
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rD.toLong(), 64L, 0L))!![0].toInt())
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(rC.toLong(), wD.toLong()))
+                val ws2 = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(rD.toLong(), ws2.toLong()))
+                assertEquals(EventCode.STREAM_READ, abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-poll", instance = 0, options = 0), null, longArrayOf(ws2.toLong(), 80L))!![0].toInt())
+                assertEquals(CopyResult.COMPLETED, host.mem.readInt(84))
+                // Now actual read completes against wC's still-pending write buffer
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rD.toLong(), 64L, 4L))!![0].toInt()
+                assertEquals(CopyResult.COMPLETED or (4 shl 4), rc)
+                assertEquals(0x04030201, host.mem.readInt(64))
+
+                // Case C: self-forward frees src then dst (LIFO reuse order)
+                val pairE = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rE = pairE.toInt(); val wE = (pairE ushr 32).toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(rE.toLong(), wE.toLong()))
+                val pairF = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                assertEquals(wE, pairF.toInt())
+                assertEquals(rE, (pairF ushr 32).toInt())
+
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(42L))
+                LongArray(0)
+            }
+            assertEquals(42, abi.invokeSuspending(spec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+
+        // 2. Future forward discards unwritten writer and transfers value across chain
+        run {
+            val host = FakeHost(streamElement = WitType.U8)
+            val abi = AsyncAbi(host)
+            val spec = AsyncExportSpec("future-forward-chain", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val pairA = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+                val rA = pairA.toInt(); val wA = (pairA ushr 32).toInt()
+                val pairB = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+                val rB = pairB.toInt(); val wB = (pairB ushr 32).toInt()
+                val pairC = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+                val rC = pairC.toInt(); val wC = (pairC ushr 32).toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("future-forward", table = 0), null, longArrayOf(rA.toLong(), wB.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("future-forward", table = 0), null, longArrayOf(rC.toLong(), wA.toLong()))
+                host.mem.writeByte(0, 0x5A)
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("future-write", table = 0, options = 0), null, longArrayOf(wC.toLong(), 0L))!![0].toInt())
+                assertEquals(CopyResult.COMPLETED, abi.invokeTrampoline(AsyncTrampolineSpec("future-read", table = 0, options = 0), null, longArrayOf(rB.toLong(), 8L))!![0].toInt())
+                val v = host.mem.readByte(8).toInt() and 0xFF
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(v.toLong()))
+                LongArray(0)
+            }
+            assertEquals(0x5A, abi.invokeSuspending(spec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+
+        // 3. Forwarding an unread lazy host stream into a stream with a pending read starts the producer
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val collected = AtomicInteger(0)
+            val hostStreamId = abi.onSession {
+                abi.newHostStream(
+                    flow {
+                        collected.incrementAndGet()
+                        emit(WitStreamChunk(1, WitWriter().apply { int(777) }.toByteArray()))
+                    },
+                )
+            }
+            val spec = AsyncExportSpec("forward-lazy-host", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val rA = abi.lowerEndFromHost(0, hostStreamId, stream = true)
+                val pairB = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rB = pairB.toInt(); val wB = (pairB ushr 32).toInt()
+                assertEquals(BLOCKED, abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(rB.toLong(), 64L, 1L))!![0].toInt())
+                assertEquals(0, collected.get())
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(rA.toLong(), wB.toLong()))
+                val ws = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(rB.toLong(), ws.toLong()))
+                assertEquals(EventCode.STREAM_READ, abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(ws.toLong(), 128L))!![0].toInt())
+                val v = host.mem.readInt(64)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(v.toLong()))
+                LongArray(0)
+            }
+            assertEquals(777, abi.invokeSuspending(spec, WitReader(ByteArray(0))).int())
+            assertEquals(1, collected.get())
+            abi.close()
+        }
+
+        // 4. Spec trap checks: may_leave, swapped args, kind mismatch, table mismatch, same index, busy, done, in waitable set, use-after-forward
+        suspend fun assertForwardTraps(
+            setupTables: MutableMap<Pair<Boolean, Int>, AsyncTransmitTableInfo>.() -> Unit = {},
+            body: (AsyncAbi, FakeHost) -> Unit,
+        ) {
+            val host = FakeHost(streamElement = WitType.U8).apply { transmitTables.setupTables() }
+            val abi = AsyncAbi(host)
+            val spec = AsyncExportSpec("trap-check", FuncType(emptyList(), emptyList(), async = true), 0) {
+                body(abi, host)
+                LongArray(0)
+            }
+            assertThrows<ComponentTrapException> { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
+            abi.close()
+        }
+
+        // may_leave == false
+        assertForwardTraps { abi, host ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            host.withoutLeaving {
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+            }
+        }
+        // swapped args (writable, readable)
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf((p1 ushr 32), p2.toInt().toLong()))
+        }
+        // stream-forward on future handles
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("future-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // table mismatch
+        assertForwardTraps(
+            setupTables = {
+                put(true to 0, AsyncTransmitTableInfo(0, WitType.U8))
+                put(true to 1, AsyncTransmitTableInfo(0, WitType.U32))
+            },
+        ) { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 1), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // same index (rA, rA)
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val rA = p1.toInt().toLong()
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(rA, rA))
+        }
+        // src copying (busy)
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(p1.toInt().toLong(), 0L, 4L))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // dst copying (busy)
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf((p2 ushr 32), 0L, 4L))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // src in waitable set
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val ws = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(p1.toInt().toLong(), ws))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // dst in waitable set
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val ws = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf((p2 ushr 32), ws))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // src done
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-drop-writable", table = 0), null, longArrayOf(p1 ushr 32))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(p1.toInt().toLong(), 0L, 4L))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+        }
+        // use-after-forward
+        assertForwardTraps { abi, _ ->
+            val p1 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            val p2 = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-forward", table = 0), null, longArrayOf(p1.toInt().toLong(), (p2 ushr 32)))
+            abi.invokeTrampoline(AsyncTrampolineSpec("stream-drop-readable", table = 0), null, longArrayOf(p1.toInt().toLong()))
+        }
+    }
+
+    @Test
+    fun `producer failures after reader drop, throwing AutoCloseable, un-lowered close, and pendingHostError behave safely (#308, #311)`() = runBlocking {
+        // 1. Non-CancellationException (e.g. IOException) thrown after guest drops readable end must NOT poison instance
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val started = CompletableDeferred<Unit>()
+            val releaseRead = CompletableDeferred<Unit>()
+            val streamId = abi.onSession {
+                val delegate = flow<WitStreamChunk> {
+                    started.complete(Unit)
+                    releaseRead.await()
+                    throw java.io.IOException("closed channel")
+                }
+                abi.newHostStream(object : kotlinx.coroutines.flow.Flow<WitStreamChunk> by delegate, AutoCloseable {
+                    override fun close() {
+                        releaseRead.complete(Unit)
+                    }
+                })
+            }
+            val readThenDropSpec = AsyncExportSpec("read-then-drop", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, streamId, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                assertEquals(BLOCKED, rc)
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-cancel-read", table = 0), null, longArrayOf(h.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-drop-readable", table = 0), null, longArrayOf(h.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(11L))
+                LongArray(0)
+            }
+            assertEquals(11, abi.invokeSuspending(readThenDropSpec, WitReader(ByteArray(0))).int())
+            // Give producer coroutine a chance to finish throwing IOException on SessionLoop
+            val pingSpec = AsyncExportSpec("ping", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(22L))
+                LongArray(0)
+            }
+            assertEquals(22, abi.invokeSuspending(pingSpec, WitReader(ByteArray(0))).int())
+            assertNull(host.guard.poisoned, "IOException after reader dropped must not poison instance")
+            abi.close()
+        }
+
+        // 2. Throwing AutoCloseable.close() must not break startHostWriter cleanup or subsequent calls
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val streamId = abi.onSession {
+                val delegate = flow {
+                    emit(WitStreamChunk(1, WitWriter().apply { int(5) }.toByteArray()))
+                }
+                abi.newHostStream(object : kotlinx.coroutines.flow.Flow<WitStreamChunk> by delegate, AutoCloseable {
+                    override fun close() {
+                        throw IllegalStateException("close failed")
+                    }
+                })
+            }
+            val readSpec = AsyncExportSpec("read-throwing-close", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, streamId, stream = true)
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                var sum = 0
+                while (true) {
+                    val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                    val status = if (rc == BLOCKED) {
+                        abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                        host.mem.readInt(132)
+                    } else {
+                        rc
+                    }
+                    if ((status and 0xf) == CopyResult.DROPPED) break
+                    sum += host.mem.readInt(64)
+                }
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(sum.toLong()))
+                LongArray(0)
+            }
+            assertEquals(5, abi.invokeSuspending(readSpec, WitReader(ByteArray(0))).int())
+            assertNull(host.guard.poisoned)
+            abi.close()
+        }
+
+        // 3. Un-lowered AutoCloseable HostSource is closed on AsyncAbi.close()
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val closed = AtomicInteger(0)
+            abi.onSession {
+                val delegate = flow<WitStreamChunk> {}
+                abi.newHostStream(object : kotlinx.coroutines.flow.Flow<WitStreamChunk> by delegate, AutoCloseable {
+                    override fun close() {
+                        closed.incrementAndGet()
+                    }
+                })
+            }
+            assertEquals(0, closed.get())
+            abi.close()
+            assertEquals(1, closed.get(), "un-lowered AutoCloseable HostSource must be closed on AsyncAbi.close()")
+        }
+
+        // 4. pendingHostError recorded while no call/read is active is delivered on next sync export without poisoning
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val badChunkReady = CompletableDeferred<Unit>()
+            val badStream = abi.onSession {
+                abi.newHostStream(
+                    flow {
+                        badChunkReady.await()
+                        emit(WitStreamChunk(1, ByteArray(8))) // 4 trailing bytes -> IAE
+                    },
+                )
+            }
+            val startBgReadSpec = AsyncExportSpec("start-bg-read", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, badStream, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                assertEquals(BLOCKED, rc)
+                // Return immediately while the stream read stays pending in background
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
+                LongArray(0)
+            }
+            abi.invokeSuspending(startBgReadSpec, WitReader(ByteArray(0)))
+            // Trigger bad chunk while pendingCalls & hostReads are both empty
+            badChunkReady.complete(Unit)
+            // Wait until the coroutine runs on SessionLoop and records pendingHostError
+            abi.onSession { }
+            val syncExportSpec = AsyncExportSpec("sync-export", FuncType(emptyList(), listOf(WitType.S32), async = false), 0) {
+                longArrayOf(99L)
+            }
+            assertThrows<IllegalArgumentException> {
+                abi.invokeSuspending(syncExportSpec, WitReader(ByteArray(0)))
+            }
+            assertNull(host.guard.poisoned, "pendingHostError must not poison instance")
+            // Next call succeeds cleanly
+            val pingSpec = AsyncExportSpec("ping", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(33L))
+                LongArray(0)
+            }
+            assertEquals(33, abi.invokeSuspending(pingSpec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+
+        // 5. Mid-call IllegalArgumentException while an exclusive task holds exclusiveThread poisons to prevent deadlock
+        run {
+            val host = FakeHost(streamElement = WitType.U32)
+            val abi = AsyncAbi(host)
+            val badStream = abi.onSession {
+                abi.newHostStream(flow { emit(WitStreamChunk(1, ByteArray(8))) })
+            }
+            val exclusiveSpec = AsyncExportSpec("exclusive-bad", FuncType(emptyList(), emptyList(), async = true), 0) {
+                // Simulate an exclusive task holding inst.exclusiveThread while blocked on badStream
+                abi.state(0).exclusiveThread = currentThread()
+                val h = abi.lowerEndFromHost(0, badStream, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                }
+                LongArray(0)
+            }
+            assertThrows<IllegalArgumentException> {
+                abi.invokeSuspending(exclusiveSpec, WitReader(ByteArray(0)))
+            }
+            assertNotNull(host.guard.poisoned, "Unrecoverable exclusiveThread state must poison instance instead of deadlocking")
+            abi.close()
+        }
     }
 }

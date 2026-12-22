@@ -81,9 +81,11 @@ interface ComponentBackend : AutoCloseable {
     fun newFuture(value: ByteArray): Int = throw UnsupportedOperationException("This backend does not support futures")
 
     /**
-     * A `stream` for the host to pass to the component whose values [chunks] produces as the
-     * component reads them (ADR-0019): the backend collects the next chunk only once the component
-     * has read the previous one. The stream ends when [chunks] completes, or fails.
+     * A `stream` for the host to pass to the component whose values [chunks] produces lazily once
+     * the component first reads from the stream (ADR-0019): the backend collects the next chunk
+     * only once the component has read the previous one. Dropping the stream unread closes any
+     * [AutoCloseable] source without collecting [chunks]. The stream ends normally when [chunks]
+     * completes; failures from [chunks] are propagated rather than turned into end-of-stream.
      */
     fun newStream(chunks: Flow<WitStreamChunk>): Int = throw UnsupportedOperationException("This backend does not support streams")
 
@@ -95,7 +97,12 @@ interface ComponentBackend : AutoCloseable {
         if (closeable == null) chunks else object : Flow<WitStreamChunk> by chunks, AutoCloseable by closeable {},
     )
 
-    /** A `future` for the host to pass to the component, resolved to what [value] returns (in the binary format) once it does. */
+    /**
+     * A `future` for the host to pass to the component, invoking [value] lazily when the component
+     * reads the future (ADR-0019). If the component drops the future unread, [value] is not called.
+     * Failures from [value] while the readable end is still live are propagated rather than
+     * dropping the future unwritten.
+     */
     fun newFuture(value: suspend () -> ByteArray): Int = throw UnsupportedOperationException("This backend does not support futures")
 
     /** Runs [block] with this backend as [current]. */

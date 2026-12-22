@@ -3,7 +3,6 @@ package com.example.wasm2kt.wasifs.fs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -290,7 +289,9 @@ internal object DescriptorStreamHelpers {
             closeData()
             return CompletableDeferred(WitResult.Err(err))
         }
-        return GlobalScope.async(Dispatchers.Unconfined, start = CoroutineStart.LAZY) {
+        // Start eagerly on a background dispatcher: WASI 0.3 guests write to `data` before reading
+        // the returned completion future, so collection must not wait for the future to be awaited.
+        return GlobalScope.async(Dispatchers.Default) {
             try {
                 writeBlock()
                 WitResult.Ok(Unit)
