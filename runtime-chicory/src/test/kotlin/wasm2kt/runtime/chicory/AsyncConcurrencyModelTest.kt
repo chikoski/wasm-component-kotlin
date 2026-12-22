@@ -356,25 +356,56 @@ class AsyncConcurrencyModelTest {
 
     @Test
     fun `deadlock detection avoids false positives on cancelled tasks and cleans up live threads on trap and idle`() = runBlocking {
-        // 1. Cancelled call waiting behind backpressure does not trigger false deadlock poison.
-        val echoImports = object : WitHostImportDispatcher {
+        // 1. Cancelled call waiting behind backpressure held by active host work does not trigger false deadlock poison.
+        val activeEntered = CompletableDeferred<Unit>()
+        val releaseActive = CompletableDeferred<Unit>()
+        val cancelledFetchCalls = AtomicInteger(0)
+        val gatedImports = object : WitHostImportDispatcher {
             override fun hostFunction(key: String): HostFunction? = null
             override fun asyncHostFunction(key: String): AsyncHostFunction? =
-                if (key == "fetch") AsyncHostFunction { a, r -> r.int(a.int()) } else null
+                if (key == "fetch") {
+                    AsyncHostFunction { a, r ->
+                        val x = a.int()
+                        when (x) {
+                            100 -> {
+                                activeEntered.complete(Unit)
+                                releaseActive.await()
+                            }
+                            1 -> cancelledFetchCalls.incrementAndGet()
+                        }
+                        r.int(x)
+                    }
+                } else {
+                    null
+                }
         }
-        openBackend("async-import", echoImports).use { c ->
+        openBackend("async-import", gatedImports).use { c ->
             val inst = c as ChicoryComponentInstance
-            inst.async.onSession { inst.async.state(0).backpressure = 1 }
-            val cancelledCall = launch {
-                c.invokeSuspending(c.resolve("fetch-plus-one"), WitWriter().apply { int(1) }.toReader())
+            try {
+                val activeCall = async {
+                    c.invokeSuspending(c.resolve("fetch-plus-one"), WitWriter().apply { int(100) }.toReader()).int()
+                }
+                withTimeout(5_000) { activeEntered.await() }
+                inst.async.onSession { inst.async.state(0).backpressure = 1 }
+                val cancelledCall = launch {
+                    c.invokeSuspending(c.resolve("fetch-plus-one"), WitWriter().apply { int(1) }.toReader())
+                }
+                withTimeout(5_000) {
+                    while (inst.async.onSession { inst.async.state(0).numWaitingToEnter < 1 }) yield()
+                }
+                cancelledCall.cancel()
+                cancelledCall.join()
+                withTimeout(5_000) {
+                    while (inst.async.onSession { inst.async.state(0).numWaitingToEnter > 0 }) yield()
+                }
+                releaseActive.complete(Unit)
+                assertEquals(101, activeCall.await())
+                inst.async.onSession { inst.async.state(0).backpressure = 0 }
+                assertEquals(11, c.invokeSuspending(c.resolve("fetch-plus-one"), WitWriter().apply { int(10) }.toReader()).int())
+                assertEquals(0, cancelledFetchCalls.get())
+            } finally {
+                releaseActive.complete(Unit)
             }
-            withTimeout(5_000) {
-                while (inst.async.onSession { inst.async.state(0).numWaitingToEnter < 1 }) yield()
-            }
-            cancelledCall.cancel()
-            cancelledCall.join()
-            inst.async.onSession { inst.async.state(0).backpressure = 0 }
-            assertEquals(11, c.invokeSuspending(c.resolve("fetch-plus-one"), WitWriter().apply { int(10) }.toReader()).int())
         }
 
         // 2. Closing an instance while a guest thread is blocked in an async import abandons all live guest threads immediately.
