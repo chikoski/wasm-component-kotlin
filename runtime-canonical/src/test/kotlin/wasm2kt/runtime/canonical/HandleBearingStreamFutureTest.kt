@@ -2,6 +2,7 @@
 
 package wasm2kt.runtime.canonical
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ class HandleBearingStreamFutureTest {
         val resourceInfos: Map<Int, AsyncResourceTableInfo> = emptyMap(),
         val streamInfos: Map<Int, AsyncTransmitTableInfo> = emptyMap(),
         val futureInfos: Map<Int, AsyncTransmitTableInfo> = emptyMap(),
+        val asyncImport: AsyncHostFunction? = null,
     ) : AsyncBackendHost {
         val mem = ByteArrayMemory()
         override val guard = ComponentGuard()
@@ -184,7 +186,7 @@ class HandleBearingStreamFutureTest {
         override fun table(tableIndex: Int): AsyncTable? = null
         override fun importDispatchKey(importIndex: Int): String = "test#imp"
         override fun hostImport(importIndex: Int): HostFunction = HostFunction { _, _ -> }
-        override fun asyncHostImport(importIndex: Int): AsyncHostFunction? = null
+        override fun asyncHostImport(importIndex: Int): AsyncHostFunction? = asyncImport
     }
 
     private fun AsyncAbi.waitOn(inst: Int, options: Int, waitable: Int): Int {
@@ -584,6 +586,7 @@ class HandleBearingStreamFutureTest {
 
     @Test
     fun `cancelled host read releases guest resources and nested ends without leaking`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
         val recType = WitType.Record(listOf("r" to WitType.Own(0), "s" to WitType.Stream(0)))
         val host = MultiTableHost(
             resourceInfos = mapOf(0 to AsyncResourceTableInfo(imported = false, instance = 0, definedInInstance = 0, resource = 0)),
@@ -591,9 +594,29 @@ class HandleBearingStreamFutureTest {
                 0 to AsyncTransmitTableInfo(instance = 0, element = WitType.U8),
                 1 to AsyncTransmitTableInfo(instance = 0, element = recType),
             ),
+            asyncImport = AsyncHostFunction { _, _ -> gate.await() },
         )
         val abi = AsyncAbi(host)
         host.abi = abi
+
+        // Keep an active async host import parked on `gate` so `hostWork > 0` while the host parks on
+        // `hostReadSuspending` (otherwise drain() legitimately detects a deadlock when no task can write).
+        val parked = CompletableDeferred<Unit>()
+        val impType = FuncType(emptyList(), emptyList(), async = true)
+        val keepAlive = AsyncExportSpec("keep-alive", FuncType(emptyList(), emptyList(), async = true), 0) {
+            val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+            val started = abi.callHostAsync(0, impType, 0, LongArray(0))
+            val subtask = (started[0] ushr 4).toInt()
+            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(subtask.toLong(), wset.toLong()))
+            parked.complete(Unit)
+            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 256L))
+            abi.invokeTrampoline(AsyncTrampolineSpec("subtask-drop", instance = 0), null, longArrayOf(subtask.toLong()))
+            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-drop", instance = 0), null, longArrayOf(wset.toLong()))
+            abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
+            LongArray(0)
+        }
+        val keepAliveJob = launch { abi.invokeSuspending(keepAlive, WitReader(ByteArray(0))) }
+        parked.await()
 
         // Create outer stream<record { r: own<R>, s: stream<u8> }> and lift its readable end to the host.
         val packedOuter = abi.onSession {
@@ -609,7 +632,7 @@ class HandleBearingStreamFutureTest {
         }
 
         // Cancel the host read, and before its posted invokeOnCancellation runs, have the guest write one
-        // record containing a guest resource and a nested stream<u8> so completeHostReads() discards it.
+        // record containing a guest resource and a nested stream<u8> so cancellation cleanup discards it.
         var nestedWrite = -1
         abi.onSession {
             readJob.cancel()
@@ -627,6 +650,8 @@ class HandleBearingStreamFutureTest {
             assertEquals(CopyResult.COMPLETED or (1 shl 4), res)
         }
         readJob.join()
+        // Barrier on the session loop so posted invokeOnCancellation cleanup has completed.
+        abi.onSession {}
 
         // The guest resource handle created during copy must have been dropped via backend.dropResource,
         // leaving hostHandles empty, and the nested stream's readable end must have been dropped.
@@ -652,6 +677,8 @@ class HandleBearingStreamFutureTest {
             abi.hostDropReadable(outerHostId)
         }
         readJob2.join()
+        gate.complete(Unit)
+        keepAliveJob.join()
         abi.close()
     }
 }
