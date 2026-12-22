@@ -228,8 +228,17 @@ internal class ChicoryComponentInstance(
         override fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo? =
             plan.resourceTables[tableIndex]?.let { rt ->
                 val definedIn = rt.resource?.let { definedResourceInstances[it] } ?: -1
-                AsyncResourceTableInfo(rt.imported, rt.instance, definedIn)
+                AsyncResourceTableInfo(rt.imported, rt.instance, definedIn, rt.resource ?: -1)
             }
+
+        override fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int =
+            this@ChicoryComponentInstance.registerHostResourceHandle(tableIndex, rep)
+
+        override fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int =
+            this@ChicoryComponentInstance.peekHostResourceRep(tableIndex, hostHandle)
+
+        override fun consumeHostResourceHandle(hostHandle: Int) =
+            this@ChicoryComponentInstance.consumeHostResourceHandle(hostHandle)
 
         override fun transmitTableInfo(tableIndex: Int, stream: Boolean): AsyncTransmitTableInfo {
             val info = (if (stream) plan.streamTables[tableIndex] else plan.futureTables[tableIndex])
@@ -904,6 +913,31 @@ internal class ChicoryComponentInstance(
 
     internal fun isImported(tableIndex: Int): Boolean = plan.resourceTables[tableIndex]?.imported == true
 
+    internal fun sameResourceType(tableA: Int, tableB: Int): Boolean {
+        if (tableA == tableB) return true
+        val resA = plan.resourceTables[tableA]?.resource ?: return false
+        val resB = plan.resourceTables[tableB]?.resource ?: return false
+        return resA == resB
+    }
+
+    internal fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int {
+        val h = nextHostHandle++
+        hostHandles[h] = HostHandle(tableIndex, rep)
+        return h
+    }
+
+    internal fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int {
+        val h = hostHandles[hostHandle]
+            ?: throw IllegalStateException("Resource handle $hostHandle not found or already consumed")
+        check(sameResourceType(h.table, tableIndex)) { "Resource handle $hostHandle belongs to a different resource type" }
+        check(h.lends == 0) { "Cannot move resource handle $hostHandle while it is borrowed by a call in progress" }
+        return h.rep
+    }
+
+    internal fun consumeHostResourceHandle(hostHandle: Int) {
+        hostHandles.remove(hostHandle)
+    }
+
     private fun hasDestructor(tableIndex: Int): Boolean =
         plan.resourceTables[tableIndex]?.let { !it.imported && it.resource?.let(resourceDtors::containsKey) == true } == true
 
@@ -1058,7 +1092,7 @@ internal class ChicoryComponentInstance(
         private fun hostHandle(id: Int, table: Int): HostHandle {
             if (moves?.contains(id) == true) throw IllegalStateException("Resource handle $id is moved in this call and cannot be used again")
             val h = hostHandles[id] ?: throw IllegalStateException("Resource handle $id not found or already consumed")
-            check(h.table == table) { "Resource handle $id belongs to a different resource type" }
+            check(sameResourceType(h.table, table)) { "Resource handle $id belongs to a different resource type" }
             return h
         }
 

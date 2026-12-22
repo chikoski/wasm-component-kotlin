@@ -10,6 +10,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 
@@ -143,12 +145,46 @@ interface ComponentBackend : AutoCloseable {
     }
 }
 
+private val futureHandles = WeakHashMap<Deferred<*>, WitReadableHandle>()
+
+/**
+ * A readable stream or future handle created by [witStream] or [witFuture]. When passed directly
+ * back to the same [ComponentBackend] before being read, awaited, or dropped, generated bindings
+ * can transfer the underlying handle without collecting or awaiting it.
+ */
+interface WitReadableHandle {
+    /**
+     * Returns the underlying readable handle if it belongs to [backend] and is still untouched
+     * (not read, awaited, dropped, or transferred); returns `null` otherwise.
+     */
+    fun peekHandleFor(backend: ComponentBackend): Int?
+
+    /** Marks the handle as transferred to the component so later close or cancel does not drop it. */
+    fun commitTransfer()
+
+    /** Atomically peeks and commits the transfer for [backend], or returns `null`. */
+    fun takeHandleFor(backend: ComponentBackend): Int?
+
+    companion object {
+        /** Returns the [WitReadableHandle] backing [value] (a [witStream] or [witFuture]), or `null`. */
+        @JvmStatic
+        fun find(value: Any?): WitReadableHandle? = when (value) {
+            is WitReadableHandle -> value
+            is Deferred<*> -> synchronized(futureHandles) { futureHandles[value] }
+            else -> null
+        }
+    }
+}
+
 /** The future [handle] on [backend]; awaiting it runs the component until it writes the value. */
 @OptIn(DelicateCoroutinesApi::class)
 fun <T> witFuture(backend: ComponentBackend, handle: Int, decode: (WitReader) -> T): Deferred<T> {
+    val ownerBackend = backend
     val resources = HostResourceTable.currentOrNull()
     val consumed = AtomicBoolean(false)
+    val transferred = AtomicBoolean(false)
     val deferred = GlobalScope.async(Dispatchers.Unconfined, start = CoroutineStart.LAZY) {
+        check(!transferred.get()) { "A future that was transferred to the component cannot be awaited" }
         try {
             val r = backend.bindSuspending {
                 if (resources != null) resources.bindSuspending { backend.readFutureSuspending(handle) }
@@ -160,13 +196,48 @@ fun <T> witFuture(backend: ComponentBackend, handle: Int, decode: (WitReader) ->
                 if (resources != null) resources.bind { decode(reader) } else decode(reader)
             }
         } finally {
-            if (consumed.compareAndSet(false, true)) {
+            if (!transferred.get() && consumed.compareAndSet(false, true)) {
                 runCatching { backend.dropReadable(handle) }
             }
         }
     }
+    val deferredRef = WeakReference(deferred)
+    val readable = object : WitReadableHandle {
+        override fun peekHandleFor(backend: ComponentBackend): Int? {
+            if (backend !== ownerBackend) return null
+            val d = deferredRef.get() ?: return null
+            if (consumed.get() || transferred.get() || d.isActive || d.isCompleted || d.isCancelled) return null
+            return handle
+        }
+
+        override fun commitTransfer() {
+            transferred.set(true)
+            consumed.set(true)
+            deferredRef.get()?.let { d ->
+                synchronized(futureHandles) { futureHandles.remove(d) }
+                d.cancel()
+            }
+        }
+
+        override fun takeHandleFor(backend: ComponentBackend): Int? {
+            if (backend !== ownerBackend) return null
+            val d = deferredRef.get() ?: return null
+            if (consumed.get() || d.isActive || d.isCompleted || d.isCancelled) return null
+            if (!transferred.compareAndSet(false, true)) return null
+            if (consumed.get() || d.isActive || d.isCompleted || d.isCancelled) {
+                transferred.set(false)
+                return null
+            }
+            consumed.set(true)
+            synchronized(futureHandles) { futureHandles.remove(d) }
+            d.cancel()
+            return handle
+        }
+    }
+    synchronized(futureHandles) { futureHandles[deferred] = readable }
     deferred.invokeOnCompletion { cause ->
-        if (cause != null && consumed.compareAndSet(false, true)) {
+        deferredRef.get()?.let { d -> synchronized(futureHandles) { futureHandles.remove(d) } }
+        if (cause != null && !transferred.get() && consumed.compareAndSet(false, true)) {
             runCatching { backend.dropReadable(handle) }
         }
     }
@@ -175,15 +246,18 @@ fun <T> witFuture(backend: ComponentBackend, handle: Int, decode: (WitReader) ->
 
 /** The stream [handle] on [backend], read in chunks as it is collected; it can be collected once. */
 fun <T> witStream(backend: ComponentBackend, handle: Int, decode: (WitReader) -> List<T>): Flow<T> {
+    val ownerBackend = backend
     val collected = AtomicBoolean(false)
     val dropped = AtomicBoolean(false)
+    val transferred = AtomicBoolean(false)
     val resources = HostResourceTable.currentOrNull()
     val delegate = flow {
+        check(!transferred.get()) { "A stream that was transferred to the component cannot be collected" }
         check(collected.compareAndSet(false, true)) { "A stream returned by the component can be collected only once" }
         var ended = false
         try {
             while (true) {
-                if (dropped.get()) break
+                if (dropped.get() || transferred.get()) break
                 val r = backend.bindSuspending {
                     if (resources != null) resources.bindSuspending { backend.readStreamSuspending(handle, 64) }
                     else backend.readStreamSuspending(handle, 64)
@@ -199,16 +273,39 @@ fun <T> witStream(backend: ComponentBackend, handle: Int, decode: (WitReader) ->
             }
         } finally {
             // Stopped early: tell the component, which sees its writes fail with DROPPED.
-            if (!ended && dropped.compareAndSet(false, true)) {
+            if (!ended && !transferred.get() && dropped.compareAndSet(false, true)) {
                 runCatching { backend.dropReadable(handle) }
             }
         }
     }
-    return object : Flow<T> by delegate, AutoCloseable {
+    return object : Flow<T> by delegate, AutoCloseable, WitReadableHandle {
         override fun close() {
-            if (dropped.compareAndSet(false, true)) {
+            if (!transferred.get() && dropped.compareAndSet(false, true)) {
                 runCatching { backend.dropReadable(handle) }
             }
+        }
+
+        override fun peekHandleFor(backend: ComponentBackend): Int? {
+            if (backend !== ownerBackend) return null
+            if (collected.get() || dropped.get() || transferred.get()) return null
+            return handle
+        }
+
+        override fun commitTransfer() {
+            transferred.set(true)
+            dropped.set(true)
+        }
+
+        override fun takeHandleFor(backend: ComponentBackend): Int? {
+            if (backend !== ownerBackend) return null
+            if (collected.get() || dropped.get()) return null
+            if (!transferred.compareAndSet(false, true)) return null
+            if (collected.get() || dropped.get()) {
+                transferred.set(false)
+                return null
+            }
+            dropped.set(true)
+            return handle
         }
     }
 }

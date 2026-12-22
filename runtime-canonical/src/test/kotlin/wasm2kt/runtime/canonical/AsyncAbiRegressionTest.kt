@@ -141,7 +141,10 @@ class AsyncAbiRegressionTest {
         }
 
         override fun resourceTable(tableIndex: Int): ResourceTable = resTable
-        override fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo = AsyncResourceTableInfo(true, 0, -1)
+        override fun resourceTableInfo(tableIndex: Int): AsyncResourceTableInfo = AsyncResourceTableInfo(true, 0, -1, 0)
+        override fun registerHostResourceHandle(tableIndex: Int, rep: Int): Int = rep
+        override fun peekHostResourceRep(tableIndex: Int, hostHandle: Int): Int = hostHandle
+        override fun consumeHostResourceHandle(hostHandle: Int) {}
         override fun transmitTableInfo(tableIndex: Int, stream: Boolean): AsyncTransmitTableInfo =
             transmitTables[stream to tableIndex] ?: AsyncTransmitTableInfo(0, streamElement)
         override fun errorContextInstance(tableIndex: Int): Int = 0

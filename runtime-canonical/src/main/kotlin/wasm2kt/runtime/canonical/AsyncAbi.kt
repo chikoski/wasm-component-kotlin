@@ -598,7 +598,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
      * runs on the session's thread once it finished (null cause), failed or was cancelled.
      */
     private fun launchHostImport(fn: AsyncHostFunction, args: WitReader, results: WitWriter, onDone: (Throwable?) -> Unit): Job {
-        val resources = HostResourceTable.currentOrNull()
+        val resources = HostResourceTable.currentOrNull() ?: hostResources
         val context = host.asContextElement() + (resources?.asContextElement() ?: EmptyCoroutineContext)
         hostWork++
         val job = scope.launch(context) { fn.call(args, results) }
@@ -1444,40 +1444,57 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     }
 
     fun lowerEndFromHost(table: Int, id: Int, stream: Boolean, onRollback: ((() -> Unit) -> Unit)? = null): Int {
+        val instState = state(transmitTable(table, stream).instance)
+        var endRollback: (() -> Unit)? = null
+        val end = takeHostEndForTransfer(table, id, stream) { rb -> endRollback = rb }
+        val h = lowerAsyncValue(end, table, stream)
+        onRollback?.invoke {
+            instState.handles.remove(h)
+            endRollback?.invoke()
+        }
+        return h
+    }
+
+    /**
+     * Detaches a host-held readable [End] (validating structural element type equality across tables
+     * and instances) or starts a [HostWriter] for a [HostSource], returning the readable [End] ready
+     * to be lowered into [table]. Registers a rollback hook with [onRollback] when provided.
+     */
+    private fun takeHostEndForTransfer(
+        table: Int,
+        id: Int,
+        stream: Boolean,
+        onRollback: ((() -> Unit) -> Unit)? = null,
+    ): End {
         val what = if (stream) "stream" else "future"
         val held = hostObjects[id]
-        val instState = state(transmitTable(table, stream).instance)
         if (held is End && held.isReadable && held.isStream == stream) {
             // A readable end the component returned, passed back as is.
-            if (held.table != table && transmitTable(held.table, stream).element != transmitTable(table, stream).element) {
+            if (held.table != table && !sameElementType(transmitTable(held.table, stream).element, transmitTable(table, stream).element)) {
                 throw IllegalArgumentException("Handle $id is a $what of another type")
             }
             if (held.state != End.EndState.IDLE) throw IllegalStateException("The $what $id was already read to its end")
             val prevTable = held.table
             hostObjects.remove(id)
-            val h = lowerAsyncValue(held, table, stream)
             onRollback?.invoke {
-                instState.handles.remove(h)
                 held.owner = null
                 held.index = null
                 held.table = prevTable
                 hostObjects[id] = held
             }
-            return h
+            return held
         }
         val source = held as? HostSource ?: throw IllegalArgumentException("Unknown $what handle $id")
         require(source.stream == stream) { "Handle $id is not a $what" }
         val element = transmitTable(table, stream).element
-        if (element != null) require(!containsHandles(element)) { "A $what of resources, streams, futures or error contexts cannot be passed from the host" }
+        if (element != null) require(!containsBorrow(element)) { "A $what containing borrow handles cannot be passed from the host" }
         hostObjects.remove(id)
         val (r, w) = newEnds(stream, table, null)
         val resources = HostResourceTable.currentOrNull() ?: hostResources
-        val writer = HostWriter(w, element, source, resources)
+        val writer = HostWriter(w, element, element != null && containsHandles(element), source, resources)
         w.onPeerCopy = { ensureHostWriterStarted(writer) }
         hostWriters += writer
-        val h = lowerAsyncValue(r, table, stream)
         onRollback?.invoke {
-            instState.handles.remove(h)
             r.owner = null
             r.index = null
             w.onPeerCopy = null
@@ -1494,7 +1511,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             hostWriters.remove(writer)
             hostObjects[id] = source
         }
-        return h
+        return r
     }
 
     /** Values the host passes in a stream or future it created ([newHostStream] / [newHostFuture]). */
@@ -1508,6 +1525,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     private class HostWriter(
         val end: End,
         val element: WitType?,
+        val hasHandles: Boolean,
         val source: HostSource,
         val resources: HostResourceTable?,
     ) {
@@ -1549,6 +1567,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     }
 
     private fun handleHostProducerFailure(writer: HostWriter, failure: Throwable) {
+        if (failure is HostValueException && host.guard.poisoned == null) {
+            deliverHostFailure(failure.cause!!, poisoned = false)
+            return
+        }
         if (failure is IllegalArgumentException && host.guard.poisoned == null) {
             deliverHostFailure(failure, poisoned = false)
             return
@@ -1571,7 +1593,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         writer.cancelledByRuntime = true
                         throw CancellationException("The component dropped the ${if (writer.end.isStream) "stream" else "future"}")
                     }
-                    val buffer = HostReadableBuffer(chunk, writer.element)
+                    val buffer = HostReadableBuffer(chunk, writer.element, writer.hasHandles)
                     if (chunk.count == 0) {
                         writer.producing = true
                         hostWork++
@@ -1587,10 +1609,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                             writer.end.copy(buffer)
                         }
                     } catch (e: Throwable) {
-                        if (e is IllegalArgumentException && host.guard.poisoned == null) {
+                        if ((e is IllegalArgumentException || (e is IllegalStateException && e !is ComponentTrapException)) && host.guard.poisoned == null) {
                             writer.buffer = null
                             writer.consumed = null
-                            throw e
+                            throw HostValueException(e)
                         }
                         writer.failed = true
                         writer.cancelledByRuntime = true
@@ -1641,9 +1663,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
      */
     private fun pumpHostWriters(): Boolean {
         var changed = false
-        val it = hostWriters.iterator()
-        while (it.hasNext()) {
-            val w = it.next()
+        // Snapshot so nested HostWriter creation during `w.end.copy(buffer)` cannot cause CME.
+        val snapshot = hostWriters.toList()
+        for (w in snapshot) {
+            if (w !in hostWriters) continue
             if (w.end.hasPendingEvent()) w.end.getPendingEvent()
             val reader = w.end.other
             if (reader == null) {
@@ -1652,7 +1675,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                 w.cancelledByRuntime = true
                 w.job?.cancel()
                 w.closeSource()
-                it.remove()
+                hostWriters.remove(w)
                 continue
             }
             if (!w.started) {
@@ -1674,8 +1697,8 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                     w.consumed = null
                     w.job?.cancel()
                     w.closeSource()
-                    it.remove()
-                    if (e is IllegalArgumentException && host.guard.poisoned == null) {
+                    hostWriters.remove(w)
+                    if ((e is IllegalArgumentException || (e is IllegalStateException && e !is ComponentTrapException)) && host.guard.poisoned == null) {
                         deliverHostFailure(e, poisoned = false)
                         return true
                     }
@@ -1698,7 +1721,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                     "Attempted to drop an unwritten host future while its reader is still live"
                 }
                 w.end.drop()
-                it.remove()
+                hostWriters.remove(w)
                 changed = true
             }
         }
@@ -1745,6 +1768,14 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         for (read in done) {
             hostReads.remove(read)
             read.end.getPendingEvent()
+            if (!read.cont.isActive) {
+                read.buffer.discardCancelled()
+                if (read.buffer.progress == 0 && read.end.state == End.EndState.DONE || !read.stream) {
+                    hostObjects.remove(read.handle)
+                    read.end.drop()
+                }
+                continue
+            }
             read.cont.resumeWith(Result.success(finishRead(read.handle, read.end, read.buffer, read.stream)))
         }
     }
@@ -1777,27 +1808,29 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             pendingHostError = null
             throw err
         }
+        if (hostResources == null) hostResources = HostResourceTable.currentOrNull()
         val what = if (stream) "stream" else "future"
         val end = hostObjects[handle] as? End ?: throw IllegalArgumentException("Unknown $what handle $handle")
         require(end.isStream == stream && end.isReadable) { "Handle $handle is not the readable end of a $what" }
         require(!stream || maxCount > 0) { "maxCount must be positive" }
         check(hostReads.none { it.handle == handle }) { "The $what $handle is already being read" }
         val element = transmitTable(end.table, stream).element
-        if (element != null && containsHandles(element)) {
-            throw UnsupportedOperationException("Reading a $what of resources, streams, futures or error contexts on the host is not supported")
+        if (element != null && containsBorrow(element)) {
+            throw IllegalArgumentException("Reading a $what containing borrow handles on the host is not allowed")
         }
         if (end.state == End.EndState.DONE) {
             hostObjects.remove(handle)
             end.drop()
             return@withContext null
         }
-        val buffer = HostWritableBuffer(if (stream) maxCount else 1)
+        val buffer = HostWritableBuffer(if (stream) maxCount else 1, element, element != null && containsHandles(element))
         suspendCancellableCoroutine { cont ->
             hostReads += HostRead(handle, end, buffer, stream, cont)
             try {
                 host.guest { end.copy(buffer) }
             } catch (e: Throwable) {
                 hostReads.removeAll { it.cont === cont }
+                buffer.discardCancelled()
                 throw e
             }
             cont.invokeOnCancellation {
@@ -1805,6 +1838,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                     if (hostReads.removeAll { it.cont === cont } && end.copyingOrCancelling()) {
                         // Take the buffer back, as `stream.cancel-read` does; values already copied are lost.
                         runCatching { host.guest { end.cancel(); if (end.hasPendingEvent()) end.getPendingEvent() } }
+                        buffer.discardCancelled()
                     }
                 }
             }
@@ -1829,6 +1863,9 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             if (end.copyingOrCancelling()) {
                 host.guest { end.cancel(); if (end.hasPendingEvent()) end.getPendingEvent() }
             }
+            for (r in cancelled) {
+                r.buffer.discardCancelled()
+            }
         }
         check(hostReads.none { it.handle == handle }) { "The stream or future $handle is being read" }
         hostObjects.remove(handle)
@@ -1845,25 +1882,240 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         else -> false
     }
 
-    /** The host's side of a copy into its own memory: collects the values' bytes. */
-    private class HostWritableBuffer(private val length: Int) : WritableBuffer {
+    private fun containsBorrow(t: WitType): Boolean = when (t) {
+        is WitType.Borrow -> true
+        is WitType.Record -> t.fields.any { containsBorrow(it.second) }
+        is WitType.Tuple -> t.types.any(::containsBorrow)
+        is WitType.ListOf -> containsBorrow(t.element)
+        is WitType.Variant -> t.cases.any { c -> c.second?.let(::containsBorrow) ?: false }
+        else -> false
+    }
+
+    /** Structural element type equality per Component Model spec (`end.t == t`), comparing resources by identity. */
+    private fun sameElementType(a: WitType?, b: WitType?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        return sameWitType(a, b, HashSet())
+    }
+
+    private fun sameWitType(a: WitType, b: WitType, seen: MutableSet<Long>): Boolean {
+        if (a === b) return true
+        return when {
+            a is WitType.Own && b is WitType.Own -> sameResourceType(a.table, b.table)
+            a is WitType.Borrow && b is WitType.Borrow -> sameResourceType(a.table, b.table)
+            a is WitType.Stream && b is WitType.Stream -> sameTransmitType(a.table, b.table, stream = true, seen)
+            a is WitType.Future && b is WitType.Future -> sameTransmitType(a.table, b.table, stream = false, seen)
+            a is WitType.ListOf && b is WitType.ListOf -> sameWitType(a.element, b.element, seen)
+            a is WitType.Tuple && b is WitType.Tuple ->
+                a.types.size == b.types.size && a.types.indices.all { sameWitType(a.types[it], b.types[it], seen) }
+            a is WitType.Record && b is WitType.Record ->
+                a.fields.size == b.fields.size && a.fields.indices.all {
+                    a.fields[it].first == b.fields[it].first && sameWitType(a.fields[it].second, b.fields[it].second, seen)
+                }
+            a is WitType.Variant && b is WitType.Variant ->
+                a.kind == b.kind && a.cases.size == b.cases.size && a.cases.indices.all { i ->
+                    val (na, ta) = a.cases[i]
+                    val (nb, tb) = b.cases[i]
+                    na == nb && when {
+                        ta == null && tb == null -> true
+                        ta != null && tb != null -> sameWitType(ta, tb, seen)
+                        else -> false
+                    }
+                }
+            else -> a == b
+        }
+    }
+
+    private fun sameResourceType(tableA: Int, tableB: Int): Boolean {
+        if (tableA == tableB) return true
+        val infoA = host.resourceTableInfo(tableA) ?: return false
+        val infoB = host.resourceTableInfo(tableB) ?: return false
+        return infoA.resource >= 0 && infoA.resource == infoB.resource
+    }
+
+    private fun sameTransmitType(tableA: Int, tableB: Int, stream: Boolean, seen: MutableSet<Long>): Boolean {
+        if (tableA == tableB) return true
+        val key = ((if (stream) 1L else 0L) shl 62) or
+            ((tableA.toLong() and 0x3FFF_FFFFL) shl 31) or
+            (tableB.toLong() and 0x3FFF_FFFFL)
+        if (!seen.add(key)) return true
+        val elemA = transmitTable(tableA, stream).element
+        val elemB = transmitTable(tableB, stream).element
+        return when {
+            elemA == null && elemB == null -> true
+            elemA != null && elemB != null -> sameWitType(elemA, elemB, seen)
+            else -> false
+        }
+    }
+
+    /** Fixed byte width of [t] in the binary format (ADR-0015), or `-1` when variable-width. */
+    private fun fixedWireSize(t: WitType): Int = when (t) {
+        WitType.Bool, WitType.S8, WitType.U8 -> 1
+        WitType.S16, WitType.U16 -> 2
+        WitType.S32, WitType.U32, WitType.F32, WitType.Char -> 4
+        WitType.S64, WitType.U64, WitType.F64 -> 8
+        is WitType.Flags -> t.size
+        is WitType.Own, is WitType.Borrow, is WitType.Stream, is WitType.Future, WitType.ErrorContext -> 4
+        is WitType.Record -> {
+            var sum = 0L
+            for (i in t.fields.indices) {
+                val s = fixedWireSize(t.fields[i].second)
+                if (s < 0) return -1
+                sum += s
+                if (sum > Int.MAX_VALUE) return -1
+            }
+            sum.toInt()
+        }
+        is WitType.Tuple -> {
+            var sum = 0L
+            for (i in t.types.indices) {
+                val s = fixedWireSize(t.types[i])
+                if (s < 0) return -1
+                sum += s
+                if (sum > Int.MAX_VALUE) return -1
+            }
+            sum.toInt()
+        }
+        WitType.Str, is WitType.ListOf, is WitType.Variant, is WitType.Unsupported -> -1
+    }
+
+    /** The host's side of a copy into its own memory: collects the values' bytes and converts handles to host IDs. */
+    private inner class HostWritableBuffer(
+        private val length: Int,
+        private val element: WitType?,
+        private val hasHandles: Boolean,
+    ) : WritableBuffer {
         private val out = java.io.ByteArrayOutputStream()
+        private var createdGuestResourceIds: MutableList<Int>? = null
+        private var createdEndIds: MutableList<Int>? = null
+        private var createdErrorContextIds: MutableList<Int>? = null
         override var progress = 0
             private set
 
         override fun remain() = length - progress
 
         override fun write(vs: CopiedValues) {
-            check(vs.objects.isEmpty())
-            out.write(vs.bytes)
+            if (!hasHandles || element == null) {
+                check(vs.objects.isEmpty())
+                out.write(vs.bytes)
+                progress += vs.count
+                return
+            }
+            val r = WitReader(vs.bytes)
+            val w = WitWriter(vs.bytes.size)
+            repeat(vs.count) { rewriteToHost(element, r, w, vs.objects) }
+            r.requireEnd()
+            out.write(w.buffer, 0, w.size)
             progress += vs.count
+        }
+
+        private fun rewriteToHost(t: WitType, r: WitReader, w: WitWriter, objects: List<Any>) {
+            when (t) {
+                WitType.Bool, WitType.S8, WitType.U8 -> w.byte(r.byte().toInt())
+                WitType.S16, WitType.U16 -> w.short(r.short().toInt())
+                WitType.S32, WitType.U32, WitType.F32, WitType.Char -> w.int(r.int())
+                WitType.S64, WitType.U64, WitType.F64 -> w.long(r.long())
+                WitType.Str -> {
+                    val n = r.length()
+                    w.length(n)
+                    if (n > 0) r.region(n) { a, off -> w.raw(a, off, n) }
+                }
+                is WitType.Flags -> {
+                    val sz = t.size
+                    if (sz > 0) r.region(sz) { a, off -> w.raw(a, off, sz) }
+                }
+                is WitType.Record -> for (ft in t.fieldTypes) rewriteToHost(ft, r, w, objects)
+                is WitType.Tuple -> for (et in t.types) rewriteToHost(et, r, w, objects)
+                is WitType.ListOf -> {
+                    val n = r.length()
+                    w.length(n)
+                    val elem = t.element
+                    if (!containsHandles(elem)) {
+                        val wireSize = fixedWireSize(elem)
+                        if (wireSize > 0) {
+                            val total = n.toLong() * wireSize
+                            require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                            if (total > 0) r.region(total.toInt()) { a, off -> w.raw(a, off, total.toInt()) }
+                        } else if (wireSize < 0) {
+                            repeat(n) { rewriteToHost(elem, r, w, objects) }
+                        }
+                    } else {
+                        repeat(n) { rewriteToHost(elem, r, w, objects) }
+                    }
+                }
+                is WitType.Variant -> {
+                    val disc = when (t.discSize) {
+                        1 -> (r.byte().toInt() and 0xFF).also { w.byte(it) }
+                        2 -> (r.short().toInt() and 0xFFFF).also { w.short(it) }
+                        else -> r.int().also { w.int(it) }
+                    }
+                    val case = t.cases.getOrNull(disc)
+                        ?: throw IllegalStateException("Invalid discriminant $disc for variant with ${t.cases.size} cases")
+                    case.second?.let { rewriteToHost(it, r, w, objects) }
+                }
+                is WitType.Own -> {
+                    val rep = r.int()
+                    val info = host.resourceTableInfo(t.table)
+                        ?: throw IllegalStateException("Unknown resource table ${t.table}")
+                    if (info.imported) {
+                        w.int(rep)
+                    } else {
+                        val hostId = host.registerHostResourceHandle(t.table, rep)
+                        val list = createdGuestResourceIds ?: ArrayList<Int>(2).also { createdGuestResourceIds = it }
+                        list += hostId
+                        w.int(hostId)
+                    }
+                }
+                is WitType.Borrow -> trap("A stream or future cannot carry borrow handles")
+                is WitType.Stream, is WitType.Future -> {
+                    val end = objects[r.int()] as End
+                    val hostId = nextHostObject++
+                    hostObjects[hostId] = end
+                    val list = createdEndIds ?: ArrayList<Int>(2).also { createdEndIds = it }
+                    list += hostId
+                    w.int(hostId)
+                }
+                WitType.ErrorContext -> {
+                    val ec = objects[r.int()] as ErrorContext
+                    val hostId = nextHostObject++
+                    hostObjects[hostId] = ec
+                    val list = createdErrorContextIds ?: ArrayList<Int>(2).also { createdErrorContextIds = it }
+                    list += hostId
+                    w.int(hostId)
+                }
+                is WitType.Unsupported -> CanonicalAbi.unsupported(t)
+            }
+        }
+
+        /** Releases host-side guest resources, nested ends, and error-contexts if a read was cancelled or failed before delivery. */
+        fun discardCancelled() {
+            createdGuestResourceIds?.let { ids ->
+                for (id in ids) {
+                    runCatching { host.backend.dropResource(id) }
+                }
+                ids.clear()
+            }
+            createdEndIds?.let { ids ->
+                for (id in ids) {
+                    (hostObjects.remove(id) as? End)?.drop()
+                }
+                ids.clear()
+            }
+            createdErrorContextIds?.let { ids ->
+                for (id in ids) hostObjects.remove(id)
+                ids.clear()
+            }
         }
 
         fun bytes(): ByteArray = out.toByteArray()
     }
 
     /** The host's values for a copy out of a stream or future it created. */
-    private class HostReadableBuffer(private val source: WitStreamChunk, private val element: WitType?) : ReadableBuffer {
+    private inner class HostReadableBuffer(
+        private val source: WitStreamChunk,
+        private val element: WitType?,
+        private val hasHandles: Boolean,
+    ) : ReadableBuffer {
         private val reader = WitReader(source.values)
         override var progress = 0
             private set
@@ -1898,27 +2150,54 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         override fun remain() = source.count - progress
 
         override fun read(n: Int): CopiedValues {
-            try {
-                val start = source.values.size - reader.remaining
-                if (element != null) {
-                    val wireSize = fixedWireSize(element)
-                    if (wireSize > 0) {
-                        val total = n.toLong() * wireSize
-                        require(total <= reader.remaining.toLong()) { "WIT value ends early: need $total bytes, ${reader.remaining} left" }
-                        reader.region(total.toInt()) { _, _ -> }
-                    } else if (wireSize < 0) {
-                        repeat(n) { skip(element, reader) }
+            if (element == null || !hasHandles) {
+                try {
+                    val start = source.values.size - reader.remaining
+                    if (element != null) {
+                        val wireSize = fixedWireSize(element)
+                        if (wireSize > 0) {
+                            val total = n.toLong() * wireSize
+                            require(total <= reader.remaining.toLong()) { "WIT value ends early: need $total bytes, ${reader.remaining} left" }
+                            reader.region(total.toInt()) { _, _ -> }
+                        } else if (wireSize < 0) {
+                            repeat(n) { skip(element, reader) }
+                        }
                     }
+                    val end = source.values.size - reader.remaining
+                    progress += n
+                    if (progress == source.count) {
+                        require(reader.remaining == 0) { "${reader.remaining} unread trailing bytes in stream chunk" }
+                    }
+                    return CopiedValues(n, source.values.copyOfRange(start, end), emptyList(), fromHost = true)
+                } catch (e: IllegalArgumentException) {
+                    throw HostValueException(e)
                 }
-                val end = source.values.size - reader.remaining
-                progress += n
-                if (progress == source.count) {
+            }
+            val out = WitWriter()
+            val objects = ArrayList<Any>()
+            val movedResources = LinkedHashSet<Int>()
+            val rollbacks = ArrayList<() -> Unit>()
+            try {
+                repeat(n) {
+                    rewriteFromHost(element, reader, out, objects, movedResources, rollbacks)
+                }
+                if (progress + n == source.count) {
                     require(reader.remaining == 0) { "${reader.remaining} unread trailing bytes in stream chunk" }
                 }
-                return CopiedValues(n, source.values.copyOfRange(start, end), emptyList(), fromHost = true)
-            } catch (e: IllegalArgumentException) {
-                throw HostValueException(e)
+            } catch (e: Throwable) {
+                for (i in rollbacks.size - 1 downTo 0) {
+                    runCatching { rollbacks[i]() }.onFailure { e.addSuppressed(it) }
+                }
+                if (e is IllegalArgumentException || (e is IllegalStateException && e !is ComponentTrapException)) {
+                    throw HostValueException(e)
+                }
+                throw e
             }
+            for (h in movedResources) {
+                host.consumeHostResourceHandle(h)
+            }
+            progress += n
+            return CopiedValues(n, out.toByteArray(), objects, fromHost = true)
         }
 
         /** Fixed byte width of [t] when every bit pattern is valid, or `-1` when per-value validation is required. */
@@ -2045,40 +2324,101 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                     }
                     t.cases[index].second?.let { validate(it, r) }
                 }
+                is WitType.Borrow -> throw IllegalArgumentException("A stream or future cannot carry borrow handles")
                 is WitType.Unsupported -> CanonicalAbi.unsupported(t)
                 else -> r.int()
             }
         }
 
-        /** Fixed byte width of [t] in the binary format (ADR-0015), or `-1` when variable-width. */
-        private fun fixedWireSize(t: WitType): Int = when (t) {
-            WitType.Bool, WitType.S8, WitType.U8 -> 1
-            WitType.S16, WitType.U16 -> 2
-            WitType.S32, WitType.U32, WitType.F32, WitType.Char -> 4
-            WitType.S64, WitType.U64, WitType.F64 -> 8
-            is WitType.Flags -> t.size
-            is WitType.Own, is WitType.Borrow, is WitType.Stream, is WitType.Future, WitType.ErrorContext -> 4
-            is WitType.Record -> {
-                var sum = 0L
-                for (i in t.fields.indices) {
-                    val s = fixedWireSize(t.fields[i].second)
-                    if (s < 0) return -1
-                    sum += s
-                    if (sum > Int.MAX_VALUE) return -1
+        private fun rewriteFromHost(
+            t: WitType,
+            r: WitReader,
+            w: WitWriter,
+            objects: MutableList<Any>,
+            movedResources: MutableSet<Int>,
+            rollbacks: MutableList<() -> Unit>,
+        ) {
+            when (t) {
+                WitType.Bool, WitType.S8, WitType.U8 -> w.byte(r.byte().toInt())
+                WitType.S16, WitType.U16 -> w.short(r.short().toInt())
+                WitType.S32, WitType.U32, WitType.F32, WitType.Char -> w.int(r.int())
+                WitType.S64, WitType.U64, WitType.F64 -> w.long(r.long())
+                WitType.Str -> {
+                    val n = r.length()
+                    require(n <= CanonicalAbi.MAX_STRING_BYTE_LENGTH) { "String of $n bytes exceeds the Canonical ABI limit" }
+                    w.length(n)
+                    if (n > 0) r.region(n) { a, off -> w.raw(a, off, n) }
                 }
-                sum.toInt()
-            }
-            is WitType.Tuple -> {
-                var sum = 0L
-                for (i in t.types.indices) {
-                    val s = fixedWireSize(t.types[i])
-                    if (s < 0) return -1
-                    sum += s
-                    if (sum > Int.MAX_VALUE) return -1
+                is WitType.Flags -> {
+                    val sz = t.size
+                    if (sz > 0) r.region(sz) { a, off -> w.raw(a, off, sz) }
                 }
-                sum.toInt()
+                is WitType.Record -> for (ft in t.fieldTypes) rewriteFromHost(ft, r, w, objects, movedResources, rollbacks)
+                is WitType.Tuple -> for (et in t.types) rewriteFromHost(et, r, w, objects, movedResources, rollbacks)
+                is WitType.ListOf -> {
+                    val n = r.length()
+                    val elem = t.element
+                    if (!containsHandles(elem)) {
+                        val wireSize = fixedWireSize(elem)
+                        if (wireSize == 0) {
+                            require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "List length $n exceeds the Canonical ABI limit" }
+                            w.length(n)
+                        } else if (wireSize > 0) {
+                            val total = n.toLong() * wireSize
+                            require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) { "List of $total bytes exceeds the Canonical ABI limit" }
+                            require(total <= r.remaining.toLong()) { "WIT value ends early: need $total bytes, ${r.remaining} left" }
+                            w.length(n)
+                            if (total > 0) r.region(total.toInt()) { a, off -> w.raw(a, off, total.toInt()) }
+                        } else {
+                            w.length(n)
+                            repeat(n) { rewriteFromHost(elem, r, w, objects, movedResources, rollbacks) }
+                        }
+                    } else {
+                        DirectCanonicalAbi.checkLowerListLength(n, elem.size)
+                        w.length(n)
+                        repeat(n) { rewriteFromHost(elem, r, w, objects, movedResources, rollbacks) }
+                    }
+                }
+                is WitType.Variant -> {
+                    val disc = when (t.discSize) {
+                        1 -> (r.byte().toInt() and 0xFF).also { w.byte(it) }
+                        2 -> (r.short().toInt() and 0xFFFF).also { w.short(it) }
+                        else -> r.int().also { w.int(it) }
+                    }
+                    val case = t.cases.getOrNull(disc) ?: throw IllegalArgumentException("Invalid case $disc")
+                    case.second?.let { rewriteFromHost(it, r, w, objects, movedResources, rollbacks) }
+                }
+                is WitType.Own -> {
+                    val wireId = r.int()
+                    val info = host.resourceTableInfo(t.table)
+                        ?: throw IllegalStateException("Unknown resource table ${t.table}")
+                    if (info.imported) {
+                        w.int(wireId)
+                    } else {
+                        check(movedResources.add(wireId)) { "Resource handle $wireId is moved twice in one stream/future read" }
+                        w.int(host.peekHostResourceRep(t.table, wireId))
+                    }
+                }
+                is WitType.Borrow -> throw IllegalArgumentException("A stream or future cannot carry borrow handles")
+                is WitType.Stream -> {
+                    val end = takeHostEndForTransfer(t.table, r.int(), stream = true) { rb -> rollbacks += rb }
+                    objects += end
+                    w.int(objects.size - 1)
+                }
+                is WitType.Future -> {
+                    val end = takeHostEndForTransfer(t.table, r.int(), stream = false) { rb -> rollbacks += rb }
+                    objects += end
+                    w.int(objects.size - 1)
+                }
+                WitType.ErrorContext -> {
+                    val id = r.int()
+                    val ec = hostObjects[id] as? ErrorContext
+                        ?: throw IllegalArgumentException("Unknown error-context handle $id")
+                    objects += ec
+                    w.int(objects.size - 1)
+                }
+                is WitType.Unsupported -> CanonicalAbi.unsupported(t)
             }
-            WitType.Str, is WitType.ListOf, is WitType.Variant, is WitType.Unsupported -> -1
         }
 
         /** Reads past one value of [t] in the binary format (ADR-0015). */

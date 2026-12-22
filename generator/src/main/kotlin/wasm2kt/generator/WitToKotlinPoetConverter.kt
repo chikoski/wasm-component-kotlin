@@ -202,6 +202,7 @@ class WitToKotlinPoetConverter(
     private val witWriterClass = ClassName("wasm2kt.runtime", "WitWriter")
     private val witReaderClass = ClassName("wasm2kt.runtime", "WitReader")
     private val componentBackendClass = ClassName("wasm2kt.runtime", "ComponentBackend")
+    private val witReadableHandleClass = ClassName("wasm2kt.runtime", "WitReadableHandle")
     private val flowClass = ClassName("kotlinx.coroutines.flow", "Flow")
     private val deferredClass = ClassName("kotlinx.coroutines", "Deferred")
     private val codePointClass = ClassName(targetPackage, "CodePoint")
@@ -1529,7 +1530,7 @@ class WitToKotlinPoetConverter(
 
         if (aotDirectMode) return builder.build()
 
-        val tracksMoved = fields.any { containsOwnedGuestResource(it.type) }
+        val tracksMoved = fields.any { containsDeferredTransfer(it.type) }
         if (tracksMoved) {
             builder.addFunction(
                 FunSpec.builder("writeTo")
@@ -1761,7 +1762,7 @@ class WitToKotlinPoetConverter(
             candidate
         }
 
-        val tracksMoved = cases.any { c -> c.type?.let { containsOwnedGuestResource(it) } ?: false }
+        val tracksMoved = cases.any { c -> c.type?.let { containsDeferredTransfer(it) } ?: false }
         val subjectExpr = if (tracksMoved) "value" else "this"
         val writeTo = CodeBlock.builder().beginControlFlow("when ($subjectExpr)")
         localVarCounter = 0
@@ -2236,7 +2237,11 @@ class WitToKotlinPoetConverter(
         }
     }
 
-    private fun containsOwnedGuestResource(typeRef: WitTypeRef, visited: MutableSet<Int> = mutableSetOf()): Boolean =
+    /**
+     * Whether [typeRef] contains a value whose host-side move/transfer commit should be deferred
+     * until after the guest call succeeds (owned guest resources and passthrough streams/futures).
+     */
+    private fun containsDeferredTransfer(typeRef: WitTypeRef, visited: MutableSet<Int> = mutableSetOf()): Boolean =
         when (typeRef) {
             is WitTypeRef.Primitive -> false
             is WitTypeRef.Id -> {
@@ -2247,16 +2252,16 @@ class WitToKotlinPoetConverter(
                     when (val kind = def?.kind) {
                         is WitTypeDefKind.Resource -> !isHostResource(typeRef.index)
                         is WitTypeDefKind.Handle -> kind.kind == wasm2kt.ast.HandleKind.OWN && !isHostResource(kind.resourceId)
-                        is WitTypeDefKind.TypeAlias -> containsOwnedGuestResource(kind.type, visited)
-                        is WitTypeDefKind.OptionType -> containsOwnedGuestResource(kind.type, visited)
+                        is WitTypeDefKind.StreamType, is WitTypeDefKind.FutureType -> true
+                        is WitTypeDefKind.TypeAlias -> containsDeferredTransfer(kind.type, visited)
+                        is WitTypeDefKind.OptionType -> containsDeferredTransfer(kind.type, visited)
                         is WitTypeDefKind.ResultType ->
-                            (kind.ok?.let { containsOwnedGuestResource(it, visited) } ?: false) ||
-                                (kind.err?.let { containsOwnedGuestResource(it, visited) } ?: false)
-                        is WitTypeDefKind.ListType -> containsOwnedGuestResource(kind.type, visited)
-                        is WitTypeDefKind.Tuple -> kind.types.any { containsOwnedGuestResource(it, visited) }
-                        is WitTypeDefKind.Record -> kind.fields.any { containsOwnedGuestResource(it.type, visited) }
-                        is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsOwnedGuestResource(it, visited) } ?: false }
-                        is WitTypeDefKind.FutureType, is WitTypeDefKind.StreamType -> false
+                            (kind.ok?.let { containsDeferredTransfer(it, visited) } ?: false) ||
+                                (kind.err?.let { containsDeferredTransfer(it, visited) } ?: false)
+                        is WitTypeDefKind.ListType -> containsDeferredTransfer(kind.type, visited)
+                        is WitTypeDefKind.Tuple -> kind.types.any { containsDeferredTransfer(it, visited) }
+                        is WitTypeDefKind.Record -> kind.fields.any { containsDeferredTransfer(it.type, visited) }
+                        is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsDeferredTransfer(it, visited) } ?: false }
                         else -> false
                     }
                 }
@@ -2272,9 +2277,10 @@ class WitToKotlinPoetConverter(
         movedVar: String? = null,
         movedVarNullable: Boolean = false,
         aliasVisited: MutableSet<Int> = mutableSetOf(),
+        sessionExpr: CodeBlock? = null,
     ): CodeBlock = when (typeRef) {
         is WitTypeRef.Primitive -> CodeBlock.builder().addStatement("%L", primitiveWrite(typeRef.name, value, w)).build()
-        is WitTypeRef.Id -> buildWriteId(typeRef.index, value, w, depth, movedVar, movedVarNullable, aliasVisited)
+        is WitTypeRef.Id -> buildWriteId(typeRef.index, value, w, depth, movedVar, movedVarNullable, aliasVisited, sessionExpr)
     }
 
     private fun primitiveWrite(name: String, v: CodeBlock, w: String): CodeBlock = when (name) {
@@ -2301,18 +2307,19 @@ class WitToKotlinPoetConverter(
         movedVar: String?,
         movedVarNullable: Boolean,
         aliasVisited: MutableSet<Int>,
+        sessionExpr: CodeBlock?,
     ): CodeBlock {
         val def = resolve.types.getOrNull(index) ?: throw IllegalArgumentException("Invalid WIT type index: $index")
         val b = CodeBlock.builder()
         when (val kind = def.kind) {
             is WitTypeDefKind.Record ->
-                if (movedVar != null && containsOwnedGuestResource(WitTypeRef.Id(index))) {
+                if (movedVar != null && containsDeferredTransfer(WitTypeRef.Id(index))) {
                     b.addStatement("(%L).writeTo($w, $movedVar)", value)
                 } else {
                     b.addStatement("(%L).writeTo($w)", value)
                 }
             is WitTypeDefKind.Variant ->
-                if (movedVar != null && containsOwnedGuestResource(WitTypeRef.Id(index))) {
+                if (movedVar != null && containsDeferredTransfer(WitTypeRef.Id(index))) {
                     b.addStatement("%T.writeTo(%L, $w, $movedVar)", typeClassName(index), value)
                 } else {
                     b.addStatement("(%L).writeTo($w)", value)
@@ -2324,13 +2331,13 @@ class WitToKotlinPoetConverter(
                     throw IllegalArgumentException("Cyclic type alias detected at type index $index")
                 }
                 try {
-                    return buildWrite(kind.type, value, w, depth, movedVar, movedVarNullable, aliasVisited)
+                    return buildWrite(kind.type, value, w, depth, movedVar, movedVarNullable, aliasVisited, sessionExpr)
                 } finally {
                     aliasVisited.remove(index)
                 }
             }
-            is WitTypeDefKind.Resource -> b.add(resourceWrite(index, own = true, value, w, movedVar, movedVarNullable))
-            is WitTypeDefKind.Handle -> b.add(resourceWrite(kind.resourceId, own = kind.kind == wasm2kt.ast.HandleKind.OWN, value, w, movedVar, movedVarNullable))
+            is WitTypeDefKind.Resource -> b.add(resourceWrite(index, own = true, value, w, movedVar, movedVarNullable, sessionExpr))
+            is WitTypeDefKind.Handle -> b.add(resourceWrite(kind.resourceId, own = kind.kind == wasm2kt.ast.HandleKind.OWN, value, w, movedVar, movedVarNullable, sessionExpr))
             is WitTypeDefKind.OptionType -> {
                 val id = localVarCounter++
                 val v = "__o$id"
@@ -2338,10 +2345,10 @@ class WitToKotlinPoetConverter(
                 if (mapTypeRef(kind.type, currentWorldClassName).isNullable) {
                     val opt = ClassName(targetPackage, "WitOption")
                     b.beginControlFlow("if ($v is %T.Some)", opt).addStatement("$w.byte(1)")
-                    b.add(buildWrite(kind.type, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable))
+                    b.add(buildWrite(kind.type, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
                 } else {
                     b.beginControlFlow("if ($v != null)").addStatement("$w.byte(1)")
-                    b.add(buildWrite(kind.type, CodeBlock.of(v), w, depth + 1, movedVar, movedVarNullable))
+                    b.add(buildWrite(kind.type, CodeBlock.of(v), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
                 }
                 b.nextControlFlow("else").addStatement("$w.byte(0)").endControlFlow()
             }
@@ -2352,10 +2359,10 @@ class WitToKotlinPoetConverter(
                 b.addStatement("val $v = %L", value)
                 b.beginControlFlow("when ($v)")
                 b.beginControlFlow("is %T.Ok ->", res).addStatement("$w.byte(0)")
-                kind.ok?.let { b.add(buildWrite(it, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable)) }
+                kind.ok?.let { b.add(buildWrite(it, CodeBlock.of("$v.value"), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr)) }
                 b.endControlFlow()
                 b.beginControlFlow("is %T.Err ->", res).addStatement("$w.byte(1)")
-                kind.err?.let { b.add(buildWrite(it, CodeBlock.of("$v.error"), w, depth + 1, movedVar, movedVarNullable)) }
+                kind.err?.let { b.add(buildWrite(it, CodeBlock.of("$v.error"), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr)) }
                 b.endControlFlow()
                 b.endControlFlow()
             }
@@ -2368,7 +2375,7 @@ class WitToKotlinPoetConverter(
                 b.addStatement("val $v = %L", value)
                 b.addStatement("$w.length($v.size)")
                 b.beginControlFlow("for ($e in $v)")
-                b.add(buildWrite(kind.type, CodeBlock.of(e), w, depth + 1, movedVar, movedVarNullable))
+                b.add(buildWrite(kind.type, CodeBlock.of(e), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr))
                 b.endControlFlow()
             }
             is WitTypeDefKind.Tuple -> {
@@ -2376,7 +2383,7 @@ class WitToKotlinPoetConverter(
                 val id = localVarCounter++
                 val v = "__t$id"
                 b.addStatement("val $v = %L", value)
-                kind.types.forEachIndexed { i, t -> b.add(buildWrite(t, CodeBlock.of("$v.f$i"), w, depth + 1, movedVar, movedVarNullable)) }
+                kind.types.forEachIndexed { i, t -> b.add(buildWrite(t, CodeBlock.of("$v.f$i"), w, depth + 1, movedVar, movedVarNullable, sessionExpr = sessionExpr)) }
             }
             is WitTypeDefKind.StreamType -> {
                 val id = localVarCounter++
@@ -2384,16 +2391,50 @@ class WitToKotlinPoetConverter(
                 val element = kind.element
                 val map = MemberName("kotlinx.coroutines.flow", "map")
                 val streamVar = "__s$id"
+                val rhVar = "__rh$id"
+                val ptVar = "__pt$id"
                 b.addStatement("val $streamVar = %L", value)
+                b.addStatement("val $rhVar = %T.find($streamVar)", witReadableHandleClass)
+                if (movedVar != null) {
+                    if (movedVarNullable) {
+                        b.addStatement(
+                            "val $ptVar = $rhVar?.let { if ($movedVar != null) it.peekHandleFor(%T.current()) else it.takeHandleFor(%T.current()) }",
+                            componentBackendClass,
+                            componentBackendClass,
+                        )
+                        b.beginControlFlow("if ($ptVar != null)")
+                        b.addStatement("$w.int($ptVar)")
+                        b.addStatement("$movedVar?.add { $rhVar.commitTransfer() }")
+                    } else {
+                        b.addStatement("val $ptVar = $rhVar?.peekHandleFor(%T.current())", componentBackendClass)
+                        b.beginControlFlow("if ($ptVar != null)")
+                        b.addStatement("$w.int($ptVar)")
+                        b.addStatement("$movedVar.add { $rhVar.commitTransfer() }")
+                    }
+                    b.nextControlFlow("else")
+                } else {
+                    b.addStatement("val $ptVar = $rhVar?.takeHandleFor(%T.current())", componentBackendClass)
+                    b.beginControlFlow("if ($ptVar != null)")
+                    b.addStatement("$w.int($ptVar)")
+                    b.nextControlFlow("else")
+                }
                 when {
                     element == null -> b.addStatement("val __chunks$id = $streamVar.%M { %T(1, ByteArray(0)) }", map, chunk)
                     isPrimitive(element, "u8") -> b.addStatement("val __chunks$id = $streamVar.%M { %T(it.size, it) }", map, chunk)
                     else -> {
                         val elemVar = "__se$id"
                         val writerVar = "__sw$id"
+                        val elemMoves = containsDeferredTransfer(element)
+                        val elemMovedVar = if (elemMoves) "__sm$id" else null
                         b.beginControlFlow("val __chunks$id = $streamVar.%M { $elemVar ->", map)
                         b.addStatement("val $writerVar = %T()", witWriterClass)
-                        b.add(buildWrite(element, CodeBlock.of(elemVar), writerVar, depth + 1))
+                        if (elemMovedVar != null) {
+                            b.addStatement("val $elemMovedVar = %T<() -> %T>()", ClassName("java.util", "ArrayList"), UNIT)
+                        }
+                        b.add(buildWrite(element, CodeBlock.of(elemVar), writerVar, depth + 1, movedVar = elemMovedVar, movedVarNullable = false, sessionExpr = sessionExpr))
+                        if (elemMovedVar != null) {
+                            b.addStatement("for (__m$id in $elemMovedVar) __m$id()")
+                        }
                         b.addStatement("%T(1, $writerVar.toByteArray())", chunk)
                         b.endControlFlow()
                     }
@@ -2403,19 +2444,56 @@ class WitToKotlinPoetConverter(
                     componentBackendClass,
                     ClassName("java.lang", "AutoCloseable"),
                 )
+                b.endControlFlow()
             }
             is WitTypeDefKind.FutureType -> {
                 val id = localVarCounter++
                 val futVar = "__f$id"
+                val rhVar = "__rh$id"
+                val ptVar = "__pt$id"
                 val futLambda = "__future$id"
                 b.addStatement("val $futVar = %L", value)
+                b.addStatement("val $rhVar = %T.find($futVar)", witReadableHandleClass)
+                if (movedVar != null) {
+                    if (movedVarNullable) {
+                        b.addStatement(
+                            "val $ptVar = $rhVar?.let { if ($movedVar != null) it.peekHandleFor(%T.current()) else it.takeHandleFor(%T.current()) }",
+                            componentBackendClass,
+                            componentBackendClass,
+                        )
+                        b.beginControlFlow("if ($ptVar != null)")
+                        b.addStatement("$w.int($ptVar)")
+                        b.addStatement("$movedVar?.add { $rhVar.commitTransfer() }")
+                    } else {
+                        b.addStatement("val $ptVar = $rhVar?.peekHandleFor(%T.current())", componentBackendClass)
+                        b.beginControlFlow("if ($ptVar != null)")
+                        b.addStatement("$w.int($ptVar)")
+                        b.addStatement("$movedVar.add { $rhVar.commitTransfer() }")
+                    }
+                    b.nextControlFlow("else")
+                } else {
+                    b.addStatement("val $ptVar = $rhVar?.takeHandleFor(%T.current())", componentBackendClass)
+                    b.beginControlFlow("if ($ptVar != null)")
+                    b.addStatement("$w.int($ptVar)")
+                    b.nextControlFlow("else")
+                }
+                val elem = kind.type
+                val elemMoves = elem != null && containsDeferredTransfer(elem)
+                val elemMovedVar = if (elemMoves) "__fm$id" else null
                 b.beginControlFlow("val $futLambda: suspend () -> %T =", BYTE_ARRAY)
                 b.addStatement("val __fv$id = $futVar.await()")
                 b.addStatement("val __fw$id = %T()", witWriterClass)
-                kind.type?.let { b.add(buildWrite(it, CodeBlock.of("__fv$id"), "__fw$id", depth + 1)) }
+                if (elemMovedVar != null) {
+                    b.addStatement("val $elemMovedVar = %T<() -> %T>()", ClassName("java.util", "ArrayList"), UNIT)
+                }
+                elem?.let { b.add(buildWrite(it, CodeBlock.of("__fv$id"), "__fw$id", depth + 1, movedVar = elemMovedVar, movedVarNullable = false, sessionExpr = sessionExpr)) }
+                if (elemMovedVar != null) {
+                    b.addStatement("for (__m$id in $elemMovedVar) __m$id()")
+                }
                 b.addStatement("__fw$id.toByteArray()")
                 b.endControlFlow()
                 b.addStatement("$w.int(%T.current().newFuture($futLambda))", componentBackendClass)
+                b.endControlFlow()
             }
         }
         return b.build()
@@ -2429,8 +2507,10 @@ class WitToKotlinPoetConverter(
         w: String,
         movedVar: String? = null,
         movedVarNullable: Boolean = false,
-    ): CodeBlock =
-        if (isHostResource(resourceIdx)) {
+        sessionExpr: CodeBlock? = null,
+    ): CodeBlock {
+        val target = sessionExpr ?: CodeBlock.of("null")
+        return if (isHostResource(resourceIdx)) {
             CodeBlock.builder().addStatement(if (own) "$w.ownHostResource(%L)" else "$w.borrowHostResource(%L)", value).build()
         } else if (own && movedVar != null) {
             val id = localVarCounter++
@@ -2438,12 +2518,13 @@ class WitToKotlinPoetConverter(
             val addOp = if (movedVarNullable) "$movedVar?.add" else "$movedVar.add"
             CodeBlock.builder()
                 .addStatement("val $resVar = %L", value)
-                .addStatement("$w.int($resVar.handleFor(null))")
+                .addStatement("$w.int($resVar.handleFor(%L))", target)
                 .addStatement("$addOp { $resVar.markMoved() }")
                 .build()
         } else {
-            CodeBlock.builder().addStatement("$w.int((%L).handleFor(null))", value).build()
+            CodeBlock.builder().addStatement("$w.int((%L).handleFor(%L))", value, target).build()
         }
+    }
 
     /**
      * An expression reading a value of WIT type [typeRef] from the [WitReader] named [r]. Guest
@@ -2613,7 +2694,7 @@ class WitToKotlinPoetConverter(
         val moved = mutableListOf<CodeBlock>()
         val target = sessionExpr ?: CodeBlock.of("null")
         localVarCounter = 0
-        val hasNestedOwnGuest = params.any { p -> resolveHandleOrResource(p.type) == null && containsOwnedGuestResource(p.type) }
+        val hasNestedOwnGuest = params.any { p -> resolveHandleOrResource(p.type) == null && containsDeferredTransfer(p.type) }
         if (hasNestedOwnGuest) {
             prelude.addStatement(
                 "val __moved = %T<() -> %T>()",
@@ -2638,7 +2719,7 @@ class WitToKotlinPoetConverter(
                 }
                 else -> {
                     argValues += CodeBlock.of("%N", name)
-                    val trackNested = hasNestedOwnGuest && containsOwnedGuestResource(param.type)
+                    val trackNested = hasNestedOwnGuest && containsDeferredTransfer(param.type)
                     encode.add(
                         buildWrite(
                             param.type,
@@ -2646,6 +2727,7 @@ class WitToKotlinPoetConverter(
                             "__w",
                             movedVar = if (trackNested) "__moved" else null,
                             movedVarNullable = false,
+                            sessionExpr = sessionExpr,
                         ),
                     )
                 }
