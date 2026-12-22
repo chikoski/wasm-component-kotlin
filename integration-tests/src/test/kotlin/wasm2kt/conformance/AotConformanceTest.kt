@@ -346,9 +346,14 @@ class AotConformanceTest {
                     }
                 }
                 "assert_trap" -> {
+                    val expected = c["text"]?.jsonPrimitive?.content.orEmpty()
                     val e = runCatching { invoke(c.getValue("action").jsonObject) }.exceptionOrNull()
                     if (e !is ComponentTrapException) {
-                        throw AssertionError("Expected a trap (${c["text"]?.jsonPrimitive?.content}), got " + (e?.let { "$it" } ?: "a result"), e)
+                        throw AssertionError("Expected a trap ($expected), got " + (e?.let { "$it" } ?: "a result"), e)
+                    }
+                    val msg = e.message.orEmpty()
+                    if (!expected.contains("unreachable", ignoreCase = true) && !msg.contains("earlier trap") && msg.contains("unreachable", ignoreCase = true)) {
+                        throw AssertionError("Expected trap '$expected', but trapped on unreachable: $msg", e)
                     }
                 }
                 "action" -> invoke(c.getValue("action").jsonObject)

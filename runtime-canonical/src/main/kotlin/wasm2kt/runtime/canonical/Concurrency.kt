@@ -625,7 +625,7 @@ class Subtask : Waitable() {
  * the binary format of [wasm2kt.runtime.WitWriter], are [bytes]; handles they contain refer to [objects].
  */
 @InternalWasm2KtApi
-class CopiedValues(val count: Int, val bytes: ByteArray, val objects: List<Any>)
+class CopiedValues(val count: Int, val bytes: ByteArray, val objects: List<Any>, val fromHost: Boolean = false)
 
 @InternalWasm2KtApi
 interface StreamBuffer {
@@ -656,8 +656,9 @@ abstract class End(val isStream: Boolean, val isReadable: Boolean, var table: In
     var other: End? = null
     var buffer: StreamBuffer? = null
     var index: Int? = null
+    internal var onPeerCopy: (() -> Unit)? = null
 
-    /** Whether values of this end's element type contain no handles (a same-instance copy is allowed). */
+    /** Whether values of this end's element type are empty or numeric (a same-instance copy is allowed). */
     abstract val elementIsPlain: Boolean
 
     val eventCode: Int
@@ -676,9 +677,10 @@ abstract class End(val isStream: Boolean, val isReadable: Boolean, var table: In
             check(hasPendingEvent())
         } else if (other.buffer == null) {
             this.buffer = buffer
+            if (isReadable) other.onPeerCopy?.invoke()
         } else {
             if (owner != null && owner === other.owner && !elementIsPlain) {
-                trap("Cannot copy values containing handles between the ends of a stream or future in the same instance")
+                trap("cannot read from and write to intra-component future/stream with non-numeric payload")
             }
             val ob = other.buffer!!
             if (buffer.remain() > 0 && ob.remain() > 0) {
@@ -769,15 +771,19 @@ abstract class End(val isStream: Boolean, val isReadable: Boolean, var table: In
             }
             val writable = src.other!!
             val readable = dst.other!!
+            src.other = null
+            dst.other = null
             writable.other = readable
             readable.other = writable
             val wb = writable.buffer
             val rb = readable.buffer
             if (wb != null && rb != null) {
-                val smaller = if (rb.remain() > wb.remain()) writable else readable
+                val smaller = if (rb.remain() < wb.remain()) readable else writable
                 val buffer = smaller.buffer!!
                 smaller.buffer = null
                 smaller.copy(buffer)
+            } else if (rb != null) {
+                writable.onPeerCopy?.invoke()
             }
         }
     }

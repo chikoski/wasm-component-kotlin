@@ -77,6 +77,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             syncLoops++
             try {
                 while (task.state != Task.State.RESOLVED) {
+                    syncLoopFailure?.let { f ->
+                        syncLoopFailure = null
+                        throw f
+                    }
                     // The instance's ready threads, in the order they started waiting.
                     // A synchronous call it made into another instance continues this call, too.
                     val candidate = store.waiting.firstOrNull { (it.task.inst === inst || it.root.task === task) && it.ready() }
@@ -86,6 +90,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                         // Waiting for the host (an import, a stream): run its coroutines here.
                         onLoopThread() && (hostWork > 0 || loop.hasQueued()) -> loop.runOne()
                         else -> trap("deadlock detected: a synchronous call cannot complete because every thread of the instance is waiting")
+                    }
+                    syncLoopFailure?.let { f ->
+                        syncLoopFailure = null
+                        throw f
                     }
                 }
             } finally {
@@ -258,6 +266,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     private class PendingCall(val name: String, val cont: CancellableContinuation<WitReader>) {
         /** The host cancelled the call: the task runs until it resolves, but nobody waits for its result. */
         var cancelled = false
+        /** True while [startExport] is still executing synchronously on the stack. */
+        var starting = true
+        /** The task created for this call, once started. */
+        var task: Task? = null
     }
 
     private val pendingCalls = ArrayList<PendingCall>()
@@ -267,6 +279,12 @@ class AsyncAbi(private val host: AsyncBackendHost) {
 
     /** Nested in a synchronous call's loop: that loop picks the threads to run (see [canonLift]). */
     private var syncLoops = 0
+
+    /** Failure captured while a synchronous [canonLift] loop is on the stack inside [startExport]. */
+    private var syncLoopFailure: Throwable? = null
+
+    /** A non-poisoning host producer error waiting for the next host call/read to observe it. */
+    private var pendingHostError: Throwable? = null
 
     /**
      * Runs the guest threads that are ready while the host waits for a call or a read, and resumes
@@ -287,6 +305,11 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                 // yielding after its call returned waits for the next call instead of spinning.
                 if (pendingCalls.isEmpty() && hostReads.isEmpty()) {
                     pumpHostWriters()
+                    return
+                }
+                pendingHostError?.let { err ->
+                    pendingHostError = null
+                    deliverHostFailure(err, poisoned = false)
                     return
                 }
                 if (host.guest { store.tick() }) {
@@ -335,12 +358,46 @@ class AsyncAbi(private val host: AsyncBackendHost) {
 
     /** A trap: every host call in progress fails with it (the instance is poisoned). */
     private fun failAll(e: Throwable) {
+        deliverHostFailure(e, poisoned = true)
+    }
+
+    private fun deliverHostFailure(e: Throwable, poisoned: Boolean) {
+        if (syncLoops > 0 && syncLoopFailure == null) {
+            syncLoopFailure = if (poisoned) e else HostValueException(e)
+        }
+        var delivered = false
+        val failedTasks = HashSet<Task>()
         val calls = pendingCalls.toList()
-        pendingCalls.clear()
         val reads = hostReads.toList()
-        hostReads.clear()
-        for (call in calls) if (!call.cancelled) call.cont.resumeWithException(e)
-        for (read in reads) read.cont.resumeWithException(e)
+        for (call in calls) {
+            call.task?.let { failedTasks += it }
+            if (call.starting) {
+                delivered = true
+                continue
+            }
+            pendingCalls.remove(call)
+            if (!call.cancelled) {
+                delivered = true
+                call.cont.resumeWithException(e)
+            }
+        }
+        for (read in reads) {
+            hostReads.remove(read)
+            delivered = true
+            read.cont.resumeWithException(e)
+        }
+        if (!poisoned) {
+            val unrecoverable = states.values.any { it.exclusiveThread != null || it.backpressure > 0 } ||
+                store.waiting.any { it.task in failedTasks && it.ready() }
+            if (unrecoverable) {
+                if (host.guard.markPoisoned("Host value error while an exclusive or active guest task is in progress: $e")) {
+                    abandon()
+                }
+            }
+        }
+        if (!delivered && !poisoned && pendingHostError == null) {
+            pendingHostError = e
+        }
     }
 
     /** After a trap: guest threads still blocked can never run again; host calls in progress fail with the trap. */
@@ -353,18 +410,37 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         val l = started
         if (l == null) {
             store.abandon()
+            closeAllHostSources()
             hostObjects.clear()
             hostWriters.clear()
+            pendingHostError = null
+            syncLoopFailure = null
             return
         }
         onSession {
             if (pendingCalls.isNotEmpty() || hostReads.isNotEmpty()) failAll(IllegalStateException("The component instance was closed"))
             store.abandon()
+            closeAllHostSources()
             scope.cancel()
             hostObjects.clear()
             hostWriters.clear()
+            pendingHostError = null
+            syncLoopFailure = null
         }
         l.stop()
+    }
+
+    private fun closeAllHostSources() {
+        for (w in hostWriters) {
+            w.end.onPeerCopy = null
+            w.cancelledByRuntime = true
+            w.closeSource()
+        }
+        for (obj in hostObjects.values) {
+            if (obj is HostSource) {
+                runCatching { (obj.chunks as? AutoCloseable)?.close() }
+            }
+        }
     }
 
     // ------------------------------------------------------------------- host calls
@@ -375,6 +451,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
      */
     suspend fun invokeSuspending(export: AsyncExportSpec, args: WitReader): WitReader = withContext(loop + host.asContextElement()) {
         host.checkUsable()
+        pendingHostError?.let { err ->
+            pendingHostError = null
+            throw err
+        }
         if (hostResources == null) hostResources = HostResourceTable.currentOrNull()
         val functionName = export.qualifiedName
         suspendCancellableCoroutine { cont ->
@@ -382,13 +462,15 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             pendingCalls += call
             val task = try {
                 host.guest {
-                    startExport(export, args) { result ->
+                    startExport(export, args, onTaskCreated = { call.task = it }) { result ->
                         if (pendingCalls.remove(call)) cont.resumeWith(result)
                     }
                 }
             } catch (e: Throwable) {
                 pendingCalls.remove(call)
                 throw e
+            } finally {
+                call.starting = false
             }
             cont.invokeOnCancellation {
                 post {
@@ -417,7 +499,12 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     }
 
     /** Starts the task of a host call; [done] receives its results once it returns. */
-    private fun startExport(export: AsyncExportSpec, args: WitReader, done: (Result<WitReader>) -> Unit): Task {
+    private fun startExport(
+        export: AsyncExportSpec,
+        args: WitReader,
+        onTaskCreated: (Task) -> Unit = {},
+        done: (Result<WitReader>) -> Unit,
+    ): Task {
         val functionName = export.qualifiedName
         val type = export.type
         val opts = host.canonOptions(export.optionsIndex)
@@ -492,7 +579,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             checkReturn = { tr, trOpts -> tr.results == type.results && sameLiftOptions(trOpts, opts) },
             onStart = onStart,
             onResolve = onResolve,
-            createdTask = { task = it },
+            createdTask = {
+                task = it
+                onTaskCreated(it)
+            },
         )
     }
 
@@ -816,6 +906,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         }
         "stream-drop-readable", "stream-drop-writable", "future-drop-readable", "future-drop-writable" -> {
             dropEnd(t, t.kind.startsWith("stream"), t.kind.endsWith("readable"), args[0].toInt())
+            null
+        }
+        "stream-forward", "future-forward" -> {
+            forwardEnd(t, t.kind == "stream-forward", args[0].toInt(), args[1].toInt())
             null
         }
         "error-context-new" -> {
@@ -1212,8 +1306,8 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     }
 
     private fun isPlain(t: WitType): Boolean = when (t) {
-        WitType.Bool, WitType.S8, WitType.U8, WitType.S16, WitType.U16, WitType.S32, WitType.U32,
-        WitType.S64, WitType.U64, WitType.F32, WitType.F64, WitType.Char -> true
+        WitType.S8, WitType.U8, WitType.S16, WitType.U16, WitType.S32, WitType.U32,
+        WitType.S64, WitType.U64, WitType.F32, WitType.F64 -> true
         else -> false
     }
 
@@ -1284,6 +1378,42 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         end.drop()
     }
 
+    private fun forwardEnd(t: AsyncTrampolineSpec, stream: Boolean, srcIndex: Int, dstIndex: Int) {
+        checkMayLeave(t.kind.replace('-', '.'))
+        val what = if (stream) "stream" else "future"
+        val (inst, src) = endOf(t, stream, readable = true, i = srcIndex)
+        if (src.state != End.EndState.IDLE) {
+            trap(
+                if (src.state == End.EndState.DONE) {
+                    "cannot forward $what after being notified that the writable end dropped"
+                } else {
+                    "cannot forward busy $what"
+                },
+            )
+        }
+        if (src.inWaitableSet()) trap("cannot forward $what while it's in a waitable set")
+        inst.handles.remove(srcIndex)
+        src.owner = null
+        src.index = null
+
+        val (_, dst) = endOf(t, stream, readable = false, i = dstIndex)
+        if (dst.state != End.EndState.IDLE) {
+            trap(
+                if (dst.state == End.EndState.DONE) {
+                    "cannot forward $what after being notified that the readable end dropped"
+                } else {
+                    "cannot forward busy $what"
+                },
+            )
+        }
+        if (dst.inWaitableSet()) trap("cannot forward $what while it's in a waitable set")
+        inst.handles.remove(dstIndex)
+        dst.owner = null
+        dst.index = null
+
+        End.forward(src, dst)
+    }
+
     /** The reference's `lift_async_value`: takes the readable end [i] out of [inst]'s table. */
     private fun liftAsyncValue(inst: ComponentInstanceState, table: Int, i: Int, stream: Boolean): End {
         val end = inst.handles.get(i) as? End ?: trap("Handle is not a ${if (stream) "stream" else "future"} end")
@@ -1341,22 +1471,25 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         if (element != null) require(!containsHandles(element)) { "A $what of resources, streams, futures or error contexts cannot be passed from the host" }
         hostObjects.remove(id)
         val (r, w) = newEnds(stream, table, null)
-        val writer = HostWriter(w, element)
+        val resources = HostResourceTable.currentOrNull() ?: hostResources
+        val writer = HostWriter(w, element, source, resources)
+        w.onPeerCopy = { ensureHostWriterStarted(writer) }
         hostWriters += writer
-        startHostWriter(writer, source)
         val h = lowerAsyncValue(r, table, stream)
         onRollback?.invoke {
             instState.handles.remove(h)
             r.owner = null
             r.index = null
+            w.onPeerCopy = null
+            writer.rolledBack = true
+            writer.cancelledByRuntime = true
+            writer.finished = true
             w.drop()
             r.drop()
             if (writer.producing) {
                 writer.producing = false
                 hostWork--
             }
-            writer.rolledBack = true
-            writer.finished = true
             writer.job?.cancel()
             hostWriters.remove(writer)
             hostObjects[id] = source
@@ -1368,46 +1501,85 @@ class AsyncAbi(private val host: AsyncBackendHost) {
     private class HostSource(val stream: Boolean, val chunks: Flow<WitStreamChunk>)
 
     /**
-     * The host's writable end of a stream or future it passed: its coroutine collects the chunks
-     * one at a time, each once the component has read the previous one (ADR-0019).
+     * The host's writable end of a stream or future it passed: its coroutine starts lazily on the
+     * first read and collects the chunks one at a time, each once the component has read the
+     * previous one (ADR-0019).
      */
-    private class HostWriter(val end: End, val element: WitType?) {
+    private class HostWriter(
+        val end: End,
+        val element: WitType?,
+        val source: HostSource,
+        val resources: HostResourceTable?,
+    ) {
         var buffer: HostReadableBuffer? = null
         var consumed: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-        var producing = true
+        var started = false
+        var producing = false
+        var wroteValue = false
         @Volatile
         var rolledBack = false
+        var cancelledByRuntime = false
         var finished = false
+        var failed = false
         var job: Job? = null
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun closeSource() {
+            if (!rolledBack && closed.compareAndSet(false, true)) {
+                runCatching { (source.chunks as? AutoCloseable)?.close() }
+            }
+        }
     }
 
     /** Writable ends the host holds; dropped once the component has read every value. */
     private val hostWriters = ArrayList<HostWriter>()
 
-    private fun startHostWriter(writer: HostWriter, source: HostSource) {
-        val resources = HostResourceTable.currentOrNull()
-        val context = host.asContextElement() + (resources?.asContextElement() ?: EmptyCoroutineContext)
-        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun closeSource() {
-            if (!writer.rolledBack && closed.compareAndSet(false, true)) {
-                (source.chunks as? AutoCloseable)?.close()
-            }
+    private fun ensureHostWriterStarted(writer: HostWriter) {
+        if (writer.started || writer.finished || writer.failed || writer.rolledBack) return
+        if (writer.end.other == null) return
+        writer.started = true
+        writer.end.onPeerCopy = null
+        startHostWriter(writer)
+    }
+
+    private fun producerFailed(stream: Boolean, cause: Throwable): Nothing {
+        if (cause is ComponentTrapException) throw cause
+        val what = if (stream) "stream" else "future"
+        throw ComponentTrapException("Host $what producer failed: $cause", cause)
+    }
+
+    private fun handleHostProducerFailure(writer: HostWriter, failure: Throwable) {
+        if (failure is IllegalArgumentException && host.guard.poisoned == null) {
+            deliverHostFailure(failure, poisoned = false)
+            return
         }
+        val trap = runCatching { host.guest { producerFailed(writer.end.isStream, failure) } }.exceptionOrNull()!!
+        deliverHostFailure(trap, poisoned = true)
+    }
+
+    private fun startHostWriter(writer: HostWriter) {
+        val context = host.asContextElement() + (writer.resources?.asContextElement() ?: EmptyCoroutineContext)
+        writer.producing = true
         hostWork++
         writer.job = scope.launch(context) {
+            var failure: Throwable? = null
             try {
-                source.chunks.collect { chunk ->
+                writer.source.chunks.collect { chunk ->
                     writer.producing = false
                     hostWork--
+                    if (writer.end.other == null || writer.rolledBack || writer.cancelledByRuntime) {
+                        writer.cancelledByRuntime = true
+                        throw CancellationException("The component dropped the ${if (writer.end.isStream) "stream" else "future"}")
+                    }
+                    val buffer = HostReadableBuffer(chunk, writer.element)
                     if (chunk.count == 0) {
                         writer.producing = true
                         hostWork++
                         return@collect
                     }
-                    if (writer.end.other == null) throw CancellationException("The component dropped the stream")
+                    writer.wroteValue = true
                     val consumed = kotlinx.coroutines.CompletableDeferred<Unit>()
                     writer.consumed = consumed
-                    val buffer = HostReadableBuffer(chunk, writer.element)
                     writer.buffer = buffer
                     try {
                         host.guest {
@@ -1415,21 +1587,50 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                             writer.end.copy(buffer)
                         }
                     } catch (e: Throwable) {
-                        failAll(e)
+                        if (e is IllegalArgumentException && host.guard.poisoned == null) {
+                            writer.buffer = null
+                            writer.consumed = null
+                            throw e
+                        }
+                        writer.failed = true
+                        writer.cancelledByRuntime = true
+                        writer.buffer = null
+                        writer.consumed = null
+                        hostWriters.remove(writer)
+                        deliverHostFailure(e, poisoned = true)
                         throw CancellationException("trapped")
                     }
                     drain()
                     consumed.await()
                 }
+            } catch (e: Throwable) {
+                failure = e
             } finally {
-                if (writer.producing) hostWork--
-                writer.producing = false
-                writer.finished = true
-                closeSource()
-                post { drain() }
+                if (writer.producing) {
+                    writer.producing = false
+                    hostWork--
+                }
+                writer.closeSource()
+                val readerGone = writer.end.other == null || writer.rolledBack || writer.cancelledByRuntime || store.abandoned || loop.stopped
+                if (failure != null && !readerGone) {
+                    writer.failed = true
+                    writer.finished = true
+                    writer.buffer = null
+                    writer.consumed = null
+                    hostWriters.remove(writer)
+                    handleHostProducerFailure(writer, failure)
+                } else if (failure == null && !writer.end.isStream && !writer.wroteValue && !readerGone) {
+                    writer.failed = true
+                    writer.finished = true
+                    hostWriters.remove(writer)
+                    handleHostProducerFailure(writer, IllegalStateException("Host future completed without producing a value"))
+                } else {
+                    writer.finished = true
+                    post { drain() }
+                }
             }
         }.also { job ->
-            job.invokeOnCompletion { closeSource() }
+            job.invokeOnCompletion { writer.closeSource() }
         }
     }
 
@@ -1446,15 +1647,40 @@ class AsyncAbi(private val host: AsyncBackendHost) {
             if (w.end.hasPendingEvent()) w.end.getPendingEvent()
             val reader = w.end.other
             if (reader == null) {
-                // The component dropped its end: stop collecting.
+                // The component dropped its end: stop collecting (or close unread AutoCloseable).
+                w.end.onPeerCopy = null
+                w.cancelledByRuntime = true
                 w.job?.cancel()
+                w.closeSource()
                 it.remove()
+                continue
+            }
+            if (!w.started) {
+                if (reader.buffer != null) {
+                    ensureHostWriterStarted(w)
+                    changed = true
+                }
                 continue
             }
             val buffer = w.buffer
             if (buffer != null && buffer.remain() > 0 && w.end.buffer == null && w.end.state == End.EndState.IDLE) {
                 // A copy took part of the chunk: offer the rest, as a guest writes again.
-                host.guest { w.end.copy(buffer) }
+                try {
+                    host.guest { w.end.copy(buffer) }
+                } catch (e: Throwable) {
+                    w.failed = true
+                    w.cancelledByRuntime = true
+                    w.buffer = null
+                    w.consumed = null
+                    w.job?.cancel()
+                    w.closeSource()
+                    it.remove()
+                    if (e is IllegalArgumentException && host.guard.poisoned == null) {
+                        deliverHostFailure(e, poisoned = false)
+                        return true
+                    }
+                    throw e
+                }
                 changed = true
                 continue
             }
@@ -1467,7 +1693,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
                 w.consumed?.complete(Unit)
                 changed = true
             }
-            if (w.finished && w.buffer == null && !reader.hasPendingEvent() && w.end.buffer == null) {
+            if (w.finished && !w.failed && w.buffer == null && !reader.hasPendingEvent() && w.end.buffer == null) {
+                check(w.end.isStream || w.end.state == End.EndState.DONE) {
+                    "Attempted to drop an unwritten host future while its reader is still live"
+                }
                 w.end.drop()
                 it.remove()
                 changed = true
@@ -1478,6 +1707,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
 
     fun newHostStream(values: ByteArray, count: Int): Int {
         require(count >= 0) { "Negative stream length $count" }
+        require(count > 0 || values.isEmpty()) { "${values.size} unread bytes in empty stream" }
         return newHostStream(kotlinx.coroutines.flow.flowOf(WitStreamChunk(count, values.copyOf())))
     }
 
@@ -1543,6 +1773,10 @@ class AsyncAbi(private val host: AsyncBackendHost) {
      */
     suspend fun hostReadSuspending(handle: Int, maxCount: Int, stream: Boolean): WitReader? = withContext(loop) {
         host.checkUsable()
+        pendingHostError?.let { err ->
+            pendingHostError = null
+            throw err
+        }
         val what = if (stream) "stream" else "future"
         val end = hostObjects[handle] as? End ?: throw IllegalArgumentException("Unknown $what handle $handle")
         require(end.isStream == stream && end.isReadable) { "Handle $handle is not the readable end of a $what" }
@@ -1634,23 +1868,186 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         override var progress = 0
             private set
 
+        init {
+            require(source.count >= 0) { "Negative stream chunk length ${source.count}" }
+            if (source.count == 0) {
+                require(source.values.isEmpty()) { "${source.values.size} unread bytes in empty stream chunk" }
+            } else if (element == null) {
+                require(source.values.isEmpty()) { "${source.values.size} unread bytes in unit stream chunk" }
+            } else {
+                val rawWireSize = fixedUnconstrainedWireSize(element)
+                if (rawWireSize >= 0) {
+                    val expected = source.count.toLong() * rawWireSize
+                    require(source.values.size.toLong() == expected) {
+                        if (source.values.size.toLong() < expected) {
+                            "WIT value ends early: need $expected bytes, ${source.values.size} left"
+                        } else {
+                            "${source.values.size.toLong() - expected} unread trailing bytes in stream chunk"
+                        }
+                    }
+                } else {
+                    val checkReader = WitReader(source.values)
+                    repeat(source.count) { validate(element, checkReader) }
+                    require(checkReader.remaining == 0) {
+                        "${checkReader.remaining} unread trailing bytes in stream chunk"
+                    }
+                }
+            }
+        }
+
         override fun remain() = source.count - progress
 
         override fun read(n: Int): CopiedValues {
-            val start = source.values.size - reader.remaining
-            if (element != null) {
-                val wireSize = fixedWireSize(element)
-                if (wireSize > 0) {
-                    val total = n.toLong() * wireSize
-                    require(total <= reader.remaining.toLong()) { "WIT value ends early: need $total bytes, ${reader.remaining} left" }
-                    reader.region(total.toInt()) { _, _ -> }
-                } else if (wireSize < 0) {
-                    repeat(n) { skip(element, reader) }
+            try {
+                val start = source.values.size - reader.remaining
+                if (element != null) {
+                    val wireSize = fixedWireSize(element)
+                    if (wireSize > 0) {
+                        val total = n.toLong() * wireSize
+                        require(total <= reader.remaining.toLong()) { "WIT value ends early: need $total bytes, ${reader.remaining} left" }
+                        reader.region(total.toInt()) { _, _ -> }
+                    } else if (wireSize < 0) {
+                        repeat(n) { skip(element, reader) }
+                    }
                 }
+                val end = source.values.size - reader.remaining
+                progress += n
+                if (progress == source.count) {
+                    require(reader.remaining == 0) { "${reader.remaining} unread trailing bytes in stream chunk" }
+                }
+                return CopiedValues(n, source.values.copyOfRange(start, end), emptyList(), fromHost = true)
+            } catch (e: IllegalArgumentException) {
+                throw HostValueException(e)
             }
-            val end = source.values.size - reader.remaining
-            progress += n
-            return CopiedValues(n, source.values.copyOfRange(start, end), emptyList())
+        }
+
+        /** Fixed byte width of [t] when every bit pattern is valid, or `-1` when per-value validation is required. */
+        private fun fixedUnconstrainedWireSize(t: WitType): Int = when (t) {
+            WitType.S8, WitType.U8 -> 1
+            WitType.S16, WitType.U16 -> 2
+            WitType.S32, WitType.U32, WitType.F32 -> 4
+            WitType.S64, WitType.U64, WitType.F64 -> 8
+            is WitType.Flags -> {
+                val n = t.names.size
+                if (n == 0 || n == 8 || n == 16 || n % 32 == 0) t.size else -1
+            }
+            is WitType.Record -> {
+                var sum = 0L
+                for (i in t.fields.indices) {
+                    val s = fixedUnconstrainedWireSize(t.fields[i].second)
+                    if (s < 0) return -1
+                    sum += s
+                    if (sum > Int.MAX_VALUE) return -1
+                }
+                sum.toInt()
+            }
+            is WitType.Tuple -> {
+                var sum = 0L
+                for (i in t.types.indices) {
+                    val s = fixedUnconstrainedWireSize(t.types[i])
+                    if (s < 0) return -1
+                    sum += s
+                    if (sum > Int.MAX_VALUE) return -1
+                }
+                sum.toInt()
+            }
+            else -> -1
+        }
+
+        /** Validates one value of [t] in the binary format (ADR-0007 / ADR-0015). */
+        private fun validate(t: WitType, r: WitReader) {
+            when (t) {
+                WitType.Bool -> {
+                    val b = r.byte().toInt()
+                    require(b == 0 || b == 1) { "Invalid bool $b" }
+                }
+                WitType.S8, WitType.U8 -> r.byte()
+                WitType.S16, WitType.U16 -> r.short()
+                WitType.S32, WitType.U32, WitType.F32 -> r.int()
+                WitType.S64, WitType.U64, WitType.F64 -> r.long()
+                WitType.Char -> {
+                    val cp = r.int()
+                    require(cp in 0..0x10FFFF && cp !in 0xD800..0xDFFF) {
+                        "U+${Integer.toHexString(cp).uppercase()} is not a Unicode scalar value"
+                    }
+                }
+                WitType.Str -> {
+                    val n = r.length()
+                    require(n.toLong() <= CanonicalAbi.MAX_STRING_BYTE_LENGTH) {
+                        "String of $n bytes exceeds the Canonical ABI limit"
+                    }
+                    r.region(n) { a, off ->
+                        require(Utf8.isValid(a, off, n)) { "String is not valid UTF-8" }
+                    }
+                }
+                is WitType.ListOf -> {
+                    val n = r.length()
+                    val elem = t.element
+                    val elemSize = elem.size
+                    if (elemSize == 0) {
+                        require(n.toLong() <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) {
+                            "List length $n exceeds the Canonical ABI limit"
+                        }
+                    } else {
+                        DirectCanonicalAbi.checkLowerListLength(n, elemSize)
+                    }
+                    val rawWireSize = fixedUnconstrainedWireSize(elem)
+                    if (rawWireSize > 0) {
+                        val total = n.toLong() * rawWireSize
+                        require(total <= CanonicalAbi.MAX_LIST_BYTE_LENGTH) {
+                            "List of $total bytes exceeds the Canonical ABI limit"
+                        }
+                        require(total <= r.remaining.toLong()) {
+                            "WIT value ends early: need $total bytes, ${r.remaining} left"
+                        }
+                        r.region(total.toInt()) { _, _ -> }
+                    } else if (rawWireSize < 0) {
+                        repeat(n) { validate(elem, r) }
+                    }
+                }
+                is WitType.Record -> t.fields.forEach { validate(it.second, r) }
+                is WitType.Tuple -> t.types.forEach { validate(it, r) }
+                is WitType.Flags -> {
+                    val n = t.names.size
+                    when {
+                        n == 0 -> Unit
+                        n <= 8 -> {
+                            val raw = r.byte().toInt() and 0xFF
+                            require(n == 8 || (raw ushr n) == 0) {
+                                "Flags value sets bits beyond the $n declared flags"
+                            }
+                        }
+                        n <= 16 -> {
+                            val raw = r.short().toInt() and 0xFFFF
+                            require(n == 16 || (raw ushr n) == 0) {
+                                "Flags value sets bits beyond the $n declared flags"
+                            }
+                        }
+                        else -> {
+                            val words = (n + 31) / 32
+                            var last = 0
+                            repeat(words) { last = r.int() }
+                            val rest = n % 32
+                            require(rest == 0 || (last ushr rest) == 0) {
+                                "Flags value sets bits beyond the $n declared flags"
+                            }
+                        }
+                    }
+                }
+                is WitType.Variant -> {
+                    val index = when (CanonicalAbi.discriminantSize(t.cases.size)) {
+                        1 -> r.byte().toInt() and 0xFF
+                        2 -> r.short().toInt() and 0xFFFF
+                        else -> r.int()
+                    }
+                    require(index in t.cases.indices) {
+                        "Discriminant ${unsigned(index)} out of range for ${t.cases.size} cases"
+                    }
+                    t.cases[index].second?.let { validate(it, r) }
+                }
+                is WitType.Unsupported -> CanonicalAbi.unsupported(t)
+                else -> r.int()
+            }
         }
 
         /** Fixed byte width of [t] in the binary format (ADR-0015), or `-1` when variable-width. */
@@ -1789,7 +2186,12 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         override fun write(vs: CopiedValues) {
             if (element != null) {
                 val lowerer = Lowerer(TransferContext(opts, inst, null, vs.objects), WitReader(vs.bytes))
-                for (k in 0 until vs.count) lowerer.store(element, ptr + k * size)
+                try {
+                    for (k in 0 until vs.count) lowerer.store(element, ptr + k * size)
+                } catch (e: IllegalArgumentException) {
+                    if (vs.fromHost) throw HostValueException(e)
+                    throw e
+                }
                 ptr += vs.count * size
             }
             progress += vs.count
