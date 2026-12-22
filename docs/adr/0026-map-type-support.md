@@ -1,6 +1,6 @@
 # 0026. Component Model の `map<K, V>` 型サポート設計
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-22
 * 関連: [ADR-0006](0006-type-mapping.md)、[ADR-0007](0007-canonical-abi-validation.md)、[ADR-0010](0010-wasmtime-lts.md)、[ADR-0014](0014-interface-mappings.md)、[ADR-0015](0015-binary-value-boundary.md)、[ADR-0016](0016-typed-bridge-from-wit-json.md)、[ADR-0017](0017-component-model-conformance-suite.md)、[ADR-0018](0018-async-abi-on-chicory.md)、[ADR-0019](0019-suspending-async-boundary.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0024](0024-default-backend-and-chicory-role.md)、[ADR-0025](0025-async-aot-wire-layer-r8-stripping.md)、Issue #30、Issue #71、Issue #313
 
