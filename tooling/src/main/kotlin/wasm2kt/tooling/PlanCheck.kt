@@ -100,6 +100,9 @@ object PlanCheck {
             hasAsyncOptionOrCallback = hasAsyncOptionOrCallback,
             hasAsyncExport = hasAsyncExport,
             hasExtractCallback = hasExtractCallback,
+            hasStreamTables = plan.array("streamTables").isNotEmpty(),
+            hasFutureTables = plan.array("futureTables").isNotEmpty(),
+            hasErrorContextTables = plan.array("errorContextTables").isNotEmpty(),
         )
     }
 

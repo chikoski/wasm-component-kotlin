@@ -35,10 +35,16 @@ object PlanAsyncRules {
         hasAsyncOptionOrCallback: Boolean,
         hasAsyncExport: Boolean,
         hasExtractCallback: Boolean,
+        hasStreamTables: Boolean = false,
+        hasFutureTables: Boolean = false,
+        hasErrorContextTables: Boolean = false,
     ): Boolean =
         hasAsyncOptionOrCallback ||
             hasAsyncExport ||
             hasExtractCallback ||
+            hasStreamTables ||
+            hasFutureTables ||
+            hasErrorContextTables ||
             trampolineKinds.any(::isAsyncTrampolineKind)
 }
 

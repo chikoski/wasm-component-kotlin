@@ -221,24 +221,62 @@ fn async_features() -> WasmFeatures {
 }
 
 /// Whether the component, or one nested in it, uses the async ABI: an async lift or lower, an async
-/// built-in (`task.return`, `stream.new`, ...), or an `async` function type.
+/// built-in (`task.return`, `stream.new`, ...), an `async` function type, or any `stream`, `future`,
+/// or `error-context` type.
 fn uses_async(component_bytes: &[u8]) -> Result<bool> {
     use wasmtime_environ::wasmparser::{
-        CanonicalFunction, CanonicalOption, ComponentType, ComponentTypeDeclaration, InstanceTypeDeclaration, Parser, Payload,
+        CanonicalFunction, CanonicalOption, ComponentDefinedType, ComponentType, ComponentTypeDeclaration,
+        ComponentTypeRef, ComponentValType, InstanceTypeDeclaration, Parser, Payload, PrimitiveValType,
     };
     let async_options = |options: &[CanonicalOption]| options.iter().any(|o| matches!(o, CanonicalOption::Async | CanonicalOption::Callback(_)));
+    fn async_val_type(t: &ComponentValType) -> bool {
+        matches!(t, ComponentValType::Primitive(PrimitiveValType::ErrorContext))
+    }
+    fn async_defined_type(t: &ComponentDefinedType) -> bool {
+        match t {
+            ComponentDefinedType::Primitive(PrimitiveValType::ErrorContext)
+            | ComponentDefinedType::Stream(_)
+            | ComponentDefinedType::Future(_) => true,
+            ComponentDefinedType::Record(fields) => fields.iter().any(|(_, t)| async_val_type(t)),
+            ComponentDefinedType::Variant(cases) => cases.iter().any(|c| c.ty.as_ref().is_some_and(async_val_type)),
+            ComponentDefinedType::List(t)
+            | ComponentDefinedType::FixedLengthList(t, _)
+            | ComponentDefinedType::Option(t) => async_val_type(t),
+            ComponentDefinedType::Map(k, v) => async_val_type(k) || async_val_type(v),
+            ComponentDefinedType::Tuple(tys) => tys.iter().any(async_val_type),
+            ComponentDefinedType::Result { ok, err } => {
+                ok.as_ref().is_some_and(async_val_type) || err.as_ref().is_some_and(async_val_type)
+            }
+            ComponentDefinedType::Primitive(_)
+            | ComponentDefinedType::Flags(_)
+            | ComponentDefinedType::Enum(_)
+            | ComponentDefinedType::Own(_)
+            | ComponentDefinedType::Borrow(_) => false,
+        }
+    }
+    fn async_type_ref(t: &ComponentTypeRef) -> bool {
+        matches!(t, ComponentTypeRef::Value(v) if async_val_type(v))
+    }
     fn async_type(t: &ComponentType) -> bool {
         match t {
-            ComponentType::Func(f) => f.async_,
+            ComponentType::Defined(d) => async_defined_type(d),
+            ComponentType::Func(f) => {
+                f.async_
+                    || f.params.iter().any(|(_, t)| async_val_type(t))
+                    || f.result.as_ref().is_some_and(async_val_type)
+            }
             ComponentType::Component(decls) => decls.iter().any(|d| match d {
                 ComponentTypeDeclaration::Type(t) => async_type(t),
+                ComponentTypeDeclaration::Export { ty, .. } => async_type_ref(ty),
+                ComponentTypeDeclaration::Import(imp) => async_type_ref(&imp.ty),
                 _ => false,
             }),
             ComponentType::Instance(decls) => decls.iter().any(|d| match d {
                 InstanceTypeDeclaration::Type(t) => async_type(t),
+                InstanceTypeDeclaration::Export { ty, .. } => async_type_ref(ty),
                 _ => false,
             }),
-            _ => false,
+            ComponentType::Resource { .. } => false,
         }
     }
     for payload in Parser::new(0).parse_all(component_bytes) {
@@ -258,6 +296,20 @@ fn uses_async(component_bytes: &[u8]) -> Result<bool> {
             Payload::ComponentTypeSection(reader) => {
                 for t in reader {
                     if async_type(&t?) {
+                        return Ok(true);
+                    }
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                for imp in reader {
+                    if async_type_ref(&imp?.ty) {
+                        return Ok(true);
+                    }
+                }
+            }
+            Payload::ComponentExportSection(reader) => {
+                for exp in reader {
+                    if exp?.ty.as_ref().is_some_and(async_type_ref) {
                         return Ok(true);
                     }
                 }
@@ -960,6 +1012,155 @@ mod tests {
         // type 0: resource (rep i32); type 1: own<0>
         let direct_own = component_with_types_and_task_return(&[&[0x3f, 0x7f, 0x00], &[0x69, 0x00]], 1);
         assert!(decompose(&direct_own).is_ok());
+    }
+
+    #[test]
+    fn uses_async_detects_stream_future_and_error_context_types_in_sync_components() {
+        fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+            out.push(id);
+            let mut n = payload.len();
+            loop {
+                let b = (n & 0x7f) as u8;
+                n >>= 7;
+                out.push(if n == 0 { b } else { b | 0x80 });
+                if n == 0 {
+                    break;
+                }
+            }
+            out.extend_from_slice(payload);
+        }
+
+        fn component_with_types(type_entries: &[&[u8]]) -> Vec<u8> {
+            let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+            let mut type_sec = vec![type_entries.len() as u8];
+            for entry in type_entries {
+                type_sec.extend_from_slice(entry);
+            }
+            push_section(&mut out, 7, &type_sec);
+            out
+        }
+
+        // Pure sync types remain non-async.
+        let sync_cases: [(&str, &[&[u8]]); 5] = [
+            ("sync func u32 -> u32", &[&[0x40, 0x01, 0x01, b'x', 0x79, 0x00, 0x79]]),
+            ("sync record", &[&[0x72, 0x01, 0x01, b'a', 0x79]]),
+            ("sync variant", &[&[0x71, 0x01, 0x01, b'c', 0x01, 0x79, 0x00]]),
+            ("sync resource + own + borrow", &[&[0x3f, 0x7f, 0x00], &[0x69, 0x00], &[0x68, 0x00]]),
+            ("sync instance type", &[&[0x42, 0x01, 0x01, 0x40, 0x00, 0x01, 0x00]]),
+        ];
+        for (label, entries) in sync_cases {
+            assert!(!uses_async(&component_with_types(entries)).unwrap(), "{label} should be sync");
+        }
+
+        // Async handle types (direct and nested) make uses_async return true even without async functions or built-ins.
+        let async_cases: &[(&str, &[&[u8]])] = &[
+            ("stream<u32>", &[&[0x66, 0x01, 0x79]]),
+            ("bare stream", &[&[0x66, 0x00]]),
+            ("future<u32>", &[&[0x65, 0x01, 0x79]]),
+            ("bare future", &[&[0x65, 0x00]]),
+            ("error-context defined", &[&[0x64]]),
+            ("sync func param error-context", &[&[0x40, 0x01, 0x01, b'e', 0x64, 0x01, 0x00]]),
+            ("sync func result error-context", &[&[0x40, 0x00, 0x00, 0x64]]),
+            ("record with error-context", &[&[0x72, 0x01, 0x01, b'e', 0x64]]),
+            ("variant with error-context", &[&[0x71, 0x01, 0x01, b'e', 0x01, 0x64, 0x00]]),
+            ("list<error-context>", &[&[0x70, 0x64]]),
+            ("fixed-length-list<error-context, 2>", &[&[0x67, 0x64, 0x02]]),
+            ("map<string, error-context>", &[&[0x63, 0x73, 0x64]]),
+            ("map<error-context, u32>", &[&[0x63, 0x64, 0x79]]),
+            ("tuple<u32, error-context>", &[&[0x6f, 0x02, 0x79, 0x64]]),
+            ("option<error-context>", &[&[0x6b, 0x64]]),
+            ("result<error-context>", &[&[0x6a, 0x01, 0x64, 0x00]]),
+            ("result<_, error-context>", &[&[0x6a, 0x00, 0x01, 0x64]]),
+            ("record wrapping stream<u32>", &[&[0x66, 0x01, 0x79], &[0x72, 0x01, 0x01, b's', 0x00]]),
+            ("option wrapping future<u32>", &[&[0x65, 0x01, 0x79], &[0x6b, 0x00]]),
+            ("component type declaring stream<u32>", &[&[0x41, 0x01, 0x01, 0x66, 0x01, 0x79]]),
+            ("instance type declaring future<u32>", &[&[0x42, 0x01, 0x01, 0x65, 0x01, 0x79]]),
+            // ComponentTypeDeclaration::Export { name: "e", ty: Value(Primitive(ErrorContext)) }
+            ("component type exporting error-context value", &[&[0x41, 0x01, 0x04, 0x00, 0x01, b'e', 0x02, 0x64]]),
+            // ComponentTypeDeclaration::Import { name: "e", ty: Value(Primitive(ErrorContext)) }
+            ("component type importing error-context value", &[&[0x41, 0x01, 0x03, 0x00, 0x01, b'e', 0x02, 0x64]]),
+            // InstanceTypeDeclaration::Export { name: "e", ty: Value(Primitive(ErrorContext)) }
+            ("instance type exporting error-context value", &[&[0x42, 0x01, 0x04, 0x00, 0x01, b'e', 0x02, 0x64]]),
+        ];
+        for (label, entries) in async_cases {
+            assert!(uses_async(&component_with_types(entries)).unwrap(), "{label} should require async ABI");
+        }
+
+        // Nested child component (section 4) with a stream type also triggers uses_async.
+        let child = component_with_types(&[&[0x66, 0x01, 0x79]]);
+        let mut parent_with_child = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        push_section(&mut parent_with_child, 4, &child);
+        assert!(uses_async(&parent_with_child).unwrap(), "nested child component stream should require async ABI");
+
+        // Top-level component import of an error-context value (section 10) triggers uses_async.
+        let mut import_err_ctx = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        push_section(&mut import_err_ctx, 10, &[0x01, 0x00, 0x01, b'e', 0x02, 0x64]);
+        assert!(uses_async(&import_err_ctx).unwrap(), "component value import of error-context should require async ABI");
+
+        // Full valid sync-only component exporting pass-stream(s: stream<u32>) -> stream<u32>
+        // and pass-future(f: future<u32>) -> future<u32>, with no async lift/lower or async built-ins.
+        let mut sync_passthrough = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        // Core module exporting (func (export "id") (param i32) (result i32) (local.get 0)).
+        let core_mod: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            // type section: 1 func (i32) -> i32
+            0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+            // func section: 1 func of type 0
+            0x03, 0x02, 0x01, 0x00,
+            // export section: "id" -> func 0
+            0x07, 0x06, 0x01, 0x02, b'i', b'd', 0x00, 0x00,
+            // code section: local.get 0; end
+            0x0a, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00, 0x0b,
+        ];
+        push_section(&mut sync_passthrough, 1, core_mod);
+        // Core instance 0 = instantiate core module 0.
+        push_section(&mut sync_passthrough, 2, &[0x01, 0x00, 0x00, 0x00]);
+        // Alias core export func "id" from core instance 0 -> core func 0.
+        push_section(&mut sync_passthrough, 6, &[0x01, 0x00, 0x00, 0x01, 0x00, 0x02, b'i', b'd']);
+        // Component types:
+        //   0: stream<u32>
+        //   1: future<u32>
+        //   2: sync func(s: type 0) -> type 0
+        //   3: sync func(f: type 1) -> type 1
+        push_section(
+            &mut sync_passthrough,
+            7,
+            &[
+                0x04,
+                0x66, 0x01, 0x79,
+                0x65, 0x01, 0x79,
+                0x40, 0x01, 0x01, b's', 0x00, 0x00, 0x00,
+                0x40, 0x01, 0x01, b'f', 0x01, 0x00, 0x01,
+            ],
+        );
+        // Canonical section: 2 sync lifts (no options).
+        push_section(
+            &mut sync_passthrough,
+            8,
+            &[
+                0x02,
+                0x00, 0x00, 0x00, 0x00, 0x02,
+                0x00, 0x00, 0x00, 0x00, 0x03,
+            ],
+        );
+        // Export section: "pass-stream" -> func 0, "pass-future" -> func 1.
+        push_section(
+            &mut sync_passthrough,
+            11,
+            &[
+                0x02,
+                0x00, 0x0b, b'p', b'a', b's', b's', b'-', b's', b't', b'r', b'e', b'a', b'm', 0x01, 0x00, 0x00,
+                0x00, 0x0b, b'p', b'a', b's', b's', b'-', b'f', b'u', b't', b'u', b'r', b'e', 0x01, 0x01, 0x00,
+            ],
+        );
+
+        assert!(uses_async(&sync_passthrough).unwrap());
+        let (plan, _) = decompose(&sync_passthrough).unwrap();
+        assert_eq!(plan["trampolines"].as_array().unwrap().len(), 0);
+        assert_eq!(plan["streamTables"].as_array().unwrap().len(), 1);
+        assert_eq!(plan["futureTables"].as_array().unwrap().len(), 1);
+        assert!(plan["exports"].as_array().unwrap().iter().all(|e| e["type"]["async"] == false));
+        assert!(wit_json(&sync_passthrough).is_ok());
     }
 }
 

@@ -747,4 +747,174 @@ class AotComponentBuildTest {
         val nextMember = Regex("""\n\s*(?:override|private)\s+fun\s+""").find(source, start + 1)
         return if (nextMember != null) source.substring(start, nextMember.range.first) else source.substring(start)
     }
+
+    @Test
+    fun `sync-only component with stream and future exports is classified as async and runs on Chicory and AOT`(@TempDir dir: Path) {
+        val wasmBytes = syncStreamFuturePassthroughComponent()
+        val wasmFile = dir.resolve("sync-transmit.wasm")
+        Files.write(wasmFile, wasmBytes)
+
+        val decomposed = dir.resolve("decomposed")
+        wasm2kt.tooling.Decomposer.decompose(wasmFile, decomposed)
+
+        assertEquals(emptyList(), PlanCheck.unsupportedFeatures(decomposed))
+        assertTrue(PlanCheck.usesAsync(decomposed), "PlanCheck.usesAsync must be true for sync-only stream/future component")
+
+        val planJson = Files.readString(decomposed.resolve("plan.json"))
+        val chicoryPlan = ComponentPlan.parse(planJson)
+        val buildPlan = BuildPlan.fromDirectory(decomposed)
+        assertTrue(chicoryPlan.usesAsync, "ComponentPlan.usesAsync must be true")
+        assertTrue(buildPlan.usesAsync, "BuildPlan.usesAsync must be true")
+        assertTrue(buildPlan.trampolines.isEmpty(), "Expected no trampolines, got ${buildPlan.trampolines}")
+        assertTrue(buildPlan.exports.all { !it.type.async }, "All exports should be synchronous")
+        assertEquals(1, buildPlan.streamTables.size)
+        assertEquals(1, buildPlan.futureTables.size)
+
+        // Verify Chicory backend handles sync-only stream/future exports through AsyncAbi cleanly.
+        wasm2kt.runtime.chicory.ChicoryComponent.fromDirectory(decomposed).instantiate(null).use { backend ->
+            val streamBytes = WitWriter().apply { int(10); int(20); int(30) }.toByteArray()
+            val inStream = backend.newStream(streamBytes, 3)
+            val outStream = backend.invoke(backend.resolve("pass-stream"), WitWriter().apply { int(inStream) }.toReader()).int()
+            val received = mutableListOf<Int>()
+            while (true) {
+                val chunk = backend.readStream(outStream, 2) ?: break
+                repeat(chunk.length()) { received += chunk.int() }
+                chunk.requireEnd()
+            }
+            assertEquals(listOf(10, 20, 30), received)
+
+            val inFuture = backend.newFuture(WitWriter().apply { int(42) }.toByteArray())
+            val outFuture = backend.invoke(backend.resolve("pass-future"), WitWriter().apply { int(inFuture) }.toReader()).int()
+            val futureVal = backend.readFuture(outFuture)!!.int()
+            assertEquals(42, futureVal)
+        }
+
+        // Verify AOT backend routes through shared AsyncAbi (not DirectAotComponentEmitter) and executes World DSL cleanly.
+        val aotOut = AotComponentBuild.run(
+            component = wasmFile,
+            componentName = "sync-transmit",
+            packageName = "com.example.aot.synctransmit",
+            workDir = dir.resolve("aot"),
+        )
+        val harness = dir.resolve("SyncTransmitHarness.kt")
+        Files.writeString(
+            harness,
+            """
+            package harness
+
+            import com.example.aot.synctransmit.SyncTransmitComponent
+            import com.example.aot.synctransmit.passFuture
+            import com.example.aot.synctransmit.passStream
+            import com.example.aot.synctransmit.withSession
+            import kotlinx.coroutines.CompletableDeferred
+            import kotlinx.coroutines.flow.flowOf
+            import kotlinx.coroutines.flow.toList
+            import kotlinx.coroutines.runBlocking
+
+            fun run(): String = withSession(SyncTransmitComponent) {
+                runBlocking {
+                    val items = passStream(flowOf(10u, 20u, 30u)).toList()
+                    val value = passFuture(CompletableDeferred(42u)).await()
+                    "stream=${'$'}items,future=${'$'}value"
+                }
+            }
+            """.trimIndent(),
+        )
+        val compiledOut = dir.resolve("compiled-aot")
+        val ktFiles = walkFiles(aotOut.kotlinDir).filter { it.name.endsWith(".kt") } + listOf(harness)
+        compileKotlin(ktFiles, aotOut.classesDir, compiledOut)
+        val urls = arrayOf(
+            compiledOut.toUri().toURL(),
+            aotOut.classesDir.toUri().toURL(),
+            aotOut.resourcesDir.toUri().toURL(),
+        )
+        val result = URLClassLoader(urls, javaClass.classLoader).use { loader ->
+            loader.loadClass("harness.SyncTransmitHarnessKt").getDeclaredMethod("run").invoke(null) as String
+        }
+        assertEquals("stream=[10, 20, 30],future=42", result)
+    }
+
+    @Test
+    fun `ComponentPlan, BuildPlan, and PlanCheck classify errorContextTables-only plan as async`(@TempDir dir: Path) {
+        val basePlan = Files.readString(componentsDir.resolve("arithmetic/plan.json"))
+        assertTrue(!ComponentPlan.parse(basePlan).usesAsync)
+        assertTrue(!BuildPlan.parse(basePlan).usesAsync)
+
+        val errCtxPlan = basePlan.replace(
+            "\"errorContextTables\": []",
+            "\"errorContextTables\": [{ \"index\": 0, \"instance\": 0 }]",
+        )
+        assertTrue(basePlan != errCtxPlan)
+        val planDir = dir.resolve("err-ctx")
+        Files.createDirectories(planDir)
+        Files.writeString(planDir.resolve("plan.json"), errCtxPlan)
+
+        assertTrue(ComponentPlan.parse(errCtxPlan).usesAsync)
+        assertTrue(BuildPlan.parse(errCtxPlan).usesAsync)
+        assertTrue(PlanCheck.usesAsync(planDir))
+    }
+
+    private fun syncStreamFuturePassthroughComponent(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        fun pushSection(id: Int, payload: ByteArray) {
+            out.write(id)
+            var n = payload.size
+            while (true) {
+                val b = n and 0x7f
+                n = n ushr 7
+                out.write(if (n == 0) b else b or 0x80)
+                if (n == 0) break
+            }
+            out.write(payload)
+        }
+        fun bytes(vararg values: Int): ByteArray = ByteArray(values.size) { values[it].toByte() }
+
+        // Component header
+        out.write(bytes(0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00))
+        // Core module exporting (func (export "id") (param i32) (result i32) (local.get 0))
+        pushSection(
+            1,
+            bytes(
+                0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+                0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+                0x03, 0x02, 0x01, 0x00,
+                0x07, 0x06, 0x01, 0x02, 'i'.code, 'd'.code, 0x00, 0x00,
+                0x0a, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00, 0x0b,
+            ),
+        )
+        // Core instance 0 = instantiate module 0
+        pushSection(2, bytes(0x01, 0x00, 0x00, 0x00))
+        // Alias core export func "id" from core instance 0 -> core func 0
+        pushSection(6, bytes(0x01, 0x00, 0x00, 0x01, 0x00, 0x02, 'i'.code, 'd'.code))
+        // Types: 0 = stream<u32>, 1 = future<u32>, 2 = sync func(s: 0) -> 0, 3 = sync func(f: 1) -> 1
+        pushSection(
+            7,
+            bytes(
+                0x04,
+                0x66, 0x01, 0x79,
+                0x65, 0x01, 0x79,
+                0x40, 0x01, 0x01, 's'.code, 0x00, 0x00, 0x00,
+                0x40, 0x01, 0x01, 'f'.code, 0x01, 0x00, 0x01,
+            ),
+        )
+        // Canonical section: 2 sync lifts (no options)
+        pushSection(
+            8,
+            bytes(
+                0x02,
+                0x00, 0x00, 0x00, 0x00, 0x02,
+                0x00, 0x00, 0x00, 0x00, 0x03,
+            ),
+        )
+        // Export section: "pass-stream" -> func 0, "pass-future" -> func 1
+        pushSection(
+            11,
+            bytes(
+                0x02,
+                0x00, 0x0b, 'p'.code, 'a'.code, 's'.code, 's'.code, '-'.code, 's'.code, 't'.code, 'r'.code, 'e'.code, 'a'.code, 'm'.code, 0x01, 0x00, 0x00,
+                0x00, 0x0b, 'p'.code, 'a'.code, 's'.code, 's'.code, '-'.code, 'f'.code, 'u'.code, 't'.code, 'u'.code, 'r'.code, 'e'.code, 0x01, 0x01, 0x00,
+            ),
+        )
+        return out.toByteArray()
+    }
 }

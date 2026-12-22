@@ -45,6 +45,9 @@ class BuildPlan internal constructor(
             hasAsyncOptionOrCallback = options.values.any { it.async || it.callback != null },
             hasAsyncExport = exports.any { it.type.async },
             hasExtractCallback = initializers.any { it is BuildInitializer.ExtractCallback },
+            hasStreamTables = streamTables.isNotEmpty(),
+            hasFutureTables = futureTables.isNotEmpty(),
+            hasErrorContextTables = errorContextTables.isNotEmpty(),
         )
     }
 
