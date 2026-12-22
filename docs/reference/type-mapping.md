@@ -3,7 +3,7 @@
 > [English](../en/reference/type-mapping.md)
 
 このドキュメントでは、`wasm2kt` が WIT（WebAssembly Interface Type）の各要素をどのように Kotlin コードへ変換するかを定義します。
-決定の経緯は [ADR-0006](../adr/0006-type-mapping.md)、[ADR-0011](../adr/0011-qualified-interface-keys.md)、[ADR-0012](../adr/0012-world-at-package-top-level.md) にあります。
+決定の経緯は [ADR-0006](../adr/0006-type-mapping.md)、[ADR-0011](../adr/0011-qualified-interface-keys.md)、[ADR-0012](../adr/0012-world-at-package-top-level.md)、および [ADR-0026](../adr/0026-map-type-support.md) にあります。
 
 ## 対応表（早見表）
 
@@ -18,6 +18,7 @@
 | `string` | `String` |
 | `list<u8>` | `ByteArray` |
 | `list<T>` | `List<T>` |
+| `map<K, V>` | `Map<K, V>`。リフト時は `LinkedHashMap` で生成され、重複キーは後勝ちになります。[ADR-0026](../adr/0026-map-type-support.md) を参照してください |
 | `option<T>` | `T?` |
 | `option<T>`（`T` が null を取りうる。例: `option<option<U>>`） | `WitOption<T>`（例: `WitOption<U?>`） |
 | `result<T, E>` | `WitResult<T, E>`（`getOrThrow()` / `getOrNull()` / `errorOrNull()` / `fold` / `map` …） |
@@ -243,7 +244,15 @@ sealed interface WitResult<out T, out E> {
 | `map { }` / `mapError { }` / `fold({ }, { })` | 値の変換と分岐 |
 | `isOk` / `isErr` | 判定 |
 
-### 3.7 `tuple<T0, T1, ...>` と `type` エイリアス
+### 3.7 `map<K, V>` → `Map<K, V>`
+
+`map<K, V>` は Kotlin 標準の `kotlin.collections.Map<K, V>` へマッピングされます。リフト時の実体は `java.util.LinkedHashMap<K, V>` であり、重複するキーが含まれていた場合は最初の出現位置を保ちつつ後の値で上書きします。
+
+キー型 `K` に指定できるのは `bool`、`s8`、`u8`、`s16`、`u16`、`s32`、`u32`、`s64`、`u64`、`char`、`string` の 11 種類のプリミティブ型とそれらの型エイリアスに限られます。値型 `V` には `own`、`borrow`、`stream`、`future`、`error-context` のハンドル型を含められません。
+
+`map<K, list<u8>>` をフィールドに含む `record` や `variant` では、`Map` の値に含まれる `ByteArray` が参照比較になります。また Wasmtime の型付きブリッジは内部で Rust の `std::collections::HashMap<K, V>` を使うため、要素の反復順序は保証されません。詳細は [ADR-0026](../adr/0026-map-type-support.md) にまとめています。
+
+### 3.8 `tuple<T0, T1, ...>` と `type` エイリアス
 
 * **タプル**: 要素数に応じて `data class Tuple2<out T0, out T1>(val f0: T0, val f1: T1)` などが生成されます
 * **型エイリアス**: `type user-id = u64` は `typealias UserId = ULong` として出力されます

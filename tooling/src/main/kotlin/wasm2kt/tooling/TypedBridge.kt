@@ -316,6 +316,7 @@ private class RustComponent(private val component: TypedBridge.Component) {
                 is WitTypeDefKind.OptionType -> visit(kind.type)
                 is WitTypeDefKind.ResultType -> { visit(kind.ok); visit(kind.err) }
                 is WitTypeDefKind.ListType -> visit(kind.type)
+                is WitTypeDefKind.MapType -> { visit(kind.key); visit(kind.value) }
                 is WitTypeDefKind.Tuple -> kind.types.forEach(::visit)
                 is WitTypeDefKind.Record -> kind.fields.forEach { visit(it.type) }
                 is WitTypeDefKind.Variant -> kind.cases.forEach { visit(it.type) }
@@ -567,6 +568,7 @@ private class RustComponent(private val component: TypedBridge.Component) {
                     }
                 }
                 is WitTypeDefKind.ListType,
+                is WitTypeDefKind.MapType,
                 is WitTypeDefKind.Handle,
                 is WitTypeDefKind.Resource,
                 is WitTypeDefKind.FutureType,
@@ -619,10 +621,54 @@ private class RustComponent(private val component: TypedBridge.Component) {
         else -> throw Unsupported("type $name")
     }
 
+    private val validMapKeyPrims = setOf(
+        "bool", "s8", "u8", "s16", "u16", "s32", "u32", "s64", "u64", "char", "string",
+    )
+
+    private fun containsHandle(ref: WitTypeRef, visited: MutableSet<Int> = mutableSetOf()): Boolean = when (ref) {
+        is WitTypeRef.Primitive -> ref.name == "error-context"
+        is WitTypeRef.Id -> if (!visited.add(ref.index)) false else {
+            val def = resolve.types.getOrNull(ref.index)
+                ?: throw IllegalArgumentException("Invalid WIT type index: ${ref.index}")
+            when (val kind = def.kind) {
+            is WitTypeDefKind.Handle,
+            is WitTypeDefKind.Resource,
+            is WitTypeDefKind.FutureType,
+            is WitTypeDefKind.StreamType,
+            -> true
+            is WitTypeDefKind.TypeAlias -> containsHandle(kind.type, visited)
+            is WitTypeDefKind.OptionType -> containsHandle(kind.type, visited)
+            is WitTypeDefKind.ListType -> containsHandle(kind.type, visited)
+            is WitTypeDefKind.MapType -> containsHandle(kind.key, visited) || containsHandle(kind.value, visited)
+            is WitTypeDefKind.ResultType ->
+                (kind.ok?.let { containsHandle(it, visited) } ?: false) ||
+                    (kind.err?.let { containsHandle(it, visited) } ?: false)
+            is WitTypeDefKind.Tuple -> kind.types.any { containsHandle(it, visited) }
+            is WitTypeDefKind.Record -> kind.fields.any { containsHandle(it.type, visited) }
+            is WitTypeDefKind.Variant -> kind.cases.any { c -> c.type?.let { containsHandle(it, visited) } ?: false }
+            is WitTypeDefKind.Enum, is WitTypeDefKind.Flags -> false
+            }
+        }
+    }
+
+    private fun validateMapType(key: WitTypeRef, value: WitTypeRef) {
+        val k = resolveAlias(key)
+        if (k !is WitTypeRef.Primitive || k.name !in validMapKeyPrims) {
+            throw IllegalArgumentException("Invalid map key type: $k")
+        }
+        if (containsHandle(value)) {
+            throw IllegalArgumentException("Map value type cannot contain a handle")
+        }
+    }
+
     private fun rustType(ref: WitTypeRef): String = when (val r = resolveAlias(ref)) {
         is WitTypeRef.Primitive -> primitive(r.name)
         is WitTypeRef.Id -> when (val kind = resolve.types[r.index].kind) {
             is WitTypeDefKind.ListType -> "Vec<${rustType(kind.type)}>"
+            is WitTypeDefKind.MapType -> {
+                validateMapType(kind.key, kind.value)
+                "std::collections::HashMap<${rustType(kind.key)}, ${rustType(kind.value)}>"
+            }
             is WitTypeDefKind.OptionType -> "Option<${rustType(kind.type)}>"
             is WitTypeDefKind.ResultType -> "Result<${kind.ok?.let { rustType(it) } ?: "()"}, ${kind.err?.let { rustType(it) } ?: "()"}>"
             is WitTypeDefKind.Tuple -> {
@@ -691,6 +737,15 @@ private class RustComponent(private val component: TypedBridge.Component) {
                     "{ let n = read_list_len(r, $minSize)?; let mut $v = Vec::with_capacity(n); for _ in 0..n { $v.push(${read(kind.type, c)}); } $v }"
                 }
             }
+            is WitTypeDefKind.MapType -> {
+                validateMapType(kind.key, kind.value)
+                val v = c.next()
+                val kVar = c.next()
+                val vVar = c.next()
+                val minSize = (minEncodedByteSize(kind.key).toLong() + minEncodedByteSize(kind.value).toLong())
+                    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                "{ let n = read_list_len(r, $minSize)?; let mut $v = std::collections::HashMap::with_capacity(n); for _ in 0..n { let $kVar = ${read(kind.key, c)}; let $vVar = ${read(kind.value, c)}; $v.insert($kVar, $vVar); } $v }"
+            }
             is WitTypeDefKind.OptionType -> "if read_tag(r, \"option\")? { Some(${read(kind.type, c)}) } else { None }"
             is WitTypeDefKind.ResultType ->
                 "if read_tag(r, \"result\")? { Err(${kind.err?.let { read(it, c) } ?: "()"}) } else { Ok(${kind.ok?.let { read(it, c) } ?: "()"}) }"
@@ -729,6 +784,12 @@ private class RustComponent(private val component: TypedBridge.Component) {
                     val v = c.next()
                     "write_len(w, ($value).len())?; for $v in ($value).iter() { ${write(kind.type, v, c)} }"
                 }
+            }
+            is WitTypeDefKind.MapType -> {
+                validateMapType(kind.key, kind.value)
+                val kVar = c.next()
+                val vVar = c.next()
+                "write_len(w, ($value).len())?; for ($kVar, $vVar) in ($value).iter() { ${write(kind.key, kVar, c)} ${write(kind.value, vVar, c)} }"
             }
             is WitTypeDefKind.OptionType -> {
                 val v = c.next()

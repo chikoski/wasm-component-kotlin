@@ -11,7 +11,7 @@ WIT・Canonical ABI・Component Model の各機能について、バックエン
 | プリミティブ | `bool`, `s8`〜`s64`, `u8`〜`u64`, `f32`, `f64`, `char`, `string` | 対応 | 対応 | 文字列は UTF-8 / UTF-16 / Latin1+UTF-16 に対応。NaN は正規化（[ADR-0007](../adr/0007-canonical-abi-validation.md)） |
 | 複合型 | `record`, `variant`, `enum`, `flags`（32 個以下）, `tuple`, `list<T>`, `option<T>`, `result<T, E>` | 対応 | 対応 | ネストした `option<option<T>>` も対応 |
 | フラグ | 33 個以上の `flags` | — | — | `wasm-tools` 1.258 自体が仕様により拒否 |
-| マップ | `map<K, V>` | 未対応 | 未対応 | 対応可否を [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) で検討中 |
+| マップ | `map<K, V>` | 対応 | 対応 | Kotlin では `Map<K, V>` へ写像。キーは 11 種のプリミティブ型、値はハンドルを含まない型に制限（[#71](https://github.com/chikoski/wasm-component-kotlin/issues/71)、[ADR-0026](../adr/0026-map-type-support.md)） |
 | 関数・interface | トップレベル関数、import / export interface、同一短名 interface（`example:http/types` と `example:fs/types`） | 対応 | 対応 | 完全修飾名で識別（[ADR-0011](../adr/0011-qualified-interface-keys.md)） |
 | 関数・interface | 同一パッケージの複数バージョン（`@0.2.0` と `@0.3.0`）を 1 回の生成で混在 | 未対応 | 未対応 | パッケージ名にバージョンを含めないためエラーになる |
 | ABI | 16 個を超える flat 引数 / 2 個以上の flat 戻り値（メモリ経由）、`cabi_realloc`、`post-return` | 対応 | 対応 | |
@@ -38,4 +38,4 @@ WIT・Canonical ABI・Component Model の各機能について、バックエン
 
 Component Model の公式テストスイートである `values/`、`resources/`、`async/` を `conformance/component-model/` に取り込み、Chicory 側は `ConformanceTest` で、AOT 側は `AotConformanceTest` で実行しています（[ADR-0017](../adr/0017-component-model-conformance-suite.md)、[#30](https://github.com/chikoski/wasm-component-kotlin/issues/30)、[#188](https://github.com/chikoski/wasm-component-kotlin/issues/188)）。
 
-`ConformanceTest` と `AotConformanceTest` の双方で、`values/` と `resources/` は 191 コマンド中 190 コマンド、`async/` は 514 コマンド中 482 コマンドが通過しています。仕様の `nyi.txt` に記載されたファイルは 1 件として数えています。残りの項目は `wasmtime-environ` 48 が同一インスタンスや祖先インスタンスへの再入をトラップにする制約に該当し、`conformance/skip.txt` と `conformance/skip-aot.txt` に同じ基準で記録しています。未対応機能としては `map` 型を扱う [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) が残っています。
+`ConformanceTest` と `AotConformanceTest` の双方で、`values/` と `resources/` は 191 コマンド中 190 コマンド、`async/` は 514 コマンド中 482 コマンドが通過しています。仕様の `nyi.txt` に記載されたファイルは 1 件として数えています。残りの項目は `wasmtime-environ` 48 が同一インスタンスや祖先インスタンスへの再入をトラップにする制約に該当し、`conformance/skip.txt` と `conformance/skip-aot.txt` に同じ基準で記録しています。`map<K, V>` 型は [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) と [ADR-0026](../adr/0026-map-type-support.md) で対応済みです。

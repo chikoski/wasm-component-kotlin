@@ -60,9 +60,9 @@
 
 ビルド時にコンポーネントが `AOT` バックエンド未対応の Core Wasm 機能や命令を含んでいると、コンパイルタスクが `UnsupportedWasmFeatureException` を送出して失敗します。メッセージには対象のコアモジュール番号、関数番号、機能名または命令名に加えて、回避策として `Wasm2KtBackend.CHICORY` への切り替え手順が表示されます。対象コンポーネント、またはプロジェクト全体の `wasm2kt` 拡張ブロックで `backend.set(Wasm2KtBackend.CHICORY)` を指定してください。
 
-### ビルド時に `uses features the Chicory backend does not support yet` と警告が出る
+### ビルド時に `uses features this backend does not support yet` と警告が出る
 
-* **原因**: コンポーネントが Chicory バックエンドの未対応機能（`map<K, V>` などの型、未対応の組み込み関数）を含んでいます（[#39](https://github.com/chikoski/wasm-component-kotlin/issues/39)）
+* **原因**: コンポーネントがバックエンドの未対応機能（`list<T, N>` などの固定長リスト型や未対応の組み込み関数）を含んでいます（[#39](https://github.com/chikoski/wasm-component-kotlin/issues/39)）
 * **対処**: 該当するコード経路を実行時に呼ばなければ動作しますが、呼ぶと例外になります。ビルド時点で失敗させたい場合は `wasm2kt { failOnUnsupportedFeatures.set(true) }` を設定してください
 
 ### ビルド時にメソッドサイズに関する警告が出る

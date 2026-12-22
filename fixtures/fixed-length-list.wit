@@ -1,0 +1,6 @@
+package root:component;
+
+world root {
+  export take: func(xs: list<u32, 2>) -> u32;
+  export answer: func() -> u32;
+}

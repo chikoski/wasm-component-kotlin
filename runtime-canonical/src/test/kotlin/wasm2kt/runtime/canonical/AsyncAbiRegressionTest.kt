@@ -1159,4 +1159,110 @@ class AsyncAbiRegressionTest {
             abi.close()
         }
     }
+
+    @Test
+    fun `AsyncAbi streams transfer MapOf and handle-plus-MapOf records cleanly`() = runBlocking {
+        // 1. stream<map<string, u32>> host -> guest -> host via AsyncAbi buffers
+        run {
+            val mapType = WitType.MapOf(WitType.Str, WitType.U32)
+            var bump = 512
+            val host = FakeHost(
+                streamElement = mapType,
+                reallocFn = { align, size ->
+                    val aligned = (bump + align - 1) / align * align
+                    bump = aligned + size
+                    aligned
+                },
+            )
+            val abi = AsyncAbi(host)
+            val payload = WitWriter().apply {
+                length(2)
+                string("alpha"); int(10)
+                string("beta"); int(20)
+            }.toByteArray()
+            val src = abi.onSession {
+                abi.newHostStream(flow { emit(WitStreamChunk(1, payload)) })
+            }
+            val readSpec = AsyncExportSpec("read-map", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                val h = abi.lowerEndFromHost(0, src, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(h.toLong(), 64L, 1L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(h.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                }
+                // Memory at 64 holds (ptr, len) for the single map element
+                val count = host.mem.readInt(68)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(count.toLong()))
+                LongArray(0)
+            }
+            assertEquals(2, abi.invokeSuspending(readSpec, WitReader(ByteArray(0))).int())
+            abi.close()
+        }
+
+        // 2. stream<record { m: map<string, u32>, h: own<r> }> exercises rewriteToHost & rewriteFromHost across MapOf
+        run {
+            val recType = WitType.Record(
+                listOf(
+                    "m" to WitType.MapOf(WitType.Str, WitType.U32),
+                    "h" to WitType.Own(0),
+                ),
+            )
+            var bump = 512
+            val host = FakeHost(
+                streamElement = recType,
+                reallocFn = { align, size ->
+                    val aligned = (bump + align - 1) / align * align
+                    bump = aligned + size
+                    aligned
+                },
+            )
+            val abi = AsyncAbi(host)
+            val wireItem = WitWriter().apply {
+                length(1)
+                string("k"); int(77)
+                int(42) // host resource handle id
+            }.toByteArray()
+            val src = abi.onSession {
+                abi.newHostStream(flow { emit(WitStreamChunk(1, wireItem)) })
+            }
+            val (outHandle, wrEnd) = abi.onSession {
+                val pair = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
+                val rdEnd = (pair and 0xFFFF_FFFFL).toInt()
+                val wr = (pair ushr 32).toInt()
+                abi.liftEndToHost(0, rdEnd, stream = true) to wr
+            }
+            // Start host reader before guest writes so stream-write transfers directly into HostWritableBuffer.
+            val readJob = launch {
+                val r = assertNotNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+                assertEquals(1, r.length()) // 1 stream element
+                assertEquals(1, r.length()) // map length = 1
+                assertEquals("k", r.string())
+                assertEquals(77, r.int())
+                assertEquals(42, r.int())
+                assertEquals(0, r.remaining)
+                assertNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+            }
+            while (!abi.hasActiveHostRead(outHandle)) {
+                yield()
+            }
+            val relaySpec = AsyncExportSpec("relay-rec", FuncType(emptyList(), emptyList(), async = true), 0) {
+                val hIn = abi.lowerEndFromHost(0, src, stream = true)
+                val rc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-read", table = 0, options = 0), null, longArrayOf(hIn.toLong(), 64L, 1L))!![0].toInt()
+                if (rc == BLOCKED) {
+                    val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(hIn.toLong(), wset.toLong()))
+                    abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0), null, longArrayOf(wset.toLong(), 128L))
+                }
+                val wc = abi.invokeTrampoline(AsyncTrampolineSpec("stream-write", table = 0, options = 0), null, longArrayOf(wrEnd.toLong(), 64L, 1L))!![0].toInt()
+                assertEquals(CopyResult.COMPLETED or (1 shl 4), wc)
+                abi.invokeTrampoline(AsyncTrampolineSpec("stream-drop-writable", table = 0), null, longArrayOf(wrEnd.toLong()))
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
+                LongArray(0)
+            }
+            abi.invokeSuspending(relaySpec, WitReader(ByteArray(0)))
+            readJob.join()
+            abi.close()
+        }
+    }
 }

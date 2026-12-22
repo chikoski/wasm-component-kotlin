@@ -1038,7 +1038,7 @@ class AotCoreCompilerTest {
                 dir.resolve("plan.json"),
                 """
                 {
-                  "version": 5,
+                  "version": 6,
                   "modules": $modulesJson,
                   "initializers": $initsJson,
                   "trampolines": [],

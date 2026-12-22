@@ -3,4 +3,10 @@ package root:component;
 world root {
   export size: func(m: map<string, u32>) -> u32;
   export answer: func() -> u32;
+  export echo-str-u32: func(m: map<string, u32>) -> map<string, u32>;
+  export echo-u32-str: func(m: map<u32, string>) -> map<u32, string>;
+  export echo-char-bool: func(m: map<char, bool>) -> map<char, bool>;
+  export echo-opt-val: func(m: map<s16, option<string>>) -> map<s16, option<string>>;
+  export echo-nested: func(m: map<string, map<string, list<u8>>>) -> map<string, map<string, list<u8>>>;
+  export dup-keys: func() -> map<string, u32>;
 }

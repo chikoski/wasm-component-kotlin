@@ -164,6 +164,19 @@ sealed class WitType {
         override val flat: List<CanonicalAbi.CoreType> get() = CanonicalAbi.FLAT_I32_I32
     }
 
+    /** `map<K, V>`: despecializes to `list<tuple<K, V>>` in the Canonical ABI (ADR-0026). */
+    @InternalWasm2KtApi
+    data class MapOf(val key: WitType, val value: WitType) : WitType() {
+        @Volatile private var cachedEntryTuple: Tuple? = null
+
+        val entryTuple: Tuple
+            get() = cachedEntryTuple ?: Tuple(listOf(key, value)).also { cachedEntryTuple = it }
+
+        override val align: Int get() = 4
+        override val size: Int get() = 8
+        override val flat: List<CanonicalAbi.CoreType> get() = CanonicalAbi.FLAT_I32_I32
+    }
+
     @InternalWasm2KtApi
     data class Flags(val names: List<String>) : WitType() {
         @Volatile private var cachedFlat: List<CanonicalAbi.CoreType>? = null

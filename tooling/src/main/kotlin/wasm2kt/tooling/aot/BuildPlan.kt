@@ -52,7 +52,7 @@ class BuildPlan internal constructor(
     }
 
     companion object {
-        const val SUPPORTED_VERSION = 5
+        const val SUPPORTED_VERSION = 6
 
         fun fromDirectory(decomposedDir: Path): BuildPlan =
             parse(Files.readString(decomposedDir.resolve("plan.json")))
@@ -222,6 +222,10 @@ class BuildPlan internal constructor(
             })
             "tuple" -> WitType.Tuple(o.getValue("types").jsonArray.map { witTypeFromJson(it.jsonObject) })
             "list" -> WitType.ListOf(witTypeFromJson(o.getValue("element").jsonObject))
+            "map" -> WitType.MapOf(
+                witTypeFromJson(o.getValue("key").jsonObject),
+                witTypeFromJson(o.getValue("value").jsonObject),
+            )
             "flags" -> WitType.Flags(o.getValue("names").jsonArray.map { it.jsonPrimitive.content })
             "enum" -> WitType.Variant(WitType.VariantKind.ENUM, o.getValue("names").jsonArray.map { it.jsonPrimitive.content to null })
             "variant" -> WitType.Variant(WitType.VariantKind.VARIANT, o.getValue("cases").jsonArray.map {

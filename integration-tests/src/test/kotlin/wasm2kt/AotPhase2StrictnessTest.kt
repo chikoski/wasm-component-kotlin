@@ -754,4 +754,194 @@ class AotPhase2StrictnessTest {
         }
         assertEquals("ok", out)
     }
+
+    @Test
+    fun `Phase 2 map host import, padded POD entries, pointer traps, and R8 wire-stripping boundary`(@TempDir tempDir: Path) {
+        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
+            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools")
+                .takeIf { Files.isExecutable(it) }?.toString()
+            ?: "wasm-tools"
+        val watFile = tempDir.resolve("map-edge.wat")
+        val wasmFile = tempDir.resolve("map-edge.wasm")
+        Files.writeString(
+            watFile,
+            """
+            (component
+              (type ${'$'}map-su (map string u32))
+              (type ${'$'}map-pod (map u32 u64))
+              (import "relay" (func ${'$'}relay (param "m" ${'$'}map-su) (result ${'$'}map-su)))
+              (core module ${'$'}mem-mod
+                (memory (export "memory") 1)
+                (global ${'$'}bump (mut i32) (i32.const 1024))
+                (func (export "realloc") (param ${'$'}old i32) (param ${'$'}old_size i32) (param ${'$'}align i32) (param ${'$'}new_size i32) (result i32)
+                  (local ${'$'}ptr i32)
+                  (local ${'$'}mask i32)
+                  (local ${'$'}end i32)
+                  (local ${'$'}pages i32)
+                  (local.set ${'$'}mask (i32.sub (local.get ${'$'}align) (i32.const 1)))
+                  (local.set ${'$'}ptr
+                    (i32.and
+                      (i32.add (global.get ${'$'}bump) (local.get ${'$'}mask))
+                      (i32.xor (local.get ${'$'}mask) (i32.const -1))))
+                  (local.set ${'$'}end (i32.add (local.get ${'$'}ptr) (local.get ${'$'}new_size)))
+                  (if (i32.gt_u (local.get ${'$'}end) (i32.mul (memory.size) (i32.const 65536)))
+                    (then
+                      (local.set ${'$'}pages
+                        (i32.div_u
+                          (i32.add (i32.sub (local.get ${'$'}end) (i32.mul (memory.size) (i32.const 65536))) (i32.const 65535))
+                          (i32.const 65536)))
+                      (if (i32.eq (memory.grow (local.get ${'$'}pages)) (i32.const -1))
+                        (then (unreachable)))))
+                  (global.set ${'$'}bump (local.get ${'$'}end))
+                  (local.get ${'$'}ptr))
+              )
+              (core instance ${'$'}mem-inst (instantiate ${'$'}mem-mod))
+              (core func ${'$'}lower-relay
+                (canon lower (func ${'$'}relay)
+                  (memory ${'$'}mem-inst "memory")
+                  (realloc (func ${'$'}mem-inst "realloc"))))
+              (core module ${'$'}main
+                (import "mem" "memory" (memory 1))
+                (import "env" "relay" (func ${'$'}relay (param i32 i32 i32)))
+                (func (export "call-relay") (param ${'$'}ptr i32) (param ${'$'}len i32) (result i32)
+                  (call ${'$'}relay (local.get ${'$'}ptr) (local.get ${'$'}len) (i32.const 16))
+                  (i32.const 16))
+                (func (export "echo-pod") (param ${'$'}ptr i32) (param ${'$'}len i32) (result i32)
+                  (i32.store (i32.const 32) (local.get ${'$'}ptr))
+                  (i32.store (i32.const 36) (local.get ${'$'}len))
+                  (i32.const 32))
+                (func (export "bad-map") (param ${'$'}ptr i32) (param ${'$'}len i32) (result i32)
+                  (i32.store (i32.const 48) (local.get ${'$'}ptr))
+                  (i32.store (i32.const 52) (local.get ${'$'}len))
+                  (i32.const 48))
+                (func (export "bad-pod-map") (param ${'$'}ptr i32) (param ${'$'}len i32) (result i32)
+                  (i32.store (i32.const 64) (local.get ${'$'}ptr))
+                  (i32.store (i32.const 68) (local.get ${'$'}len))
+                  (i32.const 64))
+                (func (export "ok") (result i32) (i32.const 7))
+              )
+              (core instance ${'$'}main-inst
+                (instantiate ${'$'}main
+                  (with "mem" (instance ${'$'}mem-inst))
+                  (with "env" (instance (export "relay" (func ${'$'}lower-relay))))))
+              (func (export "call-relay") (param "m" ${'$'}map-su) (result ${'$'}map-su)
+                (canon lift (core func ${'$'}main-inst "call-relay")
+                  (memory ${'$'}mem-inst "memory")
+                  (realloc (func ${'$'}mem-inst "realloc"))))
+              (func (export "echo-pod") (param "m" ${'$'}map-pod) (result ${'$'}map-pod)
+                (canon lift (core func ${'$'}main-inst "echo-pod")
+                  (memory ${'$'}mem-inst "memory")
+                  (realloc (func ${'$'}mem-inst "realloc"))))
+              (func (export "bad-map") (param "ptr" u32) (param "len" u32) (result ${'$'}map-su)
+                (canon lift (core func ${'$'}main-inst "bad-map")
+                  (memory ${'$'}mem-inst "memory")
+                  (realloc (func ${'$'}mem-inst "realloc"))))
+              (func (export "bad-pod-map") (param "ptr" u32) (param "len" u32) (result ${'$'}map-pod)
+                (canon lift (core func ${'$'}main-inst "bad-pod-map")
+                  (memory ${'$'}mem-inst "memory")
+                  (realloc (func ${'$'}mem-inst "realloc"))))
+              (func (export "ok") (result u32)
+                (canon lift (core func ${'$'}main-inst "ok")))
+            )
+            """.trimIndent(),
+        )
+        val proc = ProcessBuilder(wasmToolsBin, "parse", watFile.toString(), "-o", wasmFile.toString())
+            .redirectErrorStream(true)
+            .start()
+        val parseLog = proc.inputStream.bufferedReader().readText()
+        assertEquals(0, proc.waitFor(), "wasm-tools parse failed:\n$parseLog")
+
+        val pkg = "com.example.aot.p2strict.mapedge"
+        val output = AotComponentBuild.run(
+            component = wasmFile,
+            componentName = "map-edge",
+            packageName = pkg,
+            workDir = tempDir.resolve("build-map-edge"),
+        )
+        // Guard ADR-0025 R8 wire-layer stripping boundary for Phase 2 sync map components
+        val generatedText = Files.walk(output.kotlinDir).use { s ->
+            s.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
+                .map { Files.readString(it) }
+                .toList()
+                .joinToString("\n")
+        }
+        for (forbidden in listOf("WitWriter", "WitReader", "WitType", "Lowerer", "Lifter")) {
+            kotlin.test.assertFalse(forbidden in generatedText, "Phase 2 sync map codegen must not reference $forbidden")
+        }
+
+        val harnessPath = tempDir.resolve("Harness_map_edge.kt")
+        Files.writeString(
+            harnessPath,
+            """
+            package $pkg
+
+            import wasm2kt.runtime.ComponentTrapException
+
+            fun run(): String {
+                val imp = imports(world = {
+                    object : Imports {
+                        override fun relay(m: Map<String, UInt>): Map<String, UInt> =
+                            m.mapValues { (_, v) -> v * 10u } + ("added" to 99u)
+                    }
+                })
+                // 1. Host import roundtrip (including >64KiB key triggering memory.grow mid-lowering) + padded POD map<u32, u64>
+                withSession(MapEdgeComponent, imp) {
+                    val relayed = callRelay(linkedMapOf("x" to 2u, "y" to 3u))
+                    check(relayed == mapOf("x" to 20u, "y" to 30u, "added" to 99u)) { "relayed=${'$'}relayed" }
+                    val bigKey = "k".repeat(70_000)
+                    val grown = callRelay(linkedMapOf(bigKey to 5u, "tail" to 6u))
+                    check(grown == mapOf(bigKey to 50u, "tail" to 60u, "added" to 99u)) { "grown keys=${'$'}{grown.keys.map { it.length }}" }
+                    val emptyRelayed = callRelay(emptyMap())
+                    check(emptyRelayed == mapOf("added" to 99u)) { "emptyRelayed=${'$'}emptyRelayed" }
+                    val podMap = echoPod(linkedMapOf(1u to 0x1122_3344_5566_7788uL, 2u to ULong.MAX_VALUE))
+                    check(podMap == mapOf(1u to 0x1122_3344_5566_7788uL, 2u to ULong.MAX_VALUE)) { "podMap=${'$'}podMap" }
+                    check(echoPod(emptyMap()).isEmpty())
+                }
+
+                // 2. Empty misaligned ptr (4-byte & 8-byte align), empty OOB ptr, and non-empty OOB ptr must trap and poison
+                for ((label, op) in listOf<Pair<String, context(Session) () -> Unit>>(
+                    "empty-misaligned-4" to { badMap(3u, 0u) },
+                    "empty-misaligned-8" to { badPodMap(4u, 0u) },
+                    "empty-oob" to { badMap(0x2_0000u, 0u) },
+                    "nonempty-oob" to { badMap(0xFFFF_FFFCu, 1u) },
+                )) {
+                    withSession(MapEdgeComponent, imp) {
+                        var trapped = false
+                        try {
+                            op()
+                        } catch (_: ComponentTrapException) {
+                            trapped = true
+                        }
+                        check(trapped) { "${'$'}label must trap" }
+                        var poisoned = false
+                        try {
+                            ok()
+                        } catch (e: ComponentTrapException) {
+                            poisoned = "unusable" in (e.message ?: "")
+                        }
+                        check(poisoned) { "${'$'}label must poison session" }
+                    }
+                }
+                return "ok"
+            }
+            """.trimIndent(),
+        )
+        val compiledDir = tempDir.resolve("compiled-map-edge")
+        Files.createDirectories(compiledDir)
+        val sources = generatedSources(output.kotlinDir) + listOf(harnessPath.toString())
+        val cpEntries = listOf(System.getProperty("java.class.path"), output.classesDir.toString())
+        val exit = K2JVMCompiler().exec(
+            System.err,
+            "-Xcontext-parameters", "-jvm-target", "17", "-no-stdlib",
+            "-classpath", cpEntries.joinToString(File.pathSeparator),
+            "-d", compiledDir.toString(),
+            *sources.toTypedArray(),
+        )
+        assertEquals(ExitCode.OK, exit, "Phase 2 map edge harness must compile")
+        val urls = arrayOf(compiledDir.toUri().toURL(), output.classesDir.toUri().toURL(), output.resourcesDir.toUri().toURL())
+        val out = URLClassLoader(urls, javaClass.classLoader).use { loader ->
+            loader.loadClass("$pkg.Harness_map_edgeKt").getDeclaredMethod("run").invoke(null) as String
+        }
+        assertEquals("ok", out)
+    }
 }

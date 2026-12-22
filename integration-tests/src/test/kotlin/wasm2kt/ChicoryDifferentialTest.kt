@@ -20,6 +20,7 @@ import wasm2kt.runtime.WitReader
 import wasm2kt.runtime.WitWriter
 import wasm2kt.testing.JsonBackend
 import wasm2kt.testing.JsonHostImports
+import wasm2kt.testing.JsonWitType
 import wasm2kt.testing.PlanTypes
 import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Path
@@ -93,10 +94,17 @@ open class ChicoryDifferentialTest {
 
     private fun runBoth(name: String, imports: () -> JsonImports?, calls: List<Call>) {
         /** Each call's result, or `error: <type>: <message>`. */
-        fun run(backend: JsonBackend): List<String> = backend.use { b ->
+        fun run(backend: JsonBackend, canonicalizeMaps: Boolean = typedBridge): List<String> = backend.use { b ->
             calls.map { c ->
                 try {
-                    normalize(b.invoke(c.fn, JsonArray(c.args.toList()))).toString()
+                    val resultType = b.types.exportType(c.fn)?.results?.let { results ->
+                        when (results.size) {
+                            0 -> null
+                            1 -> results[0]
+                            else -> JsonWitType.Tuple(results)
+                        }
+                    }
+                    normalize(b.invoke(c.fn, JsonArray(c.args.toList())), resultType, canonicalizeMaps).toString()
                 } catch (e: Exception) {
                     System.err.println("DIFF ${b.backend.javaClass.simpleName} ${c.fn}(${c.args.joinToString()}): ${e.message}")
                     "error: ${e.javaClass.name}: ${e.message}"
@@ -114,18 +122,67 @@ open class ChicoryDifferentialTest {
             // Wasmtime, differently for its dynamic (`Val`) and typed lifts; only their kind must match.
             // Everything else (results, the bridge's own errors) must be the same.
             fun comparable(r: String) = r.replace(Regex("(Wasmtime call to '[^']*' failed): .*", RegexOption.DOT_MATCHES_ALL), "$1: <Wasmtime's message>")
-            val generic = run(wasmtime(name, imports(), typed = false))
+            val generic = run(wasmtime(name, imports(), typed = false), canonicalizeMaps = true)
             calls.forEachIndexed { i, c ->
                 assertEquals(comparable(generic[i]), comparable(expected[i]), "The typed bridge differs from the generic one for ${c.fn}(${c.args.joinToString()})")
             }
         }
     }
 
-    /** Compare semantically: key order and number-vs-string spelling of large u64s may differ. */
-    private fun normalize(e: JsonElement): JsonElement = when (e) {
-        is JsonObject -> JsonObject(e.mapValues { normalize(it.value) }.toSortedMap())
-        is JsonArray -> JsonArray(e.map { normalize(it) })
-        is JsonPrimitive -> if (e is JsonNull) e else JsonPrimitive(e.content)
+    /**
+     * Compare semantically: key order and number-vs-string spelling of large u64s may differ.
+     * When [canonicalizeMaps] is true (comparing against the Rust typed bridge's `HashMap`),
+     * `map<K, V>` entry arrays are reduced with last-key-wins semantics and sorted by key.
+     */
+    private fun normalize(e: JsonElement, type: JsonWitType? = null, canonicalizeMaps: Boolean = false): JsonElement = when {
+        canonicalizeMaps && type is JsonWitType.MapOf && e is JsonArray -> {
+            val collapsed = LinkedHashMap<String, Pair<JsonElement, JsonElement>>()
+            for (entry in e) {
+                val pair = entry.jsonArray
+                val k = normalize(pair[0], type.key, true)
+                val v = normalize(pair[1], type.value, true)
+                collapsed[k.toString()] = k to v
+            }
+            JsonArray(collapsed.entries.sortedBy { it.key }.map { JsonArray(listOf(it.value.first, it.value.second)) })
+        }
+        type is JsonWitType.ListOf && e is JsonArray ->
+            JsonArray(e.map { normalize(it, type.element, canonicalizeMaps) })
+        type is JsonWitType.Tuple && e is JsonArray ->
+            JsonArray(e.mapIndexed { i, el -> normalize(el, type.types.getOrNull(i), canonicalizeMaps) })
+        type is JsonWitType.Record && e is JsonObject -> {
+            val fieldTypes = type.fields.toMap()
+            JsonObject(e.mapValues { (k, v) -> normalize(v, fieldTypes[k], canonicalizeMaps) }.toSortedMap())
+        }
+        type is JsonWitType.Option && e is JsonObject && e["option"]?.jsonPrimitive?.content == "some" ->
+            JsonObject(
+                e.mapValues { (k, v) ->
+                    if (k == "value") normalize(v, type.type, canonicalizeMaps) else normalize(v, null, canonicalizeMaps)
+                }.toSortedMap(),
+            )
+        type is JsonWitType.Option && e !is JsonNull ->
+            normalize(e, type.type, canonicalizeMaps)
+        type is JsonWitType.Result && e is JsonObject -> {
+            val tag = e["result"]?.jsonPrimitive?.content
+            val payloadType = if (tag == "ok") type.ok else type.err
+            JsonObject(
+                e.mapValues { (k, v) ->
+                    if (k == "value") normalize(v, payloadType, canonicalizeMaps) else normalize(v, null, canonicalizeMaps)
+                }.toSortedMap(),
+            )
+        }
+        type is JsonWitType.Variant && e is JsonObject -> {
+            val caseName = e["case"]?.jsonPrimitive?.content
+            val payloadType = type.cases.firstOrNull { it.first == caseName }?.second
+            JsonObject(
+                e.mapValues { (k, v) ->
+                    if (k == "value") normalize(v, payloadType, canonicalizeMaps) else normalize(v, null, canonicalizeMaps)
+                }.toSortedMap(),
+            )
+        }
+        e is JsonObject -> JsonObject(e.mapValues { normalize(it.value, null, canonicalizeMaps) }.toSortedMap())
+        e is JsonArray -> JsonArray(e.map { normalize(it, null, canonicalizeMaps) })
+        e is JsonPrimitive -> if (e is JsonNull) e else JsonPrimitive(e.content)
+        else -> e
     }
 
     private fun j(text: String): JsonElement = Json.parseToJsonElement(text)
@@ -418,5 +475,26 @@ open class ChicoryDifferentialTest {
         }
         assertEquals(wasmtimeLog, chicoryLog)
         assertEquals(3, chicoryLog.size)
+    }
+
+    @Test
+    fun `map types match Wasmtime`() {
+        val calls = listOf(
+            Call("answer"),
+            Call("size", j("[]")),
+            Call("size", j("""[["one",1],["two",2],["three",3]]""")),
+            Call("echo-str-u32", j("[]")),
+            Call("echo-str-u32", j("""[["hello",1],["日本語🎌",4294967295],["",0]]""")),
+            Call("echo-u32-str", j("[]")),
+            Call("echo-u32-str", j("""[[0,"zero"],[42,"forty-two"],[4294967295,"max"]]""")),
+            Call("echo-char-bool", j("[]")),
+            Call("echo-char-bool", j("""[["a",true],["🎌",false]]""")),
+            Call("echo-opt-val", j("[]")),
+            Call("echo-opt-val", j("""[[-32768,null],[0,"mid"],[32767,"high"]]""")),
+            Call("echo-nested", j("[]")),
+            Call("echo-nested", j("""[["outer",[["b1",[1,2,255]],["empty",[]]]],["blank",[]]]""")),
+            Call("dup-keys"),
+        )
+        runBoth("map-type", { null }, calls)
     }
 }

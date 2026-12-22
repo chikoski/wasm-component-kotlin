@@ -338,14 +338,14 @@ class AotComponentBuildTest {
         val classesDir = dir.resolve("classes")
         val resourcesDir = dir.resolve("resources")
         val kotlinDir = dir.resolve("kotlin")
-        wasm2kt.tooling.Decomposer.decompose(fixtures.resolve("map-type.wasm"), decomposed)
-        val compiled = AotComponentCompiler.compile(decomposed, classesDir, resourcesDir, "com.example.aot.map.wasm2kt")
+        wasm2kt.tooling.Decomposer.decompose(fixtures.resolve("fixed-length-list.wasm"), decomposed)
+        val compiled = AotComponentCompiler.compile(decomposed, classesDir, resourcesDir, "com.example.aot.fll.wasm2kt")
         AotComponentCodegen.generateComponentOnly(
             outputDir = kotlinDir,
-            componentName = "map-type",
-            packageName = "com.example.aot.map",
+            componentName = "fixed-length-list",
+            packageName = "com.example.aot.fll",
             compiled = compiled,
-            internalPackage = "com.example.aot.map.wasm2kt",
+            internalPackage = "com.example.aot.fll.wasm2kt",
         )
         val ktFiles = walkFiles(kotlinDir).filter { it.name.endsWith(".kt") }
         val compiledOut = dir.resolve("compiled")
@@ -353,12 +353,12 @@ class AotComponentBuildTest {
 
         val urls = arrayOf(compiledOut.toUri().toURL(), classesDir.toUri().toURL(), resourcesDir.toUri().toURL())
         URLClassLoader(urls, javaClass.classLoader).use { loader ->
-            val factoryClass = loader.loadClass("com.example.aot.map.MapTypeComponent")
+            val factoryClass = loader.loadClass("com.example.aot.fll.FixedLengthListComponent")
             val factory = factoryClass.getField("INSTANCE").get(null) as ComponentBackendFactory
             factory.instantiate(null as WitHostImportDispatcher?).use { backend ->
                 assertEquals(42, backend.invoke(backend.resolve("answer"), WitWriter().toReader()).int())
                 val e = runCatching {
-                    backend.invoke(backend.resolve("size"), WitWriter().apply { length(0) }.toReader())
+                    backend.invoke(backend.resolve("take"), WitWriter().apply { int(1); int(2) }.toReader())
                 }.exceptionOrNull()
                 assertTrue(
                     e is UnsupportedOperationException && "not supported by the AOT backend" in (e.message ?: ""),

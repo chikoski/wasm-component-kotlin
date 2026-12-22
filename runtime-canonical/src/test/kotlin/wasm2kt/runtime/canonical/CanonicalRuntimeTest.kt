@@ -630,4 +630,73 @@ class CanonicalRuntimeTest {
             }
         }
     }
+
+    @Test
+    fun `WitType MapOf layout, roundtrip, zero-sized values, and empty or misaligned pointer traps`() {
+        val mapStrU32 = WitType.MapOf(WitType.Str, WitType.U32)
+        assertEquals(4, mapStrU32.align)
+        assertEquals(8, mapStrU32.size)
+        assertEquals(listOf(CanonicalAbi.CoreType.I32, CanonicalAbi.CoreType.I32), mapStrU32.flat)
+        assertEquals(4, mapStrU32.entryTuple.align)
+        assertEquals(12, mapStrU32.entryTuple.size)
+
+        // Roundtrip non-empty map (including duplicate keys preserved in raw ABI entries) across all string encodings.
+        for (enc in listOf(StringEncoding.UTF8, StringEncoding.UTF16, StringEncoding.LATIN1_UTF16)) {
+            val mem = ArrayCanonicalMemory(1)
+            val cx = testContext(mem, enc)
+            val w = WitWriter().apply {
+                length(3)
+                string("a"); int(1)
+                string("日🎌"); int(2)
+                string("a"); int(99)
+            }
+            val flat = LongArray(2)
+            Lowerer(cx, w.toReader()).lowerFlat(mapStrU32, flat, 0)
+            val out = WitWriter()
+            Lifter(cx, out).liftFlat(mapStrU32, Lifter.FlatReader(flat))
+            val r = out.toReader()
+            assertEquals(3, r.length())
+            assertEquals("a", r.string()); assertEquals(1, r.int())
+            assertEquals("日🎌", r.string()); assertEquals(2, r.int())
+            assertEquals("a", r.string()); assertEquals(99, r.int())
+            assertEquals(0, r.remaining)
+
+            // Memory store/load roundtrip with empty map
+            val emptyW = WitWriter().apply { length(0) }
+            val ptr = Lowerer(cx, emptyW.toReader()).storeTuple(WitType.Tuple(listOf(mapStrU32)))
+            val emptyOut = WitWriter()
+            Lifter(cx, emptyOut).loadTuple(ptr, WitType.Tuple(listOf(mapStrU32)))
+            assertEquals(0, emptyOut.toReader().length())
+        }
+
+        // Zero-sized value type: map<u8, tuple<>>
+        val mapZeroVal = WitType.MapOf(WitType.U8, WitType.Tuple(emptyList()))
+        assertEquals(1, mapZeroVal.entryTuple.align)
+        assertEquals(1, mapZeroVal.entryTuple.size)
+        val memZ = ArrayCanonicalMemory(1)
+        val cxZ = testContext(memZ, StringEncoding.UTF8)
+        val wZ = WitWriter().apply { length(2); byte(7); byte(42) }
+        val flatZ = LongArray(2)
+        Lowerer(cxZ, wZ.toReader()).lowerFlat(mapZeroVal, flatZ, 0)
+        val outZ = WitWriter()
+        Lifter(cxZ, outZ).liftFlat(mapZeroVal, Lifter.FlatReader(flatZ))
+        val rZ = outZ.toReader()
+        assertEquals(2, rZ.length())
+        assertEquals(7, rZ.byte().toInt())
+        assertEquals(42, rZ.byte().toInt())
+        assertEquals(0, rZ.remaining)
+
+        // Empty map still checks entry alignment and memory bounds; non-empty OOB traps.
+        val memErr = ArrayCanonicalMemory(1)
+        val cxErr = testContext(memErr, StringEncoding.UTF8)
+        assertThrows<ComponentTrapException>("misaligned empty map pointer must trap") {
+            Lifter(cxErr, WitWriter()).liftFlat(mapStrU32, Lifter.FlatReader(longArrayOf(3L, 0L)))
+        }
+        assertThrows<ComponentTrapException>("OOB empty map pointer must trap") {
+            Lifter(cxErr, WitWriter()).liftFlat(mapStrU32, Lifter.FlatReader(longArrayOf(memErr.byteSize + 4L, 0L)))
+        }
+        assertThrows<ComponentTrapException>("non-empty OOB map must trap") {
+            Lifter(cxErr, WitWriter()).liftFlat(mapStrU32, Lifter.FlatReader(longArrayOf(memErr.byteSize - 4L, 1L)))
+        }
+    }
 }

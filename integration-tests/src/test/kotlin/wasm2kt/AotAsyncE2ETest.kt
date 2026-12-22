@@ -492,4 +492,123 @@ class AotAsyncE2ETest {
             assertEquals("ps=[1, 2, 3],pf=41,fs=[40, 50, 60],ff=100", out, "Unexpected output for $tag")
         }
     }
+
+    @Test
+    fun `stream and future of map run on Chicory and AOT`(@TempDir tempDir: Path) {
+        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
+            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools")
+                .takeIf { Files.isExecutable(it) }?.toString()
+            ?: "wasm-tools"
+        val watFile = tempDir.resolve("map-async.wat")
+        val wasmFile = tempDir.resolve("map-async.wasm")
+        Files.writeString(
+            watFile,
+            """
+            (component
+              (type ${'$'}m (map string u32))
+              (type ${'$'}stream-m (stream ${'$'}m))
+              (type ${'$'}future-m (future ${'$'}m))
+              (import "relay-stream" (func ${'$'}relay-stream (param "s" ${'$'}stream-m) (result ${'$'}stream-m)))
+              (import "relay-future" (func ${'$'}relay-future (param "f" ${'$'}future-m) (result ${'$'}future-m)))
+              (core func ${'$'}lower-relay-stream (canon lower (func ${'$'}relay-stream)))
+              (core func ${'$'}lower-relay-future (canon lower (func ${'$'}relay-future)))
+              (core module ${'$'}mod
+                (import "env" "relay-stream" (func ${'$'}relay-stream (param i32) (result i32)))
+                (import "env" "relay-future" (func ${'$'}relay-future (param i32) (result i32)))
+                (func (export "pass") (param i32) (result i32) (local.get 0))
+                (func (export "forward-stream") (param i32) (result i32) (call ${'$'}relay-stream (local.get 0)))
+                (func (export "forward-future") (param i32) (result i32) (call ${'$'}relay-future (local.get 0)))
+              )
+              (core instance ${'$'}env
+                (export "relay-stream" (func ${'$'}lower-relay-stream))
+                (export "relay-future" (func ${'$'}lower-relay-future))
+              )
+              (core instance ${'$'}i (instantiate ${'$'}mod (with "env" (instance ${'$'}env))))
+              (func (export "pass-stream") (param "s" ${'$'}stream-m) (result ${'$'}stream-m)
+                (canon lift (core func ${'$'}i "pass")))
+              (func (export "pass-future") (param "f" ${'$'}future-m) (result ${'$'}future-m)
+                (canon lift (core func ${'$'}i "pass")))
+              (func (export "forward-stream") (param "s" ${'$'}stream-m) (result ${'$'}stream-m)
+                (canon lift (core func ${'$'}i "forward-stream")))
+              (func (export "forward-future") (param "f" ${'$'}future-m) (result ${'$'}future-m)
+                (canon lift (core func ${'$'}i "forward-future")))
+            )
+            """.trimIndent(),
+        )
+        val proc = ProcessBuilder(wasmToolsBin, "parse", watFile.toString(), "-o", wasmFile.toString())
+            .redirectErrorStream(true)
+            .start()
+        val parseLog = proc.inputStream.bufferedReader().readText()
+        assertEquals(0, proc.waitFor(), "wasm-tools parse failed:\n$parseLog")
+
+        for (backend in listOf(wasm2kt.tooling.BuildBackend.AOT, wasm2kt.tooling.BuildBackend.CHICORY)) {
+            val tag = backend.name.lowercase()
+            val pkg = "com.example.mapasync.$tag"
+            val output = wasm2kt.tooling.ComponentBuild.run(
+                component = wasmFile,
+                componentName = "map-async",
+                packageName = pkg,
+                workDir = tempDir.resolve("build-$tag"),
+                backend = backend,
+            )
+            val harnessPath = tempDir.resolve("Harness_mapasync_$tag.kt")
+            Files.writeString(
+                harnessPath,
+                """
+                package $pkg
+
+                import kotlinx.coroutines.CompletableDeferred
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.Deferred
+                import kotlinx.coroutines.Dispatchers
+                import kotlinx.coroutines.async
+                import kotlinx.coroutines.flow.Flow
+                import kotlinx.coroutines.flow.flowOf
+                import kotlinx.coroutines.flow.map
+                import kotlinx.coroutines.flow.toList
+                import kotlinx.coroutines.runBlocking
+
+                fun run(): String {
+                    val host = object : Imports {
+                        override fun relayStream(s: Flow<Map<String, UInt>>): Flow<Map<String, UInt>> =
+                            s.map { it.mapValues { (_, v) -> v + 10u } }
+                        override fun relayFuture(f: Deferred<Map<String, UInt>>): Deferred<Map<String, UInt>> =
+                            CoroutineScope(Dispatchers.Default).async { f.await() + ("done" to 1u) }
+                    }
+                    return withSession(MapAsyncComponent, imports { host }) {
+                        runBlocking {
+                            val ps = passStream(flowOf(mapOf("a" to 1u), emptyMap())).toList()
+                            val pf = passFuture(CompletableDeferred(mapOf("k" to 7u))).await()
+                            val fs = forwardStream(flowOf(mapOf("x" to 2u), mapOf("y" to 3u))).toList()
+                            val ff = forwardFuture(CompletableDeferred(mapOf("z" to 5u))).await()
+                            "ps=${'$'}ps,pf=${'$'}pf,fs=${'$'}fs,ff=${'$'}ff"
+                        }
+                    }
+                }
+                """.trimIndent(),
+            )
+            val compiledDir = tempDir.resolve("compiled-$tag")
+            Files.createDirectories(compiledDir)
+            val sources = generatedSources(output.kotlinDir) + listOf(harnessPath.toString())
+            val classpath = listOf(System.getProperty("java.class.path"), output.classesDir.toString())
+                .joinToString(File.pathSeparator)
+            val exit = K2JVMCompiler().exec(
+                System.err,
+                "-Xcontext-parameters", "-jvm-target", "17", "-no-stdlib",
+                "-classpath", classpath,
+                "-d", compiledDir.toString(),
+                *sources.toTypedArray(),
+            )
+            assertEquals(ExitCode.OK, exit, "map-async bindings and harness ($tag) must compile")
+            val urls = arrayOf(
+                compiledDir.toUri().toURL(),
+                output.classesDir.toUri().toURL(),
+                output.resourcesDir.toUri().toURL(),
+            )
+            val out = URLClassLoader(urls, javaClass.classLoader).use { loader ->
+                loader.loadClass("$pkg.Harness_mapasync_${tag}Kt").getDeclaredMethod("run").invoke(null) as String
+            }
+            assertEquals("ps=[{a=1}, {}],pf={k=7},fs=[{x=12}, {y=13}],ff={z=5, done=1}", out, "Unexpected output for $tag")
+        }
+    }
 }

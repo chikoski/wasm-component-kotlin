@@ -203,6 +203,12 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
                 out[pos + 1] = (packed ushr 32).toInt().toLong()
                 return pos + 2
             }
+            is WitType.MapOf -> {
+                val packed = storeList(t.entryTuple)
+                out[pos] = packed.toInt().toLong()
+                out[pos + 1] = (packed ushr 32).toInt().toLong()
+                return pos + 2
+            }
             is WitType.Record -> {
                 var p = pos
                 for (ft in t.fieldTypes) p = lowerFlat(ft, out, p)
@@ -276,6 +282,11 @@ class Lowerer(private val cx: AbiContext, private val r: WitReader) {
             }
             is WitType.ListOf -> {
                 val packed = storeList(t.element)
+                m.writeInt(ptr, packed.toInt())
+                m.writeInt(ptr + 4, (packed ushr 32).toInt())
+            }
+            is WitType.MapOf -> {
+                val packed = storeList(t.entryTuple)
                 m.writeInt(ptr, packed.toInt())
                 m.writeInt(ptr + 4, (packed ushr 32).toInt())
             }
@@ -603,6 +614,7 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
             WitType.Char -> char(r.next().toInt())
             WitType.Str -> loadString(r.next().toInt(), r.next().toInt())
             is WitType.ListOf -> loadList(r.next().toInt(), r.next().toInt(), t.element)
+            is WitType.MapOf -> loadList(r.next().toInt(), r.next().toInt(), t.entryTuple)
             is WitType.Record -> for (ft in t.fieldTypes) liftFlat(ft, r)
             is WitType.Tuple -> for (et in t.types) liftFlat(et, r)
             is WitType.Flags -> {
@@ -664,6 +676,7 @@ class Lifter(private val cx: AbiContext, private val w: WitWriter) {
             WitType.Char -> char(m.readInt(ptr))
             WitType.Str -> loadString(m.readInt(ptr), m.readInt(ptr + 4))
             is WitType.ListOf -> loadList(m.readInt(ptr), m.readInt(ptr + 4), t.element)
+            is WitType.MapOf -> loadList(m.readInt(ptr), m.readInt(ptr + 4), t.entryTuple)
             is WitType.Record -> loadFields(t.fieldTypes, ptr)
             is WitType.Tuple -> loadFields(t.types, ptr)
             is WitType.Flags -> {

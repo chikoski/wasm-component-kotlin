@@ -128,7 +128,7 @@ pub fn min_encoded_size(ty: &Type) -> usize {
         Type::S16 | Type::U16 => 2,
         Type::S32 | Type::U32 | Type::Float32 | Type::Char | Type::Own(_) | Type::Borrow(_) => 4,
         Type::S64 | Type::U64 | Type::Float64 => 8,
-        Type::String | Type::List(_) => 4,
+        Type::String | Type::List(_) | Type::Map(_) => 4,
         Type::Option(_) | Type::Result(_) => 1,
         Type::Enum(e) => discriminant_width(e.names().len()),
         Type::Variant(v) => discriminant_width(v.cases().len()),
@@ -184,6 +184,19 @@ pub fn read_val(r: &mut Reader<'_>, ty: &Type, store: &mut StoreContextMut<'_, S
                 }
                 Val::List(vals)
             }
+        }
+        Type::Map(map_ty) => {
+            let key_ty = map_ty.key();
+            let val_ty = map_ty.value();
+            let min_entry = min_encoded_size(&key_ty).saturating_add(min_encoded_size(&val_ty));
+            let n = read_list_len(r, min_entry)?;
+            let mut entries = Vec::with_capacity(n);
+            for _ in 0..n {
+                let k = read_val(r, &key_ty, store)?;
+                let v = read_val(r, &val_ty, store)?;
+                entries.push((k, v));
+            }
+            Val::Map(entries)
         }
         Type::Record(rec_ty) => {
             let mut fields = Vec::new();
@@ -293,6 +306,15 @@ pub fn write_val(w: &mut Vec<u8>, val: &Val, ty: &Type, store: &mut StoreContext
             let elem_ty = list_ty.ty();
             for item in items {
                 write_val(w, item, &elem_ty, store)?;
+            }
+        }
+        (Val::Map(entries), Type::Map(map_ty)) => {
+            w.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+            let key_ty = map_ty.key();
+            let val_ty = map_ty.value();
+            for (k, v) in entries {
+                write_val(w, k, &key_ty, store)?;
+                write_val(w, v, &val_ty, store)?;
             }
         }
         (Val::Record(fields), Type::Record(rec_ty)) => {
@@ -614,5 +636,55 @@ mod tests {
         assert_eq!(flag_words(33), 2);
         assert_eq!(flag_words(64), 2);
         assert_eq!(flag_words(65), 3);
+    }
+
+    #[test]
+    fn read_val_and_write_val_roundtrip_map_and_bounds() {
+        let mut config = Config::new();
+        config.wasm_component_model(true);
+        config.wasm_component_model_map(true);
+        let engine = Engine::new(&config).unwrap();
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map-type.wasm");
+        let component = Component::from_file(&engine, &wasm_path).unwrap();
+        let func_ty = component
+            .component_type()
+            .exports(&engine)
+            .find_map(|(name, item)| match (name, item.ty) {
+                ("echo-str-u32", wasmtime::component::types::ComponentItem::ComponentFunc(ft)) => Some(ft),
+                _ => None,
+            })
+            .unwrap();
+        let map_ty = func_ty.params().next().unwrap().1;
+        assert_eq!(min_encoded_size(&map_ty), 4);
+        let mut store = empty_store(&engine);
+
+        // Empty map
+        let empty = 0u32.to_le_bytes();
+        let mut r_empty = Reader::new(&empty);
+        let val_empty = read_val(&mut r_empty, &map_ty, &mut store.as_context_mut()).unwrap();
+        r_empty.finish().unwrap();
+        let mut out_empty = Vec::new();
+        write_val(&mut out_empty, &val_empty, &map_ty, &mut store.as_context_mut()).unwrap();
+        assert_eq!(out_empty, empty);
+
+        // Duplicate keys preserved in order on generic wire
+        let mut input = Vec::new();
+        input.extend_from_slice(&3u32.to_le_bytes());
+        for (k, v) in [("a", 1u32), ("b", 2u32), ("a", 99u32)] {
+            input.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            input.extend_from_slice(k.as_bytes());
+            input.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut r = Reader::new(&input);
+        let val = read_val(&mut r, &map_ty, &mut store.as_context_mut()).unwrap();
+        r.finish().unwrap();
+        let mut out = Vec::new();
+        write_val(&mut out, &val, &map_ty, &mut store.as_context_mut()).unwrap();
+        assert_eq!(out, input);
+
+        // Malformed huge length rejected before allocation
+        let bogus = u32::MAX.to_le_bytes();
+        let mut r_bad = Reader::new(&bogus);
+        assert!(read_val(&mut r_bad, &map_ty, &mut store.as_context_mut()).is_err());
     }
 }

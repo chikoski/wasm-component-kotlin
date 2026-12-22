@@ -31,6 +31,14 @@ object WastValues {
                 w.length(value.jsonArray.size)
                 value.jsonArray.forEach { write(it, t.element, w) }
             }
+            is JsonWitType.MapOf -> {
+                w.length(value.jsonArray.size)
+                value.jsonArray.forEach { entry ->
+                    val pair = entry.jsonArray
+                    write(pair[0], t.key, w)
+                    write(pair[1], t.value, w)
+                }
+            }
             is JsonWitType.Flags -> {
                 val on = value.jsonArray.map { it.jsonPrimitive.content }.toSet()
                 val words = IntArray(maxOf(1, (t.names.size + 31) / 32))
@@ -64,6 +72,7 @@ object WastValues {
         is JsonWitType.Record -> typed("record", JsonArray(t.fields.map { (name, ft) -> JsonArray(listOf(JsonPrimitive(name), read(ft, r))) }))
         is JsonWitType.Tuple -> typed("tuple", JsonArray(t.types.map { read(it, r) }))
         is JsonWitType.ListOf -> typed("list", JsonArray(List(r.length()) { read(t.element, r) }))
+        is JsonWitType.MapOf -> typed("map", JsonArray(List(r.length()) { JsonArray(listOf(read(t.key, r), read(t.value, r))) }))
         is JsonWitType.Flags -> {
             val words = when (t.names.size) {
                 0 -> intArrayOf(0)

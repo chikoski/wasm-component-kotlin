@@ -60,9 +60,9 @@ Common symptoms, causes, and fixes.
 
 If a component uses a Core Wasm feature or instruction not yet supported by the `AOT` backend, the compile task throws `UnsupportedWasmFeatureException`. The message lists the core module index, function index, feature/instruction name, and instructions to switch to `Wasm2KtBackend.CHICORY`. Set `backend.set(Wasm2KtBackend.CHICORY)` on that component or globally in the `wasm2kt` extension block.
 
-### Build warning: `uses features the Chicory backend does not support yet`
+### Build warning: `uses features this backend does not support yet`
 
-* **Cause**: The component uses features unsupported by the Chicory backend (such as `map<K, V>` or unsupported built-ins; [#39](https://github.com/chikoski/wasm-component-kotlin/issues/39)).
+* **Cause**: The component uses features unsupported by the backend (such as fixed-length lists `list<T, N>` or unsupported built-ins; [#39](https://github.com/chikoski/wasm-component-kotlin/issues/39)).
 * **Fix**: It still runs as long as those code paths are not invoked; calling them throws at runtime. To fail at build time instead, set `wasm2kt { failOnUnsupportedFeatures.set(true) }`.
 
 ### Build warnings about method sizes

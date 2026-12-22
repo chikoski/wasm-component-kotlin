@@ -1,0 +1,368 @@
+{
+  "version": 6,
+  "modules": [
+    {
+      "index": 0,
+      "file": "core0.wasm",
+      "imports": []
+    }
+  ],
+  "initializers": [
+    {
+      "op": "instantiate",
+      "instance": 0,
+      "module": 0,
+      "args": []
+    },
+    {
+      "op": "extract-memory",
+      "index": 0,
+      "export": {
+        "instance": 0,
+        "name": "mem"
+      }
+    },
+    {
+      "op": "extract-realloc",
+      "index": 0,
+      "def": {
+        "instance": 0,
+        "name": "realloc",
+        "kind": "export"
+      }
+    }
+  ],
+  "trampolines": [],
+  "options": [
+    {
+      "index": 0,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": null,
+      "realloc": null,
+      "postReturn": null,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    },
+    {
+      "index": 1,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": 0,
+      "realloc": 0,
+      "postReturn": null,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    },
+    {
+      "index": 2,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": 0,
+      "realloc": 0,
+      "postReturn": null,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    }
+  ],
+  "imports": [],
+  "resourceTables": [],
+  "streamTables": [],
+  "futureTables": [],
+  "errorContextTables": [],
+  "exports": [
+    {
+      "instance": null,
+      "name": "answer",
+      "func": {
+        "instance": 0,
+        "name": "answer",
+        "kind": "export"
+      },
+      "options": 0,
+      "type": {
+        "params": [],
+        "results": [
+          {
+            "k": "u32"
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "dup-keys",
+      "func": {
+        "instance": 0,
+        "name": "dup-keys",
+        "kind": "export"
+      },
+      "options": 1,
+      "type": {
+        "params": [],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "string"
+            },
+            "value": {
+              "k": "u32"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "echo-char-bool",
+      "func": {
+        "instance": 0,
+        "name": "echo-char-bool",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "char"
+              },
+              "value": {
+                "k": "bool"
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "char"
+            },
+            "value": {
+              "k": "bool"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "echo-nested",
+      "func": {
+        "instance": 0,
+        "name": "echo-nested",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "string"
+              },
+              "value": {
+                "k": "map",
+                "key": {
+                  "k": "string"
+                },
+                "value": {
+                  "k": "list",
+                  "element": {
+                    "k": "u8"
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "string"
+            },
+            "value": {
+              "k": "map",
+              "key": {
+                "k": "string"
+              },
+              "value": {
+                "k": "list",
+                "element": {
+                  "k": "u8"
+                }
+              }
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "echo-opt-val",
+      "func": {
+        "instance": 0,
+        "name": "echo-opt-val",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "s16"
+              },
+              "value": {
+                "k": "option",
+                "type": {
+                  "k": "string"
+                }
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "s16"
+            },
+            "value": {
+              "k": "option",
+              "type": {
+                "k": "string"
+              }
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "echo-str-u32",
+      "func": {
+        "instance": 0,
+        "name": "echo-str-u32",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "string"
+              },
+              "value": {
+                "k": "u32"
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "string"
+            },
+            "value": {
+              "k": "u32"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "echo-u32-str",
+      "func": {
+        "instance": 0,
+        "name": "echo-u32-str",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "u32"
+              },
+              "value": {
+                "k": "string"
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "map",
+            "key": {
+              "k": "u32"
+            },
+            "value": {
+              "k": "string"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "size",
+      "func": {
+        "instance": 0,
+        "name": "size",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "m",
+            "type": {
+              "k": "map",
+              "key": {
+                "k": "string"
+              },
+              "value": {
+                "k": "u32"
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "u32"
+          }
+        ],
+        "async": false
+      }
+    }
+  ]
+}

@@ -25,7 +25,7 @@ use wasmtime_environ::wasmparser::{Validator, WasmFeatures};
 use wasmtime_environ::{EntityIndex, EntityType, ModuleTranslation, PrimaryMap, ScopeVec, Tunables};
 
 /// Bump whenever the plan.json schema changes incompatibly.
-const PLAN_VERSION: u32 = 5;
+const PLAN_VERSION: u32 = 6;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -83,7 +83,7 @@ pub fn decompose(component_bytes: &[u8]) -> Result<(Value, ModuleFiles)> {
     // copies a string or list imports both components' memories (#47).
     let features = (WasmFeatures::WASM2 | WasmFeatures::COMPONENT_MODEL | WasmFeatures::MULTI_MEMORY | async_features())
         .difference(WasmFeatures::EXCEPTIONS);
-    validate_task_return(component_bytes, features)?;
+    validate_component_constraints(component_bytes, features)?;
     let mut validator = Validator::new_with_features(features);
     let mut types = ComponentTypesBuilder::new(&validator);
     let (translation, modules) = Translator::new(&tunables, &mut validator, &mut types, &scope)
@@ -104,85 +104,666 @@ pub fn decompose(component_bytes: &[u8]) -> Result<(Value, ModuleFiles)> {
     ctx.build(&translation)
 }
 
-/// Rejects `canon task.return` definitions whose result contains a `borrow` handle anywhere, which
-/// wasmparser 0.254 does not reject yet (`async/validate-task-return.wast`).
+/// Enforces Component Model validation rules that wasmparser 0.254 does not check yet:
+/// 1. `canon task.return` results cannot contain a `borrow` handle anywhere (`async/validate-task-return.wast`).
+/// 2. `map<K, V>` keys must be one of the 11 non-float, non-error-context primitive types, and
+///    values cannot transitively contain any handle (`own`, `borrow`, `stream`, `future`, or
+///    `error-context`) (`validation/map.wast`, ADR-0026).
 ///
-/// Must run over `ComponentCanonicalSection` via `Validator` rather than only `translation.trampolines`,
-/// because `wasmtime-environ` dead-code-eliminates unreferenced canonical built-ins (as in
-/// `async/validate-task-return.wast:4,9`).
-fn validate_task_return(component_bytes: &[u8], features: WasmFeatures) -> Result<()> {
+/// Runs directly over raw payloads via `Validator` rather than only `translation.trampolines`,
+/// because `wasmtime-environ` dead-code-eliminates unreferenced canonical built-ins and unused types.
+fn validate_component_constraints(component_bytes: &[u8], features: WasmFeatures) -> Result<()> {
     use wasmtime_environ::wasmparser::component_types::{
-        ComponentDefinedType as ValidatedDefinedType, ComponentDefinedTypeId, ComponentValType as ValidatedValType,
+        ComponentAnyTypeId, ComponentDefinedType as ValidatedDefinedType, ComponentDefinedTypeId,
+        ComponentEntityType, ComponentValType as ValidatedValType,
     };
     use wasmtime_environ::wasmparser::types::TypesRef;
-    use wasmtime_environ::wasmparser::{CanonicalFunction, ComponentValType, Parser, Payload};
+    use wasmtime_environ::wasmparser::{
+        CanonicalFunction, ComponentAlias, ComponentDefinedType as AstDefinedType, ComponentExternalKind,
+        ComponentOuterAliasKind, ComponentType, ComponentTypeDeclaration, ComponentTypeRef,
+        ComponentValType as AstValType, InstanceTypeDeclaration, Parser, Payload, PrimitiveValType,
+        TypeBounds,
+    };
 
-    fn val_contains_borrow(types: &TypesRef<'_>, ty: &ValidatedValType) -> Result<bool> {
+    fn is_valid_map_key_primitive(p: PrimitiveValType) -> bool {
+        matches!(
+            p,
+            PrimitiveValType::Bool
+                | PrimitiveValType::S8
+                | PrimitiveValType::U8
+                | PrimitiveValType::S16
+                | PrimitiveValType::U16
+                | PrimitiveValType::S32
+                | PrimitiveValType::U32
+                | PrimitiveValType::S64
+                | PrimitiveValType::U64
+                | PrimitiveValType::Char
+                | PrimitiveValType::String
+        )
+    }
+
+    fn val_contains_borrow(
+        types: &TypesRef<'_>,
+        ty: &ValidatedValType,
+        memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<bool> {
         match ty {
             ValidatedValType::Primitive(_) => Ok(false),
-            ValidatedValType::Type(id) => defined_contains_borrow(types, *id),
+            ValidatedValType::Type(id) => defined_contains_borrow(types, *id, memo),
         }
     }
 
-    fn defined_contains_borrow(types: &TypesRef<'_>, id: ComponentDefinedTypeId) -> Result<bool> {
+    fn defined_contains_borrow(
+        types: &TypesRef<'_>,
+        id: ComponentDefinedTypeId,
+        memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<bool> {
+        if let Some(&cached) = memo.get(&id) {
+            return Ok(cached);
+        }
         let Some(ty) = types.get(id) else {
             bail!("unknown component defined type in `task.return`");
         };
-        match ty {
+        let found = match ty {
             ValidatedDefinedType::Primitive(_)
             | ValidatedDefinedType::Flags(_)
             | ValidatedDefinedType::Enum(_)
-            | ValidatedDefinedType::Own(_) => Ok(false),
-            ValidatedDefinedType::Borrow(_) => Ok(true),
+            | ValidatedDefinedType::Own(_) => false,
+            ValidatedDefinedType::Borrow(_) => true,
             ValidatedDefinedType::Record(r) => {
+                let mut hit = false;
                 for f in r.fields.values() {
-                    if val_contains_borrow(types, f)? {
-                        return Ok(true);
+                    if val_contains_borrow(types, f, memo)? {
+                        hit = true;
+                        break;
                     }
                 }
-                Ok(false)
+                hit
             }
             ValidatedDefinedType::Variant(v) => {
+                let mut hit = false;
                 for c in v.cases.values() {
                     if let Some(t) = c.ty.as_ref() {
-                        if val_contains_borrow(types, t)? {
-                            return Ok(true);
+                        if val_contains_borrow(types, t, memo)? {
+                            hit = true;
+                            break;
                         }
                     }
                 }
-                Ok(false)
+                hit
             }
             ValidatedDefinedType::List { element, .. }
             | ValidatedDefinedType::FixedLengthList { element, .. }
-            | ValidatedDefinedType::Option { ty: element, .. } => val_contains_borrow(types, element),
+            | ValidatedDefinedType::Option { ty: element, .. } => val_contains_borrow(types, element, memo)?,
             ValidatedDefinedType::Map { key, value, .. } => {
-                Ok(val_contains_borrow(types, key)? || val_contains_borrow(types, value)?)
+                val_contains_borrow(types, key, memo)? || val_contains_borrow(types, value, memo)?
+            }
+            ValidatedDefinedType::Tuple(t) => {
+                let mut hit = false;
+                for elem in &t.types {
+                    if val_contains_borrow(types, elem, memo)? {
+                        hit = true;
+                        break;
+                    }
+                }
+                hit
+            }
+            ValidatedDefinedType::Result { ok, err, .. } => {
+                let ok_hit = match ok.as_ref() {
+                    Some(t) => val_contains_borrow(types, t, memo)?,
+                    None => false,
+                };
+                ok_hit
+                    || match err.as_ref() {
+                        Some(t) => val_contains_borrow(types, t, memo)?,
+                        None => false,
+                    }
+            }
+            ValidatedDefinedType::Future { ty, .. } | ValidatedDefinedType::Stream { ty, .. } => match ty.as_ref() {
+                Some(t) => val_contains_borrow(types, t, memo)?,
+                None => false,
+            },
+        };
+        memo.insert(id, found);
+        Ok(found)
+    }
+
+    fn val_is_valid_map_key(types: &TypesRef<'_>, ty: &ValidatedValType) -> Result<bool> {
+        match ty {
+            ValidatedValType::Primitive(p) => Ok(is_valid_map_key_primitive(*p)),
+            ValidatedValType::Type(id) => match types.get(*id) {
+                Some(ValidatedDefinedType::Primitive(p)) => Ok(is_valid_map_key_primitive(*p)),
+                Some(_) => Ok(false),
+                None => bail!("unknown component defined type in `map` key"),
+            },
+        }
+    }
+
+    fn val_contains_handle(
+        types: &TypesRef<'_>,
+        ty: &ValidatedValType,
+        memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<bool> {
+        match ty {
+            ValidatedValType::Primitive(p) => Ok(matches!(p, PrimitiveValType::ErrorContext)),
+            ValidatedValType::Type(id) => defined_contains_handle(types, *id, memo),
+        }
+    }
+
+    fn defined_contains_handle(
+        types: &TypesRef<'_>,
+        id: ComponentDefinedTypeId,
+        memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<bool> {
+        if let Some(&cached) = memo.get(&id) {
+            return Ok(cached);
+        }
+        let Some(ty) = types.get(id) else {
+            bail!("unknown component defined type in `map` value");
+        };
+        let found = match ty {
+            ValidatedDefinedType::Primitive(p) => matches!(p, PrimitiveValType::ErrorContext),
+            ValidatedDefinedType::Flags(_) | ValidatedDefinedType::Enum(_) => false,
+            ValidatedDefinedType::Own(_)
+            | ValidatedDefinedType::Borrow(_)
+            | ValidatedDefinedType::Future { .. }
+            | ValidatedDefinedType::Stream { .. } => true,
+            ValidatedDefinedType::Record(r) => {
+                let mut hit = false;
+                for f in r.fields.values() {
+                    if val_contains_handle(types, f, memo)? {
+                        hit = true;
+                        break;
+                    }
+                }
+                hit
+            }
+            ValidatedDefinedType::Variant(v) => {
+                let mut hit = false;
+                for c in v.cases.values() {
+                    if let Some(t) = c.ty.as_ref() {
+                        if val_contains_handle(types, t, memo)? {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                hit
+            }
+            ValidatedDefinedType::List { element, .. }
+            | ValidatedDefinedType::FixedLengthList { element, .. }
+            | ValidatedDefinedType::Option { ty: element, .. } => val_contains_handle(types, element, memo)?,
+            ValidatedDefinedType::Map { key, value, .. } => {
+                val_contains_handle(types, key, memo)? || val_contains_handle(types, value, memo)?
+            }
+            ValidatedDefinedType::Tuple(t) => {
+                let mut hit = false;
+                for elem in &t.types {
+                    if val_contains_handle(types, elem, memo)? {
+                        hit = true;
+                        break;
+                    }
+                }
+                hit
+            }
+            ValidatedDefinedType::Result { ok, err, .. } => {
+                let ok_hit = match ok.as_ref() {
+                    Some(t) => val_contains_handle(types, t, memo)?,
+                    None => false,
+                };
+                ok_hit
+                    || match err.as_ref() {
+                        Some(t) => val_contains_handle(types, t, memo)?,
+                        None => false,
+                    }
+            }
+        };
+        memo.insert(id, found);
+        Ok(found)
+    }
+
+    fn validate_defined_maps(
+        types: &TypesRef<'_>,
+        id: ComponentDefinedTypeId,
+        seen: &mut std::collections::HashSet<ComponentAnyTypeId>,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<()> {
+        if !seen.insert(ComponentAnyTypeId::Defined(id)) {
+            return Ok(());
+        }
+        let Some(ty) = types.get(id) else {
+            return Ok(());
+        };
+        match ty {
+            ValidatedDefinedType::Map { key, value, .. } => {
+                if !val_is_valid_map_key(types, key)? {
+                    bail!("invalid map key type");
+                }
+                if val_contains_handle(types, value, handle_memo)? {
+                    bail!("map value type cannot contain a handle");
+                }
+                if let ValidatedValType::Type(vid) = value {
+                    validate_defined_maps(types, *vid, seen, handle_memo)?;
+                }
+            }
+            ValidatedDefinedType::Record(r) => {
+                for f in r.fields.values() {
+                    if let ValidatedValType::Type(fid) = f {
+                        validate_defined_maps(types, *fid, seen, handle_memo)?;
+                    }
+                }
+            }
+            ValidatedDefinedType::Variant(v) => {
+                for c in v.cases.values() {
+                    if let Some(ValidatedValType::Type(cid)) = c.ty.as_ref() {
+                        validate_defined_maps(types, *cid, seen, handle_memo)?;
+                    }
+                }
+            }
+            ValidatedDefinedType::List { element, .. }
+            | ValidatedDefinedType::FixedLengthList { element, .. }
+            | ValidatedDefinedType::Option { ty: element, .. } => {
+                if let ValidatedValType::Type(eid) = element {
+                    validate_defined_maps(types, *eid, seen, handle_memo)?;
+                }
             }
             ValidatedDefinedType::Tuple(t) => {
                 for elem in &t.types {
-                    if val_contains_borrow(types, elem)? {
-                        return Ok(true);
+                    if let ValidatedValType::Type(eid) = elem {
+                        validate_defined_maps(types, *eid, seen, handle_memo)?;
                     }
                 }
-                Ok(false)
             }
             ValidatedDefinedType::Result { ok, err, .. } => {
-                if let Some(t) = ok.as_ref() {
-                    if val_contains_borrow(types, t)? {
-                        return Ok(true);
-                    }
+                if let Some(ValidatedValType::Type(oid)) = ok.as_ref() {
+                    validate_defined_maps(types, *oid, seen, handle_memo)?;
                 }
-                if let Some(t) = err.as_ref() {
-                    if val_contains_borrow(types, t)? {
-                        return Ok(true);
-                    }
+                if let Some(ValidatedValType::Type(eid)) = err.as_ref() {
+                    validate_defined_maps(types, *eid, seen, handle_memo)?;
                 }
-                Ok(false)
             }
-            ValidatedDefinedType::Future { ty, .. } | ValidatedDefinedType::Stream { ty, .. } => match ty.as_ref() {
-                Some(t) => val_contains_borrow(types, t),
-                None => Ok(false),
+            ValidatedDefinedType::Future { ty, .. } | ValidatedDefinedType::Stream { ty, .. } => {
+                if let Some(ValidatedValType::Type(tid)) = ty.as_ref() {
+                    validate_defined_maps(types, *tid, seen, handle_memo)?;
+                }
+            }
+            ValidatedDefinedType::Primitive(_)
+            | ValidatedDefinedType::Flags(_)
+            | ValidatedDefinedType::Enum(_)
+            | ValidatedDefinedType::Own(_)
+            | ValidatedDefinedType::Borrow(_) => {}
+        }
+        Ok(())
+    }
+
+    fn validate_any_type_maps(
+        types: &TypesRef<'_>,
+        any: ComponentAnyTypeId,
+        seen: &mut std::collections::HashSet<ComponentAnyTypeId>,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<()> {
+        if let ComponentAnyTypeId::Defined(id) = any {
+            return validate_defined_maps(types, id, seen, handle_memo);
+        }
+        if !seen.insert(any) {
+            return Ok(());
+        }
+        match any {
+            ComponentAnyTypeId::Defined(_) => unreachable!(),
+            ComponentAnyTypeId::Func(id) => {
+                if let Some(f) = types.get(id) {
+                    for (_, ty) in &f.params {
+                        if let ValidatedValType::Type(tid) = ty {
+                            validate_defined_maps(types, *tid, seen, handle_memo)?;
+                        }
+                    }
+                    if let Some(ValidatedValType::Type(tid)) = f.result.as_ref() {
+                        validate_defined_maps(types, *tid, seen, handle_memo)?;
+                    }
+                }
+            }
+            ComponentAnyTypeId::Instance(id) => {
+                if let Some(inst) = types.get(id) {
+                    for entity in inst.exports.values() {
+                        validate_entity_maps(types, &entity.ty, seen, handle_memo)?;
+                    }
+                }
+            }
+            ComponentAnyTypeId::Component(id) => {
+                if let Some(comp) = types.get(id) {
+                    for entity in comp.imports.values().chain(comp.exports.values()) {
+                        validate_entity_maps(types, &entity.ty, seen, handle_memo)?;
+                    }
+                }
+            }
+            ComponentAnyTypeId::Resource(_) => {}
+        }
+        Ok(())
+    }
+
+    fn validate_entity_maps(
+        types: &TypesRef<'_>,
+        entity: &ComponentEntityType,
+        seen: &mut std::collections::HashSet<ComponentAnyTypeId>,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<()> {
+        match entity {
+            ComponentEntityType::Instance(id) => validate_any_type_maps(types, ComponentAnyTypeId::Instance(*id), seen, handle_memo),
+            ComponentEntityType::Func(id) => validate_any_type_maps(types, ComponentAnyTypeId::Func(*id), seen, handle_memo),
+            ComponentEntityType::Component(id) => validate_any_type_maps(types, ComponentAnyTypeId::Component(*id), seen, handle_memo),
+            ComponentEntityType::Type { referenced, .. } => validate_any_type_maps(types, *referenced, seen, handle_memo),
+            ComponentEntityType::Module(_) | ComponentEntityType::Value(_) => Ok(()),
+        }
+    }
+
+    /// Lightweight summary of a locally declared type inside `ComponentType::Instance` or
+    /// `ComponentType::Component`, used to validate unexported local `map<K, V>` declarations
+    /// that are not exposed via `TypesRef::component_any_type_at`.
+    #[derive(Clone)]
+    enum LocalTypeSummary {
+        Value { valid_key: bool, has_handle: bool },
+        Instance(HashMap<String, LocalTypeSummary>),
+        Other,
+    }
+
+    fn summarize_validated_any(
+        types: &TypesRef<'_>,
+        any: ComponentAnyTypeId,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<LocalTypeSummary> {
+        Ok(match any {
+            ComponentAnyTypeId::Defined(id) => LocalTypeSummary::Value {
+                valid_key: val_is_valid_map_key(types, &ValidatedValType::Type(id))?,
+                has_handle: defined_contains_handle(types, id, handle_memo)?,
             },
+            ComponentAnyTypeId::Instance(id) => {
+                let mut exports = HashMap::new();
+                if let Some(inst) = types.get(id) {
+                    for (name, entity) in &inst.exports {
+                        match &entity.ty {
+                            ComponentEntityType::Type { referenced, .. } => {
+                                exports.insert(name.clone(), summarize_validated_any(types, *referenced, handle_memo)?);
+                            }
+                            ComponentEntityType::Instance(sub_id) => {
+                                exports.insert(
+                                    name.clone(),
+                                    summarize_validated_any(types, ComponentAnyTypeId::Instance(*sub_id), handle_memo)?,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                LocalTypeSummary::Instance(exports)
+            }
+            _ => LocalTypeSummary::Other,
+        })
+    }
+
+    fn ast_val_summary(val: &AstValType, scope: &[LocalTypeSummary]) -> (bool, bool) {
+        match val {
+            AstValType::Primitive(p) => (is_valid_map_key_primitive(*p), matches!(p, PrimitiveValType::ErrorContext)),
+            AstValType::Type(idx) => match scope.get(*idx as usize) {
+                Some(LocalTypeSummary::Value { valid_key, has_handle }) => (*valid_key, *has_handle),
+                _ => (false, false),
+            },
+        }
+    }
+
+    fn validate_ast_defined(def: &AstDefinedType<'_>, scope: &[LocalTypeSummary]) -> Result<LocalTypeSummary> {
+        Ok(match def {
+            AstDefinedType::Primitive(p) => LocalTypeSummary::Value {
+                valid_key: is_valid_map_key_primitive(*p),
+                has_handle: matches!(p, PrimitiveValType::ErrorContext),
+            },
+            AstDefinedType::Record(fields) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: fields.iter().any(|(_, ty)| ast_val_summary(ty, scope).1),
+            },
+            AstDefinedType::Variant(cases) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: cases.iter().any(|c| c.ty.as_ref().is_some_and(|t| ast_val_summary(t, scope).1)),
+            },
+            AstDefinedType::List(el)
+            | AstDefinedType::FixedLengthList(el, _)
+            | AstDefinedType::Option(el) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: ast_val_summary(el, scope).1,
+            },
+            AstDefinedType::Map(k, v) => {
+                let (k_valid, k_handle) = ast_val_summary(k, scope);
+                let (_, v_handle) = ast_val_summary(v, scope);
+                if !k_valid {
+                    bail!("invalid map key type");
+                }
+                if v_handle {
+                    bail!("map value type cannot contain a handle");
+                }
+                LocalTypeSummary::Value { valid_key: false, has_handle: k_handle || v_handle }
+            }
+            AstDefinedType::Tuple(elems) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: elems.iter().any(|t| ast_val_summary(t, scope).1),
+            },
+            AstDefinedType::Flags(_) | AstDefinedType::Enum(_) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: false,
+            },
+            AstDefinedType::Result { ok, err } => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: ok.as_ref().is_some_and(|t| ast_val_summary(t, scope).1)
+                    || err.as_ref().is_some_and(|t| ast_val_summary(t, scope).1),
+            },
+            AstDefinedType::Own(_)
+            | AstDefinedType::Borrow(_)
+            | AstDefinedType::Future(_)
+            | AstDefinedType::Stream(_) => LocalTypeSummary::Value {
+                valid_key: false,
+                has_handle: true,
+            },
+        })
+    }
+
+    fn resolve_outer_type(
+        validator: &Validator,
+        scopes: &[Vec<LocalTypeSummary>],
+        count: u32,
+        index: u32,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<LocalTypeSummary> {
+        let count_usize = count as usize;
+        if count_usize < scopes.len() {
+            let target = &scopes[scopes.len() - 1 - count_usize];
+            Ok(target.get(index as usize).cloned().unwrap_or(LocalTypeSummary::Other))
+        } else {
+            let component_depth = count_usize - scopes.len();
+            if let Some(types) = validator.types(component_depth) {
+                if index < types.component_type_count() {
+                    return summarize_validated_any(&types, types.component_any_type_at(index), handle_memo);
+                }
+            }
+            Ok(LocalTypeSummary::Other)
+        }
+    }
+
+    fn validate_nested_ast_type(
+        validator: &Validator,
+        ty: &ComponentType<'_>,
+        scopes: &mut Vec<Vec<LocalTypeSummary>>,
+        handle_memo: &mut HashMap<ComponentDefinedTypeId, bool>,
+    ) -> Result<LocalTypeSummary> {
+        match ty {
+            ComponentType::Defined(def) => {
+                let empty = Vec::new();
+                let current = scopes.last().unwrap_or(&empty);
+                validate_ast_defined(def, current)
+            }
+            ComponentType::Instance(decls) => {
+                scopes.push(Vec::new());
+                let mut instances: Vec<HashMap<String, LocalTypeSummary>> = Vec::new();
+                let mut exports: HashMap<String, LocalTypeSummary> = HashMap::new();
+                let res = (|| -> Result<LocalTypeSummary> {
+                    for decl in decls.iter() {
+                        match decl {
+                            InstanceTypeDeclaration::Type(inner) => {
+                                let summary = validate_nested_ast_type(validator, inner, scopes, handle_memo)?;
+                                scopes.last_mut().unwrap().push(summary);
+                            }
+                            InstanceTypeDeclaration::Alias(alias) => match alias {
+                                ComponentAlias::Outer { kind: ComponentOuterAliasKind::Type, count, index } => {
+                                    let summary = resolve_outer_type(validator, scopes, *count, *index, handle_memo)?;
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentAlias::InstanceExport {
+                                    kind: ComponentExternalKind::Type,
+                                    instance_index,
+                                    name,
+                                } => {
+                                    let summary = instances
+                                        .get(*instance_index as usize)
+                                        .and_then(|m| m.get(*name))
+                                        .cloned()
+                                        .unwrap_or(LocalTypeSummary::Other);
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentAlias::InstanceExport {
+                                    kind: ComponentExternalKind::Instance,
+                                    instance_index,
+                                    name,
+                                } => {
+                                    let sub = match instances.get(*instance_index as usize).and_then(|m| m.get(*name)) {
+                                        Some(LocalTypeSummary::Instance(m)) => m.clone(),
+                                        _ => HashMap::new(),
+                                    };
+                                    instances.push(sub);
+                                }
+                                _ => {}
+                            },
+                            InstanceTypeDeclaration::Export { name, ty } => match ty {
+                                ComponentTypeRef::Type(bounds) => {
+                                    let summary = match bounds {
+                                        TypeBounds::Eq(idx) => scopes
+                                            .last()
+                                            .unwrap()
+                                            .get(*idx as usize)
+                                            .cloned()
+                                            .unwrap_or(LocalTypeSummary::Other),
+                                        TypeBounds::SubResource => LocalTypeSummary::Other,
+                                    };
+                                    scopes.last_mut().unwrap().push(summary.clone());
+                                    exports.insert(name.name.to_string(), summary);
+                                }
+                                ComponentTypeRef::Instance(idx) => {
+                                    let inst_map = match scopes.last().unwrap().get(*idx as usize) {
+                                        Some(LocalTypeSummary::Instance(m)) => m.clone(),
+                                        _ => HashMap::new(),
+                                    };
+                                    exports.insert(name.name.to_string(), LocalTypeSummary::Instance(inst_map.clone()));
+                                    instances.push(inst_map);
+                                }
+                                _ => {}
+                            },
+                            InstanceTypeDeclaration::CoreType(_) => {}
+                        }
+                    }
+                    Ok(LocalTypeSummary::Instance(exports))
+                })();
+                scopes.pop();
+                res
+            }
+            ComponentType::Component(decls) => {
+                scopes.push(Vec::new());
+                let mut instances: Vec<HashMap<String, LocalTypeSummary>> = Vec::new();
+                let res = (|| -> Result<LocalTypeSummary> {
+                    for decl in decls.iter() {
+                        match decl {
+                            ComponentTypeDeclaration::Type(inner) => {
+                                let summary = validate_nested_ast_type(validator, inner, scopes, handle_memo)?;
+                                scopes.last_mut().unwrap().push(summary);
+                            }
+                            ComponentTypeDeclaration::Alias(alias) => match alias {
+                                ComponentAlias::Outer { kind: ComponentOuterAliasKind::Type, count, index } => {
+                                    let summary = resolve_outer_type(validator, scopes, *count, *index, handle_memo)?;
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentAlias::InstanceExport {
+                                    kind: ComponentExternalKind::Type,
+                                    instance_index,
+                                    name,
+                                } => {
+                                    let summary = instances
+                                        .get(*instance_index as usize)
+                                        .and_then(|m| m.get(*name))
+                                        .cloned()
+                                        .unwrap_or(LocalTypeSummary::Other);
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentAlias::InstanceExport {
+                                    kind: ComponentExternalKind::Instance,
+                                    instance_index,
+                                    name,
+                                } => {
+                                    let sub = match instances.get(*instance_index as usize).and_then(|m| m.get(*name)) {
+                                        Some(LocalTypeSummary::Instance(m)) => m.clone(),
+                                        _ => HashMap::new(),
+                                    };
+                                    instances.push(sub);
+                                }
+                                _ => {}
+                            },
+                            ComponentTypeDeclaration::Import(imp) => match imp.ty {
+                                ComponentTypeRef::Type(bounds) => {
+                                    let summary = match bounds {
+                                        TypeBounds::Eq(idx) => scopes
+                                            .last()
+                                            .unwrap()
+                                            .get(idx as usize)
+                                            .cloned()
+                                            .unwrap_or(LocalTypeSummary::Other),
+                                        TypeBounds::SubResource => LocalTypeSummary::Other,
+                                    };
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentTypeRef::Instance(idx) => {
+                                    let inst_map = match scopes.last().unwrap().get(idx as usize) {
+                                        Some(LocalTypeSummary::Instance(m)) => m.clone(),
+                                        _ => HashMap::new(),
+                                    };
+                                    instances.push(inst_map);
+                                }
+                                _ => {}
+                            },
+                            ComponentTypeDeclaration::Export { ty, .. } => match ty {
+                                ComponentTypeRef::Type(bounds) => {
+                                    let summary = match bounds {
+                                        TypeBounds::Eq(idx) => scopes
+                                            .last()
+                                            .unwrap()
+                                            .get(*idx as usize)
+                                            .cloned()
+                                            .unwrap_or(LocalTypeSummary::Other),
+                                        TypeBounds::SubResource => LocalTypeSummary::Other,
+                                    };
+                                    scopes.last_mut().unwrap().push(summary);
+                                }
+                                ComponentTypeRef::Instance(idx) => {
+                                    let inst_map = match scopes.last().unwrap().get(*idx as usize) {
+                                        Some(LocalTypeSummary::Instance(m)) => m.clone(),
+                                        _ => HashMap::new(),
+                                    };
+                                    instances.push(inst_map);
+                                }
+                                _ => {}
+                            },
+                            ComponentTypeDeclaration::CoreType(_) => {}
+                        }
+                    }
+                    Ok(LocalTypeSummary::Other)
+                })();
+                scopes.pop();
+                res
+            }
+            ComponentType::Func(_) | ComponentType::Resource { .. } => Ok(LocalTypeSummary::Other),
         }
     }
 
@@ -191,13 +772,37 @@ fn validate_task_return(component_bytes: &[u8], features: WasmFeatures) -> Resul
     let mut validator = Validator::new_with_features(features);
     for payload in parser.parse_all(component_bytes) {
         let payload = payload?;
+        let type_start = validator.types(0).map_or(0, |t| t.component_type_count());
+        // Clone the section reader before validator consumes the payload so we can inspect
+        // unexported local type declarations inside ComponentType::Instance / Component.
+        let type_reader = match &payload {
+            Payload::ComponentTypeSection(r) => Some(r.clone()),
+            _ => None,
+        };
         validator.payload(&payload)?;
+        if let Some(reader) = type_reader {
+            let mut handle_memo = HashMap::new();
+            if let Some(types) = validator.types(0) {
+                let mut seen = std::collections::HashSet::new();
+                for idx in type_start..types.component_type_count() {
+                    validate_any_type_maps(&types, types.component_any_type_at(idx), &mut seen, &mut handle_memo)?;
+                }
+            }
+            let mut scopes = Vec::new();
+            for ty in reader {
+                let ty = ty?;
+                if matches!(ty, ComponentType::Instance(_) | ComponentType::Component(_)) {
+                    validate_nested_ast_type(&validator, &ty, &mut scopes, &mut handle_memo)?;
+                }
+            }
+        }
         if let Payload::ComponentCanonicalSection(reader) = payload {
             if let Some(types) = validator.types(0) {
+                let mut borrow_memo = HashMap::new();
                 for func in reader {
-                    if let CanonicalFunction::TaskReturn { result: Some(ComponentValType::Type(idx)), .. } = func? {
+                    if let CanonicalFunction::TaskReturn { result: Some(AstValType::Type(idx)), .. } = func? {
                         let id = types.component_defined_type_at(idx);
-                        if defined_contains_borrow(&types, id)? {
+                        if defined_contains_borrow(&types, id, &mut borrow_memo)? {
                             bail!("`task.return` result cannot contain a `borrow` type");
                         }
                     }
@@ -208,11 +813,13 @@ fn validate_task_return(component_bytes: &[u8], features: WasmFeatures) -> Resul
     Ok(())
 }
 
-/// The Component Model async features (#16): the async ABI with streams and futures, the stackful
-/// ABI, the cooperative threads built-ins and `error-context`. Also `map<K, V>`, which the runtime
-/// does not support (#71) but which should be reported as such rather than fail to decompose.
+/// The Component Model features enabled during decomposition: `map<K, V>` (#71, ADR-0026), the
+/// async ABI with streams and futures (#16), the stackful ABI, the cooperative threads built-ins,
+/// `error-context`, and `fixed-length-list` (which the runtime does not support yet but should be
+/// reported as an unsupported type rather than fail to decompose; ADR-0026).
 fn async_features() -> WasmFeatures {
     WasmFeatures::CM_MAP
+        | WasmFeatures::CM_FIXED_LENGTH_LISTS
         | WasmFeatures::CM_ASYNC
         | WasmFeatures::CM_ASYNC_STACKFUL
         | WasmFeatures::CM_MORE_ASYNC_BUILTINS
@@ -763,6 +1370,10 @@ impl Ctx<'_, '_> {
                 "cases": self.types[*i].cases.iter().map(|(n, t)| json!({ "name": n, "type": t.as_ref().map(|t| self.ty(t)) })).collect::<Vec<_>>(),
             }),
             InterfaceType::List(i) => json!({ "k": "list", "element": self.ty(&self.types[*i].element) }),
+            InterfaceType::Map(i) => {
+                let m = &self.types[*i];
+                json!({ "k": "map", "key": self.ty(&m.key), "value": self.ty(&m.value) })
+            }
             InterfaceType::Tuple(i) => json!({ "k": "tuple", "types": self.types[*i].types.iter().map(|t| self.ty(t)).collect::<Vec<_>>() }),
             InterfaceType::Flags(i) => json!({ "k": "flags", "names": self.types[*i].names.iter().collect::<Vec<_>>() }),
             InterfaceType::Enum(i) => json!({ "k": "enum", "names": self.types[*i].names.iter().collect::<Vec<_>>() }),
@@ -881,7 +1492,7 @@ mod tests {
     /// plan.json must not depend on hash iteration order (committed fixtures, Gradle build cache).
     #[test]
     fn plans_are_deterministic() {
-        for name in ["res-edge.wasm", "roundtrip.wasm", "host-res.wasm", "types.wasm", "composed-str.wasm", "async-stream.wasm"] {
+        for name in ["res-edge.wasm", "roundtrip.wasm", "host-res.wasm", "types.wasm", "composed-str.wasm", "async-stream.wasm", "map-type.wasm"] {
             let bytes = fixture(name);
             let first = decompose(&bytes).unwrap().0;
             for _ in 0..5 {
@@ -1161,6 +1772,124 @@ mod tests {
         assert_eq!(plan["futureTables"].as_array().unwrap().len(), 1);
         assert!(plan["exports"].as_array().unwrap().iter().all(|e| e["type"]["async"] == false));
         assert!(wit_json(&sync_passthrough).is_ok());
+    }
+
+    #[test]
+    fn map_type_decomposes_and_validates_key_and_value_constraints() {
+        let (plan, _) = decompose(&fixture("map-type.wasm")).unwrap();
+        assert_eq!(plan["version"], 6);
+        let exports = plan["exports"].as_array().unwrap();
+        let echo_str_u32 = exports.iter().find(|e| e["name"] == "echo-str-u32").unwrap();
+        assert_eq!(
+            echo_str_u32["type"]["params"][0]["type"],
+            json!({ "k": "map", "key": { "k": "string" }, "value": { "k": "u32" } })
+        );
+        let echo_nested = exports.iter().find(|e| e["name"] == "echo-nested").unwrap();
+        assert_eq!(
+            echo_nested["type"]["results"][0],
+            json!({
+                "k": "map",
+                "key": { "k": "string" },
+                "value": { "k": "map", "key": { "k": "string" }, "value": { "k": "list", "element": { "k": "u8" } } }
+            })
+        );
+
+        let (fll_plan, _) = decompose(&fixture("fixed-length-list.wasm")).unwrap();
+        let take_export = fll_plan["exports"].as_array().unwrap().iter().find(|e| e["name"] == "take").unwrap();
+        assert_eq!(take_export["type"]["params"][0]["type"]["k"], "unsupported");
+
+        fn component_with_types(type_entries: &[&[u8]]) -> Vec<u8> {
+            fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+                out.push(id);
+                let mut n = payload.len();
+                loop {
+                    let b = (n & 0x7f) as u8;
+                    n >>= 7;
+                    out.push(if n == 0 { b } else { b | 0x80 });
+                    if n == 0 {
+                        break;
+                    }
+                }
+                out.extend_from_slice(payload);
+            }
+            let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+            let mut type_sec = vec![type_entries.len() as u8];
+            for entry in type_entries {
+                type_sec.extend_from_slice(entry);
+            }
+            push_section(&mut out, 7, &type_sec);
+            out
+        }
+
+        // Valid primitive key alias: type 0 = string (0x73), type 1 = map<0, u8 (0x7d)> (0x63)
+        let valid_alias_key = component_with_types(&[&[0x73], &[0x63, 0x00, 0x7d]]);
+        assert!(decompose(&valid_alias_key).is_ok());
+
+        // Invalid float key: map<f32 (0x76), u8 (0x7d)>
+        let invalid_f32_key = component_with_types(&[&[0x63, 0x76, 0x7d]]);
+        let err = decompose(&invalid_f32_key).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
+
+        // Invalid error-context key: map<error-context (0x64), u8 (0x7d)>
+        let invalid_errctx_key = component_with_types(&[&[0x63, 0x64, 0x7d]]);
+        let err = decompose(&invalid_errctx_key).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
+
+        // Invalid aliased float key: type 0 = f64 (0x75), type 1 = map<0, u8>
+        let invalid_alias_key = component_with_types(&[&[0x75], &[0x63, 0x00, 0x7d]]);
+        let err = decompose(&invalid_alias_key).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
+
+        // Invalid compound key: type 0 = list<u8>, type 1 = map<0, u8>
+        let invalid_list_key = component_with_types(&[&[0x70, 0x7d], &[0x63, 0x00, 0x7d]]);
+        let err = decompose(&invalid_list_key).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
+
+        // Invalid value containing own resource: type 0 = resource, type 1 = own<0>, type 2 = map<u32, 1>
+        let invalid_own_val = component_with_types(&[&[0x3f, 0x7f, 0x00], &[0x69, 0x00], &[0x63, 0x79, 0x01]]);
+        let err = decompose(&invalid_own_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid value containing error-context (primitive 0x64): map<string, error-context>
+        let invalid_errctx_val = component_with_types(&[&[0x63, 0x73, 0x64]]);
+        let err = decompose(&invalid_errctx_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid value containing nested option<error-context>: type 0 = option<error-context>, type 1 = map<string, 0>
+        let invalid_opt_errctx_val = component_with_types(&[&[0x6b, 0x64], &[0x63, 0x73, 0x00]]);
+        let err = decompose(&invalid_opt_errctx_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid value containing future: type 0 = future<u8>, type 1 = map<string, 0>
+        let invalid_future_val = component_with_types(&[&[0x65, 0x01, 0x7d], &[0x63, 0x73, 0x00]]);
+        let err = decompose(&invalid_future_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid unexported local map inside ComponentType::Instance (0x42):
+        // decl count = 1, InstanceTypeDeclaration::Type (0x01), map<f32, u8> (0x63, 0x76, 0x7d)
+        let invalid_local_instance_map = component_with_types(&[&[0x42, 0x01, 0x01, 0x63, 0x76, 0x7d]]);
+        let err = decompose(&invalid_local_instance_map).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
+
+        // Invalid value containing stream<u8>: type 0 = stream<u8> (0x66, 0x01, 0x7d), type 1 = map<string, 0>
+        let invalid_stream_val = component_with_types(&[&[0x66, 0x01, 0x7d], &[0x63, 0x73, 0x00]]);
+        let err = decompose(&invalid_stream_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid value containing borrow resource: type 0 = resource, type 1 = borrow<0> (0x68, 0x00), type 2 = map<u32, 1>
+        let invalid_borrow_val = component_with_types(&[&[0x3f, 0x7f, 0x00], &[0x68, 0x00], &[0x63, 0x79, 0x01]]);
+        let err = decompose(&invalid_borrow_val).unwrap_err();
+        assert!(err.to_string().contains("map value type cannot contain a handle"), "got {err}");
+
+        // Invalid unexported local map inside ComponentType::Component (0x41) using ComponentAlias::Outer:
+        // type 0 = f32 (0x76)
+        // type 1 = ComponentType::Component (0x41) with 2 decls:
+        //   Alias::Outer Type count=1 index=0 (0x02, 0x03, 0x02, 0x01, 0x00) -> local type 0 = f32
+        //   Type map<local 0, u8> (0x01, 0x63, 0x00, 0x7d)
+        let invalid_local_component_outer_map =
+            component_with_types(&[&[0x76], &[0x41, 0x02, 0x02, 0x03, 0x02, 0x01, 0x00, 0x01, 0x63, 0x00, 0x7d]]);
+        let err = decompose(&invalid_local_component_outer_map).unwrap_err();
+        assert!(err.to_string().contains("invalid map key type"), "got {err}");
     }
 }
 

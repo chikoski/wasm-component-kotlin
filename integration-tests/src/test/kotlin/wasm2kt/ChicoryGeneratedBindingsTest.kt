@@ -302,4 +302,32 @@ class ChicoryGeneratedBindingsTest {
         )
         assertEquals("ok", out)
     }
+
+    @Test
+    fun `map-type world runs on Chicory including LinkedHashMap duplicate-key semantics`(@TempDir tempDir: Path) {
+        val out = generateCompileRun(
+            tempDir, "map-type", "com.example.chicory.maptype", "RootWorld.kt",
+            """
+            fun run(component: ComponentBackendFactory): String =
+                withSession(component) {
+                    val empty = echoStrU32(emptyMap())
+                    val m1 = echoStrU32(linkedMapOf("a" to 1u, "日本語🎌" to 42u))
+                    val m4 = echoOptVal(linkedMapOf((-10).toShort() to null, 20.toShort() to "ok"))
+                    val m5 = echoNested(linkedMapOf("grp" to linkedMapOf("bin" to byteArrayOf(7, 8, 9))))
+                    val dup = dupKeys()
+                    check(empty.isEmpty())
+                    check(size(m1) == 2u)
+                    check(m1 == mapOf("a" to 1u, "日本語🎌" to 42u))
+                    check(m4.containsKey((-10).toShort()) && m4[(-10).toShort()] == null && m4[20.toShort()] == "ok")
+                    check(m5.getValue("grp").getValue("bin").contentEquals(byteArrayOf(7, 8, 9)))
+                    check(dup is LinkedHashMap)
+                    check(dup.keys.toList() == listOf("a", "b", "c"))
+                    check(dup == mapOf("a" to 99u, "b" to 2u, "c" to 3u))
+                    "ok"
+                }
+            """,
+            component("map-type"),
+        )
+        assertEquals("ok", out)
+    }
 }

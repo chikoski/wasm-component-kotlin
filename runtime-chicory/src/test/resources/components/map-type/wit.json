@@ -1,0 +1,285 @@
+{
+  "worlds": [
+    {
+      "name": "root",
+      "imports": {},
+      "exports": {
+        "size": {
+          "function": {
+            "name": "size",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 0
+              }
+            ],
+            "result": "u32"
+          }
+        },
+        "answer": {
+          "function": {
+            "name": "answer",
+            "kind": "freestanding",
+            "params": [],
+            "result": "u32"
+          }
+        },
+        "echo-str-u32": {
+          "function": {
+            "name": "echo-str-u32",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 1
+              }
+            ],
+            "result": 2
+          }
+        },
+        "echo-u32-str": {
+          "function": {
+            "name": "echo-u32-str",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 3
+              }
+            ],
+            "result": 4
+          }
+        },
+        "echo-char-bool": {
+          "function": {
+            "name": "echo-char-bool",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 5
+              }
+            ],
+            "result": 6
+          }
+        },
+        "echo-opt-val": {
+          "function": {
+            "name": "echo-opt-val",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 8
+              }
+            ],
+            "result": 10
+          }
+        },
+        "echo-nested": {
+          "function": {
+            "name": "echo-nested",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "m",
+                "type": 13
+              }
+            ],
+            "result": 16
+          }
+        },
+        "dup-keys": {
+          "function": {
+            "name": "dup-keys",
+            "kind": "freestanding",
+            "params": [],
+            "result": 17
+          }
+        }
+      },
+      "package": 0
+    }
+  ],
+  "interfaces": [],
+  "types": [
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          "u32"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          "u32"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          "u32"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "u32",
+          "string"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "u32",
+          "string"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "char",
+          "bool"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "char",
+          "bool"
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "option": "string"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "s16",
+          7
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "option": "string"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "s16",
+          9
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "list": "u8"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          11
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          12
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "list": "u8"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          14
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          15
+        ]
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "map": [
+          "string",
+          "u32"
+        ]
+      },
+      "owner": null
+    }
+  ],
+  "packages": [
+    {
+      "name": "root:component",
+      "interfaces": {},
+      "worlds": {
+        "root": 0
+      }
+    }
+  ]
+}

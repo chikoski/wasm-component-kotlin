@@ -38,13 +38,14 @@ class AotPhase2DifferentialTest {
         val cs = AotComponentBuild.run(fixture("composed-str"), "composed-str", "diff.p2.composed_str", tempDir.resolve("p2-cs"))
         val cr = AotComponentBuild.run(fixture("composed-res"), "composed-res", "diff.p2.composed_res", tempDir.resolve("p2-cr"))
         val hv = AotComponentBuild.run(fixture("heavy"), "heavy", "diff.p2.heavy", tempDir.resolve("p2-hv"))
+        val mp = AotComponentBuild.run(fixture("map-type"), "map-type", "diff.p2.map_type", tempDir.resolve("p2-mp"))
 
-        // Reference Wasmtime + Phase 1 bindings for all 8 synchronous fixtures
+        // Reference Wasmtime + Phase 1 bindings for all 9 synchronous fixtures
         val refWork = tempDir.resolve("ref")
         val refKt = refWork.resolve("kotlin")
         val refCls = refWork.resolve("classes")
         val refRes = refWork.resolve("resources")
-        val refNames = listOf("arithmetic", "types", "roundtrip", "heavy", "counter", "host-res", "composed-str", "composed-res")
+        val refNames = listOf("arithmetic", "types", "roundtrip", "heavy", "counter", "host-res", "composed-str", "composed-res", "map-type")
         for (n in refNames) {
             val dec = refWork.resolve("dec-$n")
             Decomposer.decompose(fixture(n), dec)
@@ -379,11 +380,49 @@ class AotPhase2DifferentialTest {
                 val p1Cs = runCsRef { diff.ref.composed_str.openSession(diff.ref.composed_str.ComposedStrP1Component) }
                 val wtCs = runCsRef { diff.ref.composed_str.openSession(fixturesDir.resolve("composed-str.wasm")) }
                 check(p2Cs == p1Cs && p2Cs == wtCs) { "composed-str mismatch: ${'$'}p2Cs vs ${'$'}p1Cs vs ${'$'}wtCs" }
+
+                // 9. map-type: P2 vs Phase 1 vs Wasmtime (including duplicate-key LinkedHashMap ordering)
+                fun normalizeNested(m: Map<String, Map<String, ByteArray>>): Map<String, Map<String, List<Byte>>> =
+                    m.mapValues { (_, inner) -> inner.mapValues { (_, b) -> b.toList() } }
+                val p2Mp = diff.p2.map_type.withSession(diff.p2.map_type.MapTypeComponent) {
+                    val dup = diff.p2.map_type.dupKeys()
+                    listOf(
+                        diff.p2.map_type.answer(),
+                        diff.p2.map_type.size(mapOf("a" to 1u, "b" to 2u)),
+                        diff.p2.map_type.echoStrU32(emptyMap()),
+                        diff.p2.map_type.echoStrU32(linkedMapOf("k1" to 10u, "日🎌" to UInt.MAX_VALUE)),
+                        diff.p2.map_type.echoU32Str(linkedMapOf(0u to "", 7u to "seven")),
+                        diff.p2.map_type.echoCharBool(linkedMapOf(diff.p2.map_type.CodePoint.of('x') to true, diff.p2.map_type.CodePoint.of("🎌") to false)).mapKeys { it.key.value },
+                        diff.p2.map_type.echoOptVal(linkedMapOf((-1).toShort() to null, 5.toShort() to "five")),
+                        normalizeNested(diff.p2.map_type.echoNested(linkedMapOf("g" to linkedMapOf("b" to byteArrayOf(1, -2, 3))))),
+                        dup.entries.map { it.key to it.value },
+                    )
+                }
+                fun runMpRef(open: () -> diff.ref.map_type.Session): List<Any> = open().use { s ->
+                    context(s) {
+                        val dup = diff.ref.map_type.dupKeys()
+                        listOf(
+                            diff.ref.map_type.answer(),
+                            diff.ref.map_type.size(mapOf("a" to 1u, "b" to 2u)),
+                            diff.ref.map_type.echoStrU32(emptyMap()),
+                            diff.ref.map_type.echoStrU32(linkedMapOf("k1" to 10u, "日🎌" to UInt.MAX_VALUE)),
+                            diff.ref.map_type.echoU32Str(linkedMapOf(0u to "", 7u to "seven")),
+                            diff.ref.map_type.echoCharBool(linkedMapOf(diff.ref.map_type.CodePoint.of('x') to true, diff.ref.map_type.CodePoint.of("🎌") to false)).mapKeys { it.key.value },
+                            diff.ref.map_type.echoOptVal(linkedMapOf((-1).toShort() to null, 5.toShort() to "five")),
+                            normalizeNested(diff.ref.map_type.echoNested(linkedMapOf("g" to linkedMapOf("b" to byteArrayOf(1, -2, 3))))),
+                            dup.entries.map { it.key to it.value },
+                        )
+                    }
+                }
+                val p1Mp = runMpRef { diff.ref.map_type.openSession(diff.ref.map_type.MapTypeP1Component) }
+                val wtMp = runMpRef { diff.ref.map_type.openSession(fixturesDir.resolve("map-type.wasm")) }
+                check(p2Mp == p1Mp && p2Mp == wtMp) { "map-type mismatch: ${'$'}p2Mp vs ${'$'}p1Mp vs ${'$'}wtMp" }
+                check(p2Mp.last() == listOf("a" to 99u, "b" to 2u, "c" to 3u)) { "dupKeys expected first-position last-key-wins, got ${'$'}{p2Mp.last()}" }
             }
             """.trimIndent(),
         )
 
-        val p2Outputs = listOf(arith, types, rt, ct, hr, cs, cr, hv)
+        val p2Outputs = listOf(arith, types, rt, ct, hr, cs, cr, hv, mp)
         val ktFiles = (p2Outputs.flatMap { generatedSources(it.kotlinDir) } + generatedSources(refKt) + harness.toString())
         val compiledOut = tempDir.resolve("compiled")
         Files.createDirectories(compiledOut)
