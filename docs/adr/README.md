@@ -34,3 +34,4 @@
 | [0024](0024-default-backend-and-chicory-role.md) | Gradle プラグインの既定バックエンドの切り替えと Chicory バックエンドの位置づけ | 承認 |
 | [0025](0025-async-aot-wire-layer-r8-stripping.md) | AOT バックエンドの非同期および WASI 0.3 コンポーネントにおけるワイヤ層 R8 除去の方針 | 承認 |
 | [0026](0026-map-type-support.md) | Component Model の `map<K, V>` 型サポート設計 | 承認 |
+| [0027](0027-wasi-03x-patch-compatibility.md) | WASI 0.3.x パッチ版互換と `runtime-wasi` 追従方針 | 提案 |
