@@ -222,7 +222,7 @@ class ComponentBuildTest {
     @Test
     fun `regenerate-fixtures script lists all decomposed test components without drift`(@TempDir dir: Path) {
         val repoRoot = fixtures.parent
-        val componentsDir = repoRoot.resolve("runtime-chicory/src/test/resources/components")
+        val componentsDir = repoRoot.resolve("fixtures/decomposed")
         val regenerateScript = Files.readString(repoRoot.resolve("decomposer/regenerate-fixtures.sh"))
 
         val discovered = componentsDir.listDirectoryEntries()
@@ -252,7 +252,7 @@ class ComponentBuildTest {
 
     @Test
     fun `PlanCheck usesAsync matches ComponentPlan usesAsync for all decomposed fixtures`() {
-        val componentsDir = fixtures.parent.resolve("runtime-chicory/src/test/resources/components")
+        val componentsDir = fixtures.parent.resolve("fixtures/decomposed")
         val componentDirs = componentsDir.listDirectoryEntries().filter { Files.isDirectory(it) }.sortedBy { it.name }
         assertTrue(componentDirs.isNotEmpty())
         for (dir in componentDirs) {

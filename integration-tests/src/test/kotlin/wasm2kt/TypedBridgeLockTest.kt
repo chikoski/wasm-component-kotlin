@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
 class TypedBridgeLockTest {
     @Test
     fun `a Cargo lock that no longer matches the crate fails the build`(@TempDir dir: Path) {
-        val wit = Paths.get("runtime-chicory/src/test/resources/components/arithmetic/wit.json")
+        val wit = Paths.get("fixtures/decomposed/arithmetic/wit.json")
         TypedBridge.generateCrate(listOf(TypedBridge.Component("arithmetic", WitResolve.parse(Files.readString(wit)))), dir)
         // Drop a dependency of the bundled core: the lock now lists a package nothing needs.
         val core = dir.resolve("core/Cargo.toml")

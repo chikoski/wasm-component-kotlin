@@ -87,6 +87,8 @@ class InterfaceMappingE2ETest {
         fun runWasmtime(wasm: Path): String = withSession(wasm, imports) { exercise() }
 
         fun runChicory(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
+
+        fun runAot(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
     """.trimIndent()
 
     private val expected =
@@ -135,7 +137,7 @@ class InterfaceMappingE2ETest {
     }
 
     private fun chicoryComponent() =
-        ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/same-name").toAbsolutePath())
+        ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/same-name").toAbsolutePath())
 
     @Test
     fun `the library manifest lists the generated interfaces`(@TempDir tempDir: Path) {
@@ -168,6 +170,22 @@ class InterfaceMappingE2ETest {
         )
         val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java)
             .invoke(null, chicoryComponent())
+        assertEquals(expected, result)
+    }
+
+    @Test
+    fun `explicit mappings run on AOT`(@TempDir tempDir: Path) {
+        val library = buildLibrary(tempDir)
+        val loader = buildApp(
+            tempDir,
+            library,
+            listOf(
+                "--with", "example:http/types@0.1.0=$libPkg.example.http.types",
+                "--with", "example:fs/types@0.1.0=$libPkg.example.fs.types",
+            ),
+        )
+        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java)
+            .invoke(null, AotTestComponents.factory("same-name"))
         assertEquals(expected, result)
     }
 

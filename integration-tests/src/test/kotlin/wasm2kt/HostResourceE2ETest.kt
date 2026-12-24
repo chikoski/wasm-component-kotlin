@@ -131,6 +131,8 @@ class HostResourceE2ETest {
             return h.log.joinToString(",")
         }
 
+        fun runAot(component: ComponentBackendFactory): String = runChicory(component)
+
         /**
          * One session used by several threads at once (#75): every call lends a host blob, which the
          * guest reads through a host import while the call is in progress.
@@ -159,6 +161,8 @@ class HostResourceE2ETest {
         fun runConcurrentWasmtime(wasm: Path): String = openSession(wasm, Harness().imports).use { concurrent(it) }
 
         fun runConcurrentChicory(component: ComponentBackendFactory): String = openSession(component, Harness().imports).use { concurrent(it) }
+
+        fun runConcurrentAot(component: ComponentBackendFactory): String = runConcurrentChicory(component)
     """.trimIndent()
 
     private fun compile(tempDir: Path): ClassLoader {
@@ -214,7 +218,7 @@ class HostResourceE2ETest {
     @Test
     fun `one session used by several threads keeps each call's lends apart on Chicory`(@TempDir tempDir: Path) {
         val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/host-res").toAbsolutePath())
+        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/host-res").toAbsolutePath())
         val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runConcurrentChicory", ComponentBackendFactory::class.java).invoke(null, component)
         assertEquals("ok", result)
     }
@@ -222,8 +226,24 @@ class HostResourceE2ETest {
     @Test
     fun `host resources behave the same on Chicory`(@TempDir tempDir: Path) {
         val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/host-res").toAbsolutePath())
+        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/host-res").toAbsolutePath())
         val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
         assertEquals(expected, result)
+    }
+
+    @Test
+    fun `host resources behave the same on AOT`(@TempDir tempDir: Path) {
+        val loader = compile(tempDir)
+        val component = AotTestComponents.factory("host-res")
+        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java).invoke(null, component)
+        assertEquals(expected, result)
+    }
+
+    @Test
+    fun `one session used by several threads keeps each call's lends apart on AOT`(@TempDir tempDir: Path) {
+        val loader = compile(tempDir)
+        val component = AotTestComponents.factory("host-res")
+        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runConcurrentAot", ComponentBackendFactory::class.java).invoke(null, component)
+        assertEquals("ok", result)
     }
 }

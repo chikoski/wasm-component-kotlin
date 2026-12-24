@@ -53,8 +53,8 @@ class WasmIrTest {
     }
 
     @Test
-    fun `all runtime-chicory component core modules lower cleanly to typed IR`() {
-        val componentsDir = rootDir.resolve("runtime-chicory/src/test/resources/components")
+    fun `all pre-decomposed component core modules lower cleanly to typed IR`() {
+        val componentsDir = rootDir.resolve("fixtures/decomposed")
         val coreWasms = Files.walk(componentsDir).use { stream ->
             stream.filter { it.name.startsWith("core") && it.name.endsWith(".wasm") }
                 .sorted()

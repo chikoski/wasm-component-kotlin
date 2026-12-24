@@ -21,7 +21,7 @@ class ChicoryGeneratedBindingsTest {
         ?: "wasm-tools"
 
     private fun component(name: String): ComponentBackendFactory =
-        ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/$name").toAbsolutePath())
+        ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/$name").toAbsolutePath())
 
     /** Generates bindings for [wit] into [pkg], compiles them with [harness], and runs `run(component)`. */
     private fun generateCompileRun(tempDir: Path, wit: String, pkg: String, worldFile: String, harness: String, component: ComponentBackendFactory): String {

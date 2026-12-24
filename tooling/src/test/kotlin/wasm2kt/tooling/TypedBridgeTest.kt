@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class TypedBridgeTest {
-    private val components: Path = Paths.get(System.getProperty("wasm2kt.fixtures")).resolve("../runtime-chicory/src/test/resources/components")
+    private val components: Path = Paths.get(System.getProperty("wasm2kt.fixtures")).resolve("../fixtures/decomposed")
 
     private fun component(name: String) =
         TypedBridge.Component(name, WitResolve.parse(Files.readString(components.resolve("$name/wit.json"))))

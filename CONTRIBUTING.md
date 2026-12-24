@@ -78,7 +78,7 @@ If `chicorySyncTest` fails on a weekly scheduled run, inspect the diff of recent
 ## 3. Invariants (Design and Implementation Rules)
 
 * **Maintain JVM 17 and Android API 26 compatibility**: Do not introduce APIs newer than JVM 17 or `java.lang.foreign` into `runtime-api`, `runtime-canonical`, `runtime-aot`, `runtime-chicory`, or `runtime-wasi`. Do not use APIs absent from Android API 26 (checked by `animalsnifferMain` during `./gradlew check`).
-* **`plan.json` versioning**: When changing the `plan.json` schema, bump `PLAN_VERSION` in `decomposer/src/main.rs` and `ComponentPlan.SUPPORTED_VERSION` together, then run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`.
+* **`plan.json` versioning**: When changing the `plan.json` schema, bump `PLAN_VERSION` in `decomposer/src/main.rs` and `PlanSchema.SUPPORTED_VERSION` in `:runtime-canonical` together, then run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`. `ComponentPlan.SUPPORTED_VERSION` and `BuildPlan.SUPPORTED_VERSION` delegate to `PlanSchema.SUPPORTED_VERSION`.
 * **Pinned Wasmtime LTS**: Keep `wasmtime-environ` in `decomposer` and `wasmtime` in `rust-bridge` pinned to the exact same LTS patch release (currently `=48.0.12`; [ADR-0010](docs/adr/0010-wasmtime-lts.md), Japanese).
 * **Gradle plugin classloader isolation**: In `gradle-plugin`, do not reference `tooling` classes or Kotlin Gradle Plugin types directly at configuration time ([ADR-0004](docs/adr/0004-isolated-tooling-classloader.md), Japanese).
 * **Consistency across backends**:

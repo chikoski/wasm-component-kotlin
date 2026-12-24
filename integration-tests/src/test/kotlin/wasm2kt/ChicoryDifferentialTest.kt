@@ -52,7 +52,7 @@ open class ChicoryDifferentialTest {
     protected fun fixture(name: String): Path = Paths.get(requireNotNull(javaClass.getResource("/fixtures/$name.wasm")).toURI())
 
     private fun chicoryPlanDir(name: String): Path =
-        Paths.get("runtime-chicory/src/test/resources/components/$name").toAbsolutePath()
+        Paths.get("fixtures/decomposed/$name").toAbsolutePath()
 
     /** Adapts a Wasmtime FFM bridge session to [ComponentBackend] so both can be driven alike. */
     /** Adapts a Wasmtime bridge session (FFM or JNI) to [ComponentBackend] so both can be driven alike. */
