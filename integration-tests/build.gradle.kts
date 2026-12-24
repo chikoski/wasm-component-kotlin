@@ -51,9 +51,10 @@ tasks.test {
     workingDir = rootDir
 }
 
-// PR-mandatory suite (ADR-0024): AOT tests, Wasmtime reference tests, and Chicory async conformance tests.
+// PR-mandatory suite (ADR-0024, ADR-0027): AOT tests, recorded Wasmtime oracle comparison,
+// Wasmtime reference tests, and Chicory async conformance tests.
 tasks.register<Test>("prTest") {
-    description = "Runs the PR-mandatory integration tests (AOT, Wasmtime, and Chicory async conformance)."
+    description = "Runs the PR-mandatory integration tests (AOT, recorded oracle, Wasmtime, and Chicory async conformance)."
     group = "verification"
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath

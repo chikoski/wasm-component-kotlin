@@ -74,6 +74,53 @@ jobs:
             exit 1
           fi
 
+  oracle:
+    name: Oracle golden outputs are up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect changes affecting recorded oracle
+        id: oracle-paths
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_oracle=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -Eq '^(oracle/|fixtures/|\.github/workflows/ci\.yml$)'; then
+            echo "run_oracle=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_oracle=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install the pinned Rust toolchain (oracle/rust-toolchain.toml)
+        if: steps.oracle-paths.outputs.run_oracle == 'true'
+        working-directory: oracle
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        if: steps.oracle-paths.outputs.run_oracle == 'true'
+        with:
+          workspaces: oracle
+      - name: Lint, test, and regenerate oracle golden outputs
+        if: steps.oracle-paths.outputs.run_oracle == 'true'
+        working-directory: oracle
+        run: |
+          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo test --locked --release
+          cargo run --locked --release
+      - name: Verify oracle golden outputs are unchanged
+        if: steps.oracle-paths.outputs.run_oracle == 'true'
+        run: |
+          git diff --exit-code oracle/golden/
+          if [ -n "$(git status --porcelain oracle/golden/)" ]; then
+            git status --short oracle/golden/
+            echo "::error::Oracle golden outputs are stale or untracked. Run 'cargo run --locked' in oracle/ and commit oracle/golden/."
+            exit 1
+          fi
+
   native:
     name: Generator + Wasmtime bridge
     runs-on: ubuntu-latest

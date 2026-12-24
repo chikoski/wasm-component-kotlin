@@ -1,0 +1,410 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "roundtrip",
+  "sessions": [
+    {
+      "name": "rich-types",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 0,
+            "perms": [],
+            "prio": "low"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 10,
+            "perms": [],
+            "prio": "low"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 0,
+            "perms": [],
+            "prio": "high"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 0,
+            "perms": [],
+            "prio": "low"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 17,
+            "perms": [
+              "execute",
+              "read"
+            ],
+            "prio": "medium"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 7,
+            "perms": [
+              "execute",
+              "read"
+            ],
+            "prio": "high"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 0,
+            "perms": [],
+            "prio": "low"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 9,
+            "perms": [
+              "execute",
+              "read",
+              "write"
+            ],
+            "prio": "high"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "transform-summary",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "count": 4294967295,
+            "perms": [
+              "execute",
+              "read",
+              "write"
+            ],
+            "prio": "high"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": 0
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "err",
+            "error": 1
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": 4294967295
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "err",
+            "error": -3
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "err",
+            "error": 2147483647
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": 3221225472
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "ping-result",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": null
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "ping-result",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "err",
+            "error": null
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "nested-option",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "nested-option",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "option": "none"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "nested-option",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "option": "some",
+              "value": 95
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "nested-option",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u64",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "0"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u64",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "1"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u64",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "9223372036854775807"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u64",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "9223372036854775813"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u64",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "18446744073709551615"
+        },
+        {
+          "op": "invoke",
+          "fn": "describe-code",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "tag-0",
+          "host_events": [
+            "format-tag(tag,0)"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "describe-code",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "-42",
+          "host_events": [
+            "format-tag(,42)"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "describe-code",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "日本語🎌-4294967295",
+          "host_events": [
+            "format-tag(日本語🎌,4294967295)"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "example:roundtrip/math-api@0.1.0#scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 0,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "example:roundtrip/math-api@0.1.0#scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 42,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "example:roundtrip/math-api@0.1.0#scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": -21,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "math-api#scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 9,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "example:roundtrip/math-api#scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 12,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "scale",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 15,
+          "host_events": [
+            "get-multiplier"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "arg_count_mismatch",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "host-import-exception",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "describe-code",
+          "kind": "host_import_exception",
+          "poisoned": true,
+          "exception_type": "IllegalStateException",
+          "host_events": [
+            "import-exception:example:roundtrip/env-provider@0.1.0#format-tag:IllegalStateException"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "check-even",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    }
+  ]
+}

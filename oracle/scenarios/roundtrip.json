@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "fixture": "roundtrip",
+  "description": "Rich WIT types, host imports, qualified/short export resolution, arity mismatch, and host import exception.",
+  "sessions": [
+    {
+      "name": "rich-types",
+      "host_mock": { "kind": "env-provider" },
+      "steps": [
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 0, "perms": 0, "prio": "low" }, { "case": "reset" }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 0, "perms": 0, "prio": "low" }, { "case": "add-count", "value": 10 }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 0, "perms": 0, "prio": "low" }, { "case": "set-priority", "value": "high" }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 7, "perms": 5, "prio": "medium" }, { "case": "reset" }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 7, "perms": 5, "prio": "medium" }, { "case": "add-count", "value": 10 }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 7, "perms": 5, "prio": "medium" }, { "case": "set-priority", "value": "high" }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 4294967295, "perms": 7, "prio": "high" }, { "case": "reset" }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 4294967295, "perms": 7, "prio": "high" }, { "case": "add-count", "value": 10 }] },
+        { "op": "invoke", "fn": "transform-summary", "args": [{ "count": 4294967295, "perms": 7, "prio": "high" }, { "case": "set-priority", "value": "high" }] },
+        { "op": "invoke", "fn": "check-even", "args": [0] },
+        { "op": "invoke", "fn": "check-even", "args": [1] },
+        { "op": "invoke", "fn": "check-even", "args": [-2] },
+        { "op": "invoke", "fn": "check-even", "args": [-3] },
+        { "op": "invoke", "fn": "check-even", "args": [2147483647] },
+        { "op": "invoke", "fn": "check-even", "args": [-2147483648] },
+        { "op": "invoke", "fn": "ping-result", "args": [true] },
+        { "op": "invoke", "fn": "ping-result", "args": [false] },
+        { "op": "invoke", "fn": "nested-option", "args": [{ "option": "none" }] },
+        { "op": "invoke", "fn": "nested-option", "args": [{ "option": "some", "value": { "option": "none" } }] },
+        { "op": "invoke", "fn": "nested-option", "args": [{ "option": "some", "value": { "option": "some", "value": -5 } }] },
+        { "op": "invoke", "fn": "nested-option", "args": [null] },
+        { "op": "invoke", "fn": "echo-u64", "args": ["0"] },
+        { "op": "invoke", "fn": "echo-u64", "args": ["1"] },
+        { "op": "invoke", "fn": "echo-u64", "args": ["9223372036854775807"] },
+        { "op": "invoke", "fn": "echo-u64", "args": ["9223372036854775813"] },
+        { "op": "invoke", "fn": "echo-u64", "args": ["18446744073709551615"] },
+        { "op": "invoke", "fn": "describe-code", "args": ["tag", 0] },
+        { "op": "invoke", "fn": "describe-code", "args": ["", 42] },
+        { "op": "invoke", "fn": "describe-code", "args": ["日本語🎌", 4294967295] },
+        { "op": "invoke", "fn": "example:roundtrip/math-api@0.1.0#scale", "args": [0] },
+        { "op": "invoke", "fn": "example:roundtrip/math-api@0.1.0#scale", "args": [14] },
+        { "op": "invoke", "fn": "example:roundtrip/math-api@0.1.0#scale", "args": [-7] },
+        { "op": "invoke", "fn": "math-api#scale", "args": [3] },
+        { "op": "invoke", "fn": "example:roundtrip/math-api#scale", "args": [4] },
+        { "op": "invoke", "fn": "scale", "args": [5] },
+        { "op": "invoke", "fn": "check-even", "args": [1, 2] },
+        { "op": "invoke", "fn": "check-even", "args": [4] }
+      ]
+    },
+    {
+      "name": "host-import-exception",
+      "host_mock": {
+        "kind": "fail-import",
+        "exception_type": "IllegalStateException",
+        "message": "simulated host import failure"
+      },
+      "steps": [
+        { "op": "invoke", "fn": "describe-code", "args": ["p", 1] },
+        { "op": "invoke", "fn": "check-even", "args": [2] }
+      ]
+    }
+  ]
+}

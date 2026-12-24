@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "composed-res",
+  "sessions": [
+    {
+      "name": "transfer",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "g",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        }
+      ]
+    }
+  ]
+}
