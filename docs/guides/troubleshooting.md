@@ -2,6 +2,9 @@
 
 > [English](../en/guides/troubleshooting.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 よくある症状と原因・対処方法をまとめています。
 
 ## ビルド・環境まわり

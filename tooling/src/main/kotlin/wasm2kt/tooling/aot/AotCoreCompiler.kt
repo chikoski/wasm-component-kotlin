@@ -13,7 +13,6 @@ import org.objectweb.asm.tree.analysis.SimpleVerifier
 import org.objectweb.asm.util.CheckClassAdapter
 import org.objectweb.asm.util.Textifier
 import org.objectweb.asm.util.TraceMethodVisitor
-import wasm2kt.tooling.JvmMethodSplitter
 import wasm2kt.tooling.ir.IrFuncType
 import wasm2kt.tooling.ir.IrModule
 import wasm2kt.tooling.ir.IrValType
@@ -31,6 +30,18 @@ import java.nio.file.Path
  * interpreter.
  */
 object AotCoreCompiler {
+    /** HotSpot C2 default HugeMethodLimit (methods strictly larger than this skip JIT by default). */
+    const val HOTSPOT_HUGE_METHOD_LIMIT_BYTES: Int = 8_000
+
+    /**
+     * Conservative JVM bytecode threshold corresponding to ART's 16,383 DEX 16-bit code unit limit
+     * (`Method exceeds compiler instruction limit` in `dex2oat`).
+     *
+     * Observed on `png_glitch` (`Core0MachineFuncGroup_0`): 24,557 JVM bytes produced 16,847 DEX
+     * code units (exceeded ART limit), while 20,245 JVM bytes produced 13,569 DEX code units.
+     */
+    const val ART_OVERSIZED_BYTECODE_THRESHOLD_BYTES: Int = 21_000
+
     fun compile(
         ir: IrModule,
         packageName: String,
@@ -90,8 +101,8 @@ object AotCoreCompiler {
                 maxMethodBytes = codeLen
                 maxMethodName = mName
             }
-            if (codeLen > JvmMethodSplitter.HOTSPOT_HUGE_METHOD_LIMIT_BYTES) hotspotOversized++
-            if (codeLen > JvmMethodSplitter.ART_OVERSIZED_BYTECODE_THRESHOLD_BYTES) artOversized++
+            if (codeLen > HOTSPOT_HUGE_METHOD_LIMIT_BYTES) hotspotOversized++
+            if (codeLen > ART_OVERSIZED_BYTECODE_THRESHOLD_BYTES) artOversized++
         }
         val maxCp = emitted.constantPoolCounts.values.maxOrNull() ?: 0
 
@@ -249,8 +260,8 @@ object AotCoreCompiler {
                     maxBytes = len
                     maxMethod = "$internalName.${key.name}${key.desc}"
                 }
-                if (len > JvmMethodSplitter.HOTSPOT_HUGE_METHOD_LIMIT_BYTES) hotspotOver++
-                if (len > JvmMethodSplitter.ART_OVERSIZED_BYTECODE_THRESHOLD_BYTES) artOver++
+                if (len > HOTSPOT_HUGE_METHOD_LIMIT_BYTES) hotspotOver++
+                if (len > ART_OVERSIZED_BYTECODE_THRESHOLD_BYTES) artOver++
             }
         }
 

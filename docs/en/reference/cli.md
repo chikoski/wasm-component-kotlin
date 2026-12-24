@@ -2,6 +2,9 @@
 
 > [日本語](../../reference/cli.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 The `wasm2kt` CLI provides two subcommands corresponding to build steps:
 
 * `wasm2kt generate` (default when no subcommand is given): Generates Kotlin bindings from `.wit` / `.wasm` / JSON AST.

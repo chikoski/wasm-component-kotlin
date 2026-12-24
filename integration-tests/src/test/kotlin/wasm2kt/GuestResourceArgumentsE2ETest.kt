@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.cli.GenerateCommand
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -63,10 +62,6 @@ class GuestResourceArgumentsE2ETest {
             return out.joinToString("\n")
         }
 
-        fun runWasmtime(wasm: Path): String = exercise { openSession(wasm) }
-
-        fun runChicory(component: ComponentBackendFactory): String = exercise { openSession(component) }
-
         fun runAot(component: ComponentBackendFactory): String = exercise { openSession(component) }
     """.trimIndent()
 
@@ -92,20 +87,6 @@ class GuestResourceArgumentsE2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exit, "Generated bindings + harness must compile")
         return java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader)
-    }
-
-    @Test
-    fun `guest resource arguments are checked on Wasmtime`(@TempDir tempDir: Path) {
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/counter.wasm")).toURI())
-        val result = compile(tempDir).loadClass("$pkg.HarnessKt").getDeclaredMethod("runWasmtime", Path::class.java).invoke(null, wasm)
-        assertEquals(expected, result)
-    }
-
-    @Test
-    fun `guest resource arguments are checked on Chicory`(@TempDir tempDir: Path) {
-        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/counter").toAbsolutePath())
-        val result = compile(tempDir).loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
-        assertEquals(expected, result)
     }
 
     @Test

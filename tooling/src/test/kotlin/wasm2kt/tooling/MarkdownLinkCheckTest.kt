@@ -33,7 +33,7 @@ class MarkdownLinkCheckTest {
         "samples",
         "fixtures",
         "decomposer",
-        "rust-bridge",
+        "oracle",
         "gradle-plugin",
     )
 

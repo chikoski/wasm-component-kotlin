@@ -9,7 +9,6 @@ import wasm2kt.cli.GenerateCommand
 import wasm2kt.generator.InterfaceManifest
 import wasm2kt.generator.WitToKotlinPoetConverter
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -84,10 +83,6 @@ class InterfaceMappingE2ETest {
             return "${'$'}run;${'$'}http;${'$'}fs;tally=${'$'}tally"
         }
 
-        fun runWasmtime(wasm: Path): String = withSession(wasm, imports) { exercise() }
-
-        fun runChicory(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
-
         fun runAot(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
     """.trimIndent()
 
@@ -136,9 +131,6 @@ class InterfaceMappingE2ETest {
         return java.net.URLClassLoader(arrayOf(classes.toUri().toURL(), library.toUri().toURL()), javaClass.classLoader)
     }
 
-    private fun chicoryComponent() =
-        ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/same-name").toAbsolutePath())
-
     @Test
     fun `the library manifest lists the generated interfaces`(@TempDir tempDir: Path) {
         val manifest = InterfaceManifest.readAll(listOf(buildLibrary(tempDir))).single()
@@ -150,26 +142,11 @@ class InterfaceMappingE2ETest {
     }
 
     @Test
-    fun `a library's host implementations run on Wasmtime`(@TempDir tempDir: Path) {
+    fun `a library's host implementations run on AOT`(@TempDir tempDir: Path) {
         val library = buildLibrary(tempDir)
         val loader = buildApp(tempDir, library, listOf("--library", library.toString()))
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wasm")).toURI())
-        assertEquals(expected, loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runWasmtime", Path::class.java).invoke(null, wasm))
-    }
-
-    @Test
-    fun `explicit mappings run on Chicory`(@TempDir tempDir: Path) {
-        val library = buildLibrary(tempDir)
-        val loader = buildApp(
-            tempDir,
-            library,
-            listOf(
-                "--with", "example:http/types@0.1.0=$libPkg.example.http.types",
-                "--with", "example:fs/types@0.1.0=$libPkg.example.fs.types",
-            ),
-        )
-        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java)
-            .invoke(null, chicoryComponent())
+        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java)
+            .invoke(null, AotTestComponents.factory("same-name"))
         assertEquals(expected, result)
     }
 

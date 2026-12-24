@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.ast.WitResolve
 import wasm2kt.generator.WitToKotlinPoetConverter
+import wasm2kt.tooling.aot.AotComponentBuild
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
@@ -134,14 +135,14 @@ class ExamplesBuildTest {
     }
 
     @Test
-    fun `async-pipeline partial stream consumption and wasi-cli error exit and mount cases run on Chicory`(@TempDir tempDir: Path) {
-        val asyncBuilt = ComponentBuild.run(
+    fun `async-pipeline partial stream consumption and wasi-cli error exit and mount cases run on AOT`(@TempDir tempDir: Path) {
+        val asyncBuilt = AotComponentBuild.run(
             component = fixtures.resolve("async-pipeline.wasm"),
             componentName = "async-pipeline",
             packageName = "com.example.asyncedge",
             workDir = tempDir.resolve("async-build"),
         )
-        val cliBuilt = ComponentBuild.run(
+        val cliBuilt = AotComponentBuild.run(
             component = fixtures.resolve("wasi-cli.wasm"),
             componentName = "wasi-cli",
             packageName = "com.example.cliedge",
@@ -415,7 +416,7 @@ class ExamplesBuildTest {
         libraryClasspath: List<Path> = emptyList(),
     ): String {
         val caseDir = tempDir.resolve(dirName)
-        val built = ComponentBuild.run(
+        val built = AotComponentBuild.run(
             component = fixtures.resolve(wasmFile),
             componentName = componentName,
             packageName = pkg,

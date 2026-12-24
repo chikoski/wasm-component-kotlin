@@ -2,6 +2,9 @@
 
 > [English](../en/reference/gradle-plugin.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 `io.github.wasm2kt` は、`.wasm` コンポーネントをビルド時に分解・コンパイルし、Kotlin バインディングを生成する Gradle プラグインです。
 Kotlin/JVM と Android のアプリケーションおよびライブラリプロジェクトに対応しています。バックエンドは `AOT` が既定で、`backend` プロパティにより `CHICORY` へ切り替えられます。
 

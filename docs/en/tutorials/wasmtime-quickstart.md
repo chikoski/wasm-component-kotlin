@@ -2,6 +2,9 @@
 
 > [日本語](../../tutorials/wasmtime-quickstart.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 This guide explains how to generate Kotlin bindings from a `.wit` or `.wasm` file using the `wasm2kt` CLI and execute them natively via the Rust Wasmtime bridge (Java 21 FFM API or JNI).
 
 If you want to run on pure JVM or Android, see the [Android Quickstart](android-quickstart.md) or [Kotlin/JVM Quickstart](jvm-quickstart.md).

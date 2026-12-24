@@ -28,7 +28,6 @@ import wasm2kt.runtime.canonical.WitType
 import wasm2kt.testing.JsonBackend
 import wasm2kt.testing.JsonHostImports
 import wasm2kt.testing.PlanTypes
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -270,7 +269,7 @@ class AotCanonicalAbiStrictnessTest {
                     resourcesDir.toUri().toURL(),
                 )
                 val loader = URLClassLoader(urls, AotCanonicalAbiStrictnessTest::class.java.classLoader)
-                val factoryClassName = "$pkg.${ComponentCodegen.componentObjectName(name)}"
+                val factoryClassName = "$pkg.${AotComponentCodegen.componentObjectName(name)}"
                 loader.loadClass(factoryClassName).getField("INSTANCE").get(null) as ComponentBackendFactory
             }
     }

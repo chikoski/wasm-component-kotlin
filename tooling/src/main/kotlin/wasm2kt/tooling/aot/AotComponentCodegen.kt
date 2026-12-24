@@ -16,6 +16,7 @@ import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.asTypeName
 import wasm2kt.ast.WitResolve
 import wasm2kt.generator.InterfaceManifest
+import wasm2kt.generator.NamingConventions
 import wasm2kt.generator.WitToKotlinPoetConverter
 import wasm2kt.runtime.ComponentBackend
 import wasm2kt.runtime.ComponentBackendFactory
@@ -37,8 +38,6 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.Transcoder
 import wasm2kt.runtime.canonical.WitType
-import wasm2kt.tooling.ComponentBuild
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.ir.IrValType
 import java.nio.file.Files
@@ -54,13 +53,15 @@ import java.nio.file.Path
  * backend differential and conformance suites.
  */
 object AotComponentCodegen {
+    fun componentObjectName(componentName: String): String = NamingConventions.toPascalCase(componentName) + "Component"
+
     fun generate(
         decomposedDir: Path,
         outputDir: Path,
         componentName: String,
         packageName: String,
         compiled: CompiledAotComponent,
-        internalPackage: String = ComponentBuild.internalPackage(packageName, componentName),
+        internalPackage: String = AotComponentBuild.internalPackage(packageName, componentName),
         worldName: String? = null,
         interfaceMappings: Map<String, String> = emptyMap(),
         libraryClasspath: List<Path> = emptyList(),
@@ -71,7 +72,6 @@ object AotComponentCodegen {
                 resolve = resolve,
                 targetPackage = packageName,
                 targetWorldName = worldName,
-                emitWasmtimeSessions = false,
                 interfaceMappings = interfaceMappings,
                 libraryManifests = InterfaceManifest.readAll(libraryClasspath),
                 aotDirectMode = false,
@@ -87,7 +87,6 @@ object AotComponentCodegen {
             resolve = resolve,
             targetPackage = packageName,
             targetWorldName = worldName,
-            emitWasmtimeSessions = false,
             interfaceMappings = interfaceMappings,
             libraryManifests = InterfaceManifest.readAll(libraryClasspath),
             aotDirectMode = true,
@@ -108,7 +107,7 @@ object AotComponentCodegen {
         componentName: String,
         packageName: String,
         compiled: CompiledAotComponent,
-        @Suppress("UNUSED_PARAMETER") internalPackage: String = ComponentBuild.internalPackage(packageName, componentName),
+        @Suppress("UNUSED_PARAMETER") internalPackage: String = AotComponentBuild.internalPackage(packageName, componentName),
     ) {
         Phase1ComponentEmitter(
             componentName = componentName,
@@ -123,7 +122,7 @@ object AotComponentCodegen {
         compiled: CompiledAotComponent,
     ) {
         private val plan: BuildPlan = compiled.plan
-        private val objectName: String = ComponentCodegen.componentObjectName(componentName)
+        private val objectName: String = componentObjectName(componentName)
         private val funcTypePool = FuncTypePool()
         private val exportFuncTypeIds: List<Int> = plan.exports.map { funcTypePool.intern(it.type) }
         private val trampolineFuncTypeIds: Map<Int, Int> = buildMap {

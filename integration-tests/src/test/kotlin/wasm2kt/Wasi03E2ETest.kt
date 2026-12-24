@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.cli.GenerateCommand
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -22,8 +21,8 @@ import kotlin.test.assertTrue
 /**
  * End-to-end test (#98, #188): a component importing WASI 0.3 interfaces (`random`, `clocks`,
  * `environment`, `stdin`, `stdout`, `exit`, `filesystem`) has bindings generated against
- * `:runtime-wasi` via its classpath [wasm2kt.generator.InterfaceManifest] and runs on both
- * Chicory and the AOT backend with `Linker.addWasi03` / `wasi03Imports`.
+ * `:runtime-wasi` via its classpath [wasm2kt.generator.InterfaceManifest] and runs on the AOT
+ * backend with `Linker.addWasi03` / `wasi03Imports`.
  */
 class Wasi03E2ETest {
     private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
@@ -316,13 +315,13 @@ class Wasi03E2ETest {
             arrayOf(aotCompiled.toUri().toURL(), aotClasses.toUri().toURL(), aotResources.toUri().toURL()),
             javaClass.classLoader,
         )
-        val objectName = wasm2kt.tooling.ComponentCodegen.componentObjectName(componentName)
+        val objectName = wasm2kt.tooling.aot.AotComponentCodegen.componentObjectName(componentName)
         val factory = loader.loadClass("$pkg.$objectName").getField("INSTANCE").get(null) as ComponentBackendFactory
         return factory to loader
     }
 
     @Test
-    fun `WASI 0_3 component runs end-to-end on Chicory using runtime-wasi`(@TempDir tempDir: Path) {
+    fun `WASI 0_3 component runs end-to-end on AOT using runtime-wasi`(@TempDir tempDir: Path) {
         val watFile = tempDir.resolve("wasi-app.wat")
         val wasmFile = tempDir.resolve("wasi-app.wasm")
         val decomposedDir = tempDir.resolve("decomposed")
@@ -392,7 +391,6 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI app bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-app", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
@@ -400,25 +398,20 @@ class Wasi03E2ETest {
                 val runMethod = harnessClass.getDeclaredMethod("runChecksOnChicory", ComponentBackendFactory::class.java, String::class.java)
                 val exitMethod = harnessClass.getDeclaredMethod("runExitOnChicory", ComponentBackendFactory::class.java, Int::class.javaPrimitiveType)
 
-                for ((label, factory, stdinText) in listOf(
-                    Triple("Chicory", backendFactory, "hello wasi"),
-                    Triple("AOT", aotFactory, "hello aot"),
-                )) {
-                    val stdout = runMethod.invoke(null, factory, stdinText) as String
-                    assertEquals("$stdinText!", stdout, "Unexpected stdout on $label")
+                val stdout = runMethod.invoke(null, aotFactory, "hello aot") as String
+                assertEquals("hello aot!", stdout, "Unexpected stdout on AOT")
 
-                    val thrown = assertFailsWith<java.lang.reflect.InvocationTargetException> {
-                        exitMethod.invoke(null, factory, 42)
-                    }.cause
-                    assertTrue(thrown is WasiExitException, "Expected WasiExitException on $label, got $thrown")
-                    assertEquals(42, thrown.statusCode)
-                }
+                val thrown = assertFailsWith<java.lang.reflect.InvocationTargetException> {
+                    exitMethod.invoke(null, aotFactory, 42)
+                }.cause
+                assertTrue(thrown is WasiExitException, "Expected WasiExitException on AOT, got $thrown")
+                assertEquals(42, thrown.statusCode)
             }
         }
     }
 
     @Test
-    fun `WASI 0_3 filesystem mounts work end-to-end on Chicory and enforce sandboxing`(@TempDir tempDir: Path) {
+    fun `WASI 0_3 filesystem mounts work end-to-end on AOT and enforce sandboxing`(@TempDir tempDir: Path) {
         val fsComponentWat = """
             (component
               (import "wasi:filesystem/types@0.3.0" (instance ${'$'}fs-types
@@ -771,16 +764,11 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI fs bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-fs", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
                 val harnessClass = loader.loadClass("$pkg.FsHarnessKt")
                 val runMethod = harnessClass.getDeclaredMethod("runFsOnChicory", ComponentBackendFactory::class.java, Path::class.java)
-
-                val writtenLen = runMethod.invoke(null, backendFactory, workDir) as Int
-                assertEquals("hello fs!".length, writtenLen)
-                assertEquals("hello fs!", Files.readString(workDir.resolve("output.txt")))
 
                 Files.writeString(workDir.resolve("input.txt"), "hello aot fs")
                 val aotWrittenLen = runMethod.invoke(null, aotFactory, workDir) as Int
@@ -975,14 +963,13 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI fixture bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-fixture", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
                 val harnessClass = loader.loadClass("$pkg.FixtureHarnessKt")
                 val runMethod = harnessClass.getDeclaredMethod("exerciseFixture", ComponentBackendFactory::class.java, Path::class.java)
 
-                for ((label, factory) in listOf("Chicory" to backendFactory, "AOT" to aotFactory)) {
+                for ((label, factory) in listOf("AOT" to aotFactory)) {
                     Files.deleteIfExists(workDir.resolve("output.txt"))
                     val result = runMethod.invoke(null, factory, workDir)
 

@@ -80,21 +80,14 @@ data class GeneratedKotlinFile(
 }
 
 private const val NO_PATH_BACKEND_MESSAGE =
-    "These bindings were generated without the Wasmtime backend; open a session with a ComponentBackendFactory " +
-        "(e.g. the generated <Name>Component) or assign WasmtimeSession.factory / bytesFactory."
+    "Open a session with a ComponentBackendFactory (e.g. the generated <Name>Component) " +
+        "or assign WasmtimeSession.factory / bytesFactory."
 
 /** KDoc of the generated `writeTo` / `read` of WIT types (ADR-0015). */
 private const val WRITE_TO_KDOC =
     "Writes this value in the binary format bindings and backends exchange (ADR-0015). Used by generated code.\n"
 private const val READ_KDOC =
     "Reads a value written in the binary format bindings and backends exchange (ADR-0015). Used by generated code.\n"
-
-/** KDoc for every generated entry point that loads a precompiled `.cwasm` (#33). */
-private const val PRECOMPILED_TRUST_KDOC =
-    "Opens a precompiled `.cwasm` made by `precompileComponent` with the same wasm2kt bridge build.\n\n" +
-        "**Only pass files from a trusted source** (e.g. produced by your own build): a `.cwasm` contains native " +
-        "code that Wasmtime runs without validating it, so a crafted file escapes the WebAssembly sandbox. " +
-        "`openSession` / `withSession` accept `.wasm` components only and reject `.cwasm`.\n"
 
 /**
  * Converts a [WitResolve] AST into [GeneratedKotlinFile]s according to the wasm2kt specification.
@@ -104,12 +97,6 @@ class WitToKotlinPoetConverter(
     private val resolve: WitResolve,
     private val targetPackage: String,
     private val targetWorldName: String? = null,
-    /**
-     * Emit the Wasmtime-backed (FFM / JNI) session implementations and make them the default for
-     * `openSession(Path | ByteArray)`. Disable for builds that only use a [wasm2kt.runtime.ComponentBackend]
-     * such as the Chicory backend (e.g. Android), so the bindings don't reference the Wasmtime bridge.
-     */
-    private val emitWasmtimeSessions: Boolean = true,
     /**
      * Imported interfaces not to generate (ADR-0014): fully qualified interface name with version
      * (`wasi:filesystem/types@0.3.0`) to the Kotlin package its bindings were generated into.
@@ -123,11 +110,6 @@ class WitToKotlinPoetConverter(
      * (see [manifest]), for a library other bindings map their imports to (ADR-0014).
      */
     private val interfacesOnly: Boolean = false,
-    /**
-     * The component's ID in a typed Wasmtime bridge (ADR-0016): the Wasmtime sessions open with it, so
-     * the bridge library must be a typed bridge that contains it. `null` uses the generic path.
-     */
-    private val bridgeId: String? = null,
     /**
      * Generate Phase 2 direct-wired AOT World DSL bindings (ADR-0023): `Session` exposes
      * `internal abstract fun __export_*`, `openSession`/`withSession` accept only
@@ -143,9 +125,6 @@ class WitToKotlinPoetConverter(
     }
 
     private val generatedTupleArities = mutableSetOf<Int>()
-
-    /** `, "<bridgeId>"` for the bridges' `open*` calls, or nothing. */
-    private val bridgeIdArg: CodeBlock = bridgeId?.let { CodeBlock.of(", %S", it) } ?: CodeBlock.of("")
 
     /** Imported interfaces mapped to existing packages, by interface id (ADR-0014). */
     private var mappedPackages: Map<Int, String> = emptyMap()
@@ -634,58 +613,6 @@ class WitToKotlinPoetConverter(
                 )
             }
 
-            // Precompiled .cwasm images run native code without validation, so they get their own,
-            // explicitly named entry points instead of being accepted by openSession (#33).
-            if (emitWasmtimeSessions) {
-                for ((paramName, paramType) in listOf("cwasmPath" to pathClass, "cwasmBytes" to byteArrayClass)) {
-                    worldObjBuilder.addFunction(
-                        FunSpec.builder("openPrecompiledSession")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter(paramName, paramType)
-                            .addParameter(importsParam())
-                            .returns(sessionClassName)
-                            .addStatement("val linker = %N(imports)", linkFunctionName)
-                            .addStatement("val resources = %T()", hostResourceTableClass)
-                            .addStatement(
-                                "return Session(%T(resources.bind { %T.openPrecompiled($paramName, linker) }, resources))",
-                                hostResourceBoundSessionClass,
-                                runtimeSessionClass,
-                            )
-                            .build(),
-                    )
-                    worldObjBuilder.addFunction(
-                        FunSpec.builder("withPrecompiledSession")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addModifiers(KModifier.INLINE)
-                            .addTypeVariable(typeVarR)
-                            .addParameter(paramName, paramType)
-                            .addParameter(importsParam())
-                            .addParameter("block", contextLambdaType)
-                            .returns(typeVarR)
-                            .addStatement("return openPrecompiledSession($paramName, imports).use { session -> context(session) { block() } }")
-                            .build(),
-                    )
-                    worldObjBuilder.addFunction(
-                        FunSpec.builder("withPrecompiledSessionBlocking")
-                            .addKdoc(
-                                PRECOMPILED_TRUST_KDOC +
-                                    "\nBlocks the calling thread via `runBlocking` until [block] returns; do not call " +
-                                    "from a UI/main thread or from inside an existing coroutine (use " +
-                                    "`withPrecompiledSession` instead).\n",
-                            )
-                            .addTypeVariable(typeVarR)
-                            .addParameter(paramName, paramType)
-                            .addParameter(importsParam())
-                            .addParameter("block", blockingContextLambdaType)
-                            .returns(typeVarR)
-                            .addStatement(
-                                "return openPrecompiledSession($paramName, imports).use { session -> %M { context(session) { block() } } }",
-                                runBlockingMember,
-                            )
-                            .build(),
-                    )
-                }
-            }
         }
 
         // 5. Exports: world-level functions on the world object, interfaces in their own package.
@@ -1242,13 +1169,10 @@ class WitToKotlinPoetConverter(
     private fun checkReservedWorldNames(world: WitWorld) {
         val baseReservedTypes = setOf(
             "Session", "Imports", "WitSession", "WitExports", "WitOption", "WitResult", "CodePoint", "WasmtimeSession",
-            "FfmWasmtimeSession", "JniWasmtimeSession", "InMemoryWasmtimeSession", "BackendWasmtimeSession", "HostResourceBoundSession",
+            "InMemoryWasmtimeSession", "BackendWasmtimeSession", "HostResourceBoundSession",
         )
         val reservedTypes = if (aotDirectMode) baseReservedTypes + "AotImports" else baseReservedTypes
-        val reservedFunctions = setOf(
-            "imports", "openSession", "withSession", "withSessionBlocking",
-            "openPrecompiledSession", "withPrecompiledSession", "withPrecompiledSessionBlocking",
-        )
+        val reservedFunctions = setOf("imports", "openSession", "withSession", "withSessionBlocking")
         val clashes = mutableListOf<String>()
         resolve.types.forEachIndexed { idx, def ->
             val name = def.name ?: return@forEachIndexed
@@ -3072,12 +2996,8 @@ class WitToKotlinPoetConverter(
         if (interfacesOnly) return fileBuilder.build()
 
         if (!aotDirectMode) {
-            // 4. WasmtimeSession runtime bridge interface, FfmWasmtimeSession, JniWasmtimeSession & InMemoryWasmtimeSession
+            // 4. WasmtimeSession runtime bridge interface, BackendWasmtimeSession & InMemoryWasmtimeSession
             fileBuilder.addType(buildWasmtimeSessionTypeSpec())
-            if (emitWasmtimeSessions) {
-                fileBuilder.addType(buildFfmWasmtimeSessionTypeSpec())
-                fileBuilder.addType(buildJniWasmtimeSessionTypeSpec())
-            }
             fileBuilder.addType(buildInMemoryWasmtimeSessionTypeSpec())
             fileBuilder.addType(buildBackendWasmtimeSessionTypeSpec())
             fileBuilder.addType(buildHostResourceBoundSessionTypeSpec())
@@ -3466,8 +3386,6 @@ class WitToKotlinPoetConverter(
         val pathClass = ClassName("java.nio.file", "Path")
         val byteArrayClass = ClassName("kotlin", "ByteArray")
         val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
-        val ffmSessionClass = ClassName(targetPackage, "FfmWasmtimeSession")
-        val jniSessionClass = ClassName(targetPackage, "JniWasmtimeSession")
         val typeR = TypeVariableName("R")
         val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
 
@@ -3511,7 +3429,7 @@ class WitToKotlinPoetConverter(
                     .addTypeVariable(typeR)
                     .addParameter("block", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(componentBackendClass)), returnType = typeR).copy(suspending = true))
                     .returns(typeR)
-                    .addStatement("throw %T(%S)", UnsupportedOperationException::class, "Streams and futures need the Chicory backend (ADR-0005)")
+                    .addStatement("throw %T(%S)", UnsupportedOperationException::class, "Streams and futures need an async-capable ComponentBackendFactory")
                     .build(),
             )
             .addFunction(
@@ -3520,7 +3438,7 @@ class WitToKotlinPoetConverter(
                     .addTypeVariable(typeR)
                     .addParameter("block", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(componentBackendClass)), returnType = typeR))
                     .returns(typeR)
-                    .addStatement("throw %T(%S)", UnsupportedOperationException::class, "Streams and futures need the Chicory backend (ADR-0005)")
+                    .addStatement("throw %T(%S)", UnsupportedOperationException::class, "Streams and futures need an async-capable ComponentBackendFactory")
                     .build(),
             )
             .addFunction(
@@ -3557,18 +3475,6 @@ class WitToKotlinPoetConverter(
             )
             .addType(
                 TypeSpec.companionObjectBuilder()
-                    .apply {
-                        if (emitWasmtimeSessions) {
-                            addProperty(
-                                PropertySpec.builder("isFfmAvailable", BOOLEAN, KModifier.PRIVATE)
-                                    .initializer(
-                                        "try { Class.forName(%S); true } catch (_: Throwable) { false }",
-                                        "java.lang.foreign.Linker",
-                                    )
-                                    .build(),
-                            )
-                        }
-                    }
                     .addProperty(
                         PropertySpec.builder(
                             "factory",
@@ -3581,17 +3487,7 @@ class WitToKotlinPoetConverter(
                             ),
                         )
                             .mutable(true)
-                            .apply {
-                                if (emitWasmtimeSessions) {
-                                    initializer(
-                                        "{ wasmPath, imports -> if (isFfmAvailable) %T.open(wasmPath, imports) else %T.open(wasmPath, imports) }",
-                                        ffmSessionClass,
-                                        jniSessionClass,
-                                    )
-                                } else {
-                                    initializer("{ _, _ -> error(%S) }", NO_PATH_BACKEND_MESSAGE)
-                                }
-                            }
+                            .initializer("{ _, _ -> error(%S) }", NO_PATH_BACKEND_MESSAGE)
                             .build(),
                     )
                     .addProperty(
@@ -3606,41 +3502,9 @@ class WitToKotlinPoetConverter(
                             ),
                         )
                             .mutable(true)
-                            .apply {
-                                if (emitWasmtimeSessions) {
-                                    initializer(
-                                        "{ wasmBytes, imports -> if (isFfmAvailable) %T.open(wasmBytes, imports) else %T.open(wasmBytes, imports) }",
-                                        ffmSessionClass,
-                                        jniSessionClass,
-                                    )
-                                } else {
-                                    initializer("{ _, _ -> error(%S) }", NO_PATH_BACKEND_MESSAGE)
-                                }
-                            }
+                            .initializer("{ _, _ -> error(%S) }", NO_PATH_BACKEND_MESSAGE)
                             .build(),
                     )
-                    .addProperty(precompiledFactoryProperty("precompiledFactory", "cwasmPath", pathClass, runtimeSessionClass, ffmSessionClass, jniSessionClass))
-                    .addProperty(precompiledFactoryProperty("precompiledBytesFactory", "cwasmBytes", byteArrayClass, runtimeSessionClass, ffmSessionClass, jniSessionClass))
-                    .apply {
-                        if (emitWasmtimeSessions) {
-                            addFunction(
-                                FunSpec.builder("useJniBackend")
-                                    .addStatement("factory = { wasmPath, imports -> %T.open(wasmPath, imports) }", jniSessionClass)
-                                    .addStatement("bytesFactory = { wasmBytes, imports -> %T.open(wasmBytes, imports) }", jniSessionClass)
-                                    .addStatement("precompiledFactory = { cwasmPath, imports -> %T.openPrecompiled(cwasmPath, imports) }", jniSessionClass)
-                                    .addStatement("precompiledBytesFactory = { cwasmBytes, imports -> %T.openPrecompiled(cwasmBytes, imports) }", jniSessionClass)
-                                    .build(),
-                            )
-                            addFunction(
-                                FunSpec.builder("useFfmBackend")
-                                    .addStatement("factory = { wasmPath, imports -> %T.open(wasmPath, imports) }", ffmSessionClass)
-                                    .addStatement("bytesFactory = { wasmBytes, imports -> %T.open(wasmBytes, imports) }", ffmSessionClass)
-                                    .addStatement("precompiledFactory = { cwasmPath, imports -> %T.openPrecompiled(cwasmPath, imports) }", ffmSessionClass)
-                                    .addStatement("precompiledBytesFactory = { cwasmBytes, imports -> %T.openPrecompiled(cwasmBytes, imports) }", ffmSessionClass)
-                                    .build(),
-                            )
-                        }
-                    }
                     .addFunction(
                         FunSpec.builder("open")
                             .addParameter("wasmPath", pathClass)
@@ -3657,322 +3521,14 @@ class WitToKotlinPoetConverter(
                             .addStatement("return bytesFactory(wasmBytes, imports)")
                             .build(),
                     )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmPath", pathClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(runtimeSessionClass)
-                            .addStatement("return precompiledFactory(cwasmPath, imports)")
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmBytes", byteArrayClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(runtimeSessionClass)
-                            .addStatement("return precompiledBytesFactory(cwasmBytes, imports)")
-                            .build(),
-                    )
-                    .build(),
-            )
-            .build()
-    }
-
-    /** `precompiledFactory` / `precompiledBytesFactory` on the generated `WasmtimeSession` companion. */
-    private fun precompiledFactoryProperty(
-        name: String,
-        paramName: String,
-        paramType: TypeName,
-        runtimeSessionClass: ClassName,
-        ffmSessionClass: ClassName,
-        jniSessionClass: ClassName,
-    ): PropertySpec {
-        val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
-        return PropertySpec.builder(
-            name,
-            LambdaTypeName.get(
-                parameters = listOf(
-                    ParameterSpec.builder(paramName, paramType).build(),
-                    ParameterSpec.builder("imports", anyNullable).build(),
-                ),
-                returnType = runtimeSessionClass,
-            ),
-        )
-            .mutable(true)
-            .apply {
-                if (emitWasmtimeSessions) {
-                    initializer(
-                        "{ $paramName, imports -> if (isFfmAvailable) %T.openPrecompiled($paramName, imports) else %T.openPrecompiled($paramName, imports) }",
-                        ffmSessionClass,
-                        jniSessionClass,
-                    )
-                } else {
-                    initializer("{ _, _ -> error(%S) }", NO_PATH_BACKEND_MESSAGE)
-                }
-            }
-            .build()
-    }
-
-    /**
-     * `invoke`, `newResource`, `invokeMethod` and `dropResource` of a session backed by a native bridge
-     * ([bridge] is the bridge expression, `%T` standing for [bridgeClass]). Function names are
-     * resolved once per session (ADR-0015).
-     */
-    private fun nativeSessionCallFunctions(bridge: String, bridgeClass: ClassName?, sessionName: String): List<FunSpec> {
-        val typeR = TypeVariableName("R")
-        val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
-        val synchronizedAnnotation = ClassName("kotlin.jvm", "Synchronized")
-        val bridgeArgs = listOfNotNull(bridgeClass).toTypedArray<Any>()
-        val invoke = callFunctionSpec("invoke", typeR, anyNullable)
-            .addAnnotation(synchronizedAnnotation)
-            .addModifiers(KModifier.OVERRIDE)
-            .addStatement("check(!isClosed) { %S }", "$sessionName is already closed")
-            .addStatement("writer.reset()")
-            .addStatement("encode(writer)")
-            .addStatement("val index = functionIndices.getOrPut(functionName) { $bridge.resolve(sessionPtr, functionName) }", *bridgeArgs)
-            .addStatement("return decode($bridge.invoke(sessionPtr, index, writer))", *bridgeArgs)
-            .build()
-        val newResource = FunSpec.builder("newResource")
-            .addModifiers(KModifier.OVERRIDE)
-            .addParameter("constructorName", STRING)
-            .addParameter("args", ARRAY.parameterizedBy(WildcardTypeName.producerOf(anyNullable)))
-            .addParameter("encode", encodeLambdaType)
-            .returns(INT)
-            .addStatement("return invoke(constructorName, args, encode) { it.int() }")
-            .build()
-        val invokeMethod = FunSpec.builder("invokeMethod")
-            .addModifiers(KModifier.OVERRIDE)
-            .addTypeVariable(typeR)
-            .addParameter("handle", INT)
-            .addParameter("methodName", STRING)
-            .addParameter("args", ARRAY.parameterizedBy(WildcardTypeName.producerOf(anyNullable)))
-            .addParameter("encode", encodeLambdaType)
-            .addParameter("decode", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(witReaderClass)), returnType = typeR))
-            .returns(typeR)
-            .addKdoc("[encode] writes the handle first, as the method's `self`.\n")
-            .addStatement("return invoke(methodName, args, encode, decode)")
-            .build()
-        val dropResource = FunSpec.builder("dropResource")
-            .addAnnotation(synchronizedAnnotation)
-            .addModifiers(KModifier.OVERRIDE)
-            .addParameter("handle", INT)
-            .addStatement("check(!isClosed) { %S }", "$sessionName is already closed")
-            .addStatement("$bridge.dropResource(sessionPtr, handle)", *bridgeArgs)
-            .build()
-        return listOf(invoke, newResource, invokeMethod, dropResource)
-    }
-
-    private fun buildFfmWasmtimeSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
-        val ffmSessionClass = ClassName(targetPackage, "FfmWasmtimeSession")
-        val ffmBridgeClass = ClassName("wasm2kt.runtime", "FfmWasmtimeBridge")
-        val pathClass = ClassName("java.nio.file", "Path")
-        val byteArrayClass = ClassName("kotlin", "ByteArray")
-        val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
-        val synchronizedAnnotation = ClassName("kotlin.jvm", "Synchronized")
-        val typeR = TypeVariableName("R")
-
-        // NOTE: This generated class intentionally does not reference `java.lang.foreign.*` directly.
-        // All FFM types (Arena / MemorySegment) are encapsulated inside FfmWasmtimeBridge so the generated
-        // WitSupport.kt also compiles against Android SDKs that lack the FFM API.
-        return TypeSpec.classBuilder("FfmWasmtimeSession")
-            .addSuperinterface(runtimeSessionClass)
-            .primaryConstructor(
-                FunSpec.constructorBuilder()
-                    .addModifiers(KModifier.PRIVATE)
-                    .addParameter("bridge", ffmBridgeClass)
-                    .addParameter("sessionPtr", LONG)
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("bridge", ffmBridgeClass, KModifier.PRIVATE)
-                    .initializer("bridge")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("sessionPtr", LONG, KModifier.PRIVATE)
-                    .initializer("sessionPtr")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("isClosed", BOOLEAN)
-                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
-                    .mutable(true)
-                    .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
-                    .initializer("false")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("functionIndices", ClassName("kotlin.collections", "HashMap").parameterizedBy(STRING, INT), KModifier.PRIVATE)
-                    .initializer("HashMap()")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("writer", witWriterClass, KModifier.PRIVATE)
-                    .initializer("%T()", witWriterClass)
-                    .build(),
-            )
-            .addFunctions(nativeSessionCallFunctions("bridge", null, "FfmWasmtimeSession"))
-            .addFunction(
-                FunSpec.builder("close")
-                    .addAnnotation(synchronizedAnnotation)
-                    .addModifiers(KModifier.OVERRIDE)
-                    .beginControlFlow("if (!isClosed)")
-                    .addStatement("isClosed = true")
-                    .addStatement("bridge.sessionClose(sessionPtr)")
-                    .endControlFlow()
-                    .build(),
-            )
-            .addType(
-                TypeSpec.companionObjectBuilder()
-                    .addFunction(
-                        FunSpec.builder("open")
-                            .addParameter("wasmPath", pathClass)
-                            .addParameter("imports", anyNullable)
-                            .addParameter(
-                                ParameterSpec.builder("bridge", ffmBridgeClass)
-                                    .defaultValue("%T.getDefault()", ffmBridgeClass)
-                                    .build(),
-                            )
-                            .returns(ffmSessionClass)
-                            .addStatement("return %T(bridge, bridge.openSession(wasmPath, imports%L))", ffmSessionClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("open")
-                            .addParameter("wasmBytes", byteArrayClass)
-                            .addParameter("imports", anyNullable)
-                            .addParameter(
-                                ParameterSpec.builder("bridge", ffmBridgeClass)
-                                    .defaultValue("%T.getDefault()", ffmBridgeClass)
-                                    .build(),
-                            )
-                            .returns(ffmSessionClass)
-                            .addStatement("return %T(bridge, bridge.openSessionBytes(wasmBytes, imports%L))", ffmSessionClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmPath", pathClass)
-                            .addParameter("imports", anyNullable)
-                            .addParameter(ParameterSpec.builder("bridge", ffmBridgeClass).defaultValue("%T.getDefault()", ffmBridgeClass).build())
-                            .returns(ffmSessionClass)
-                            .addStatement("return %T(bridge, bridge.openPrecompiledSession(cwasmPath, imports%L))", ffmSessionClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmBytes", byteArrayClass)
-                            .addParameter("imports", anyNullable)
-                            .addParameter(ParameterSpec.builder("bridge", ffmBridgeClass).defaultValue("%T.getDefault()", ffmBridgeClass).build())
-                            .returns(ffmSessionClass)
-                            .addStatement("return %T(bridge, bridge.openPrecompiledSessionBytes(cwasmBytes, imports%L))", ffmSessionClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .build(),
-            )
-            .build()
-    }
-
-    private fun buildJniWasmtimeSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
-        val jniSessionClass = ClassName(targetPackage, "JniWasmtimeSession")
-        val jniBridgeClass = ClassName("wasm2kt.runtime", "JniWasmtimeBridge")
-        val pathClass = ClassName("java.nio.file", "Path")
-        val byteArrayClass = ClassName("kotlin", "ByteArray")
-        val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
-        val typeR = TypeVariableName("R")
-
-        return TypeSpec.classBuilder("JniWasmtimeSession")
-            .addSuperinterface(runtimeSessionClass)
-            .primaryConstructor(
-                FunSpec.constructorBuilder()
-                    .addModifiers(KModifier.PRIVATE)
-                    .addParameter("sessionPtr", LONG)
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("sessionPtr", LONG, KModifier.PRIVATE)
-                    .initializer("sessionPtr")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("isClosed", BOOLEAN)
-                    .addAnnotation(ClassName("kotlin.jvm", "Volatile"))
-                    .mutable(true)
-                    .setter(FunSpec.setterBuilder().addModifiers(KModifier.PRIVATE).build())
-                    .initializer("false")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("functionIndices", ClassName("kotlin.collections", "HashMap").parameterizedBy(STRING, INT), KModifier.PRIVATE)
-                    .initializer("HashMap()")
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("writer", witWriterClass, KModifier.PRIVATE)
-                    .initializer("%T()", witWriterClass)
-                    .build(),
-            )
-            .addFunctions(nativeSessionCallFunctions("%T", jniBridgeClass, "JniWasmtimeSession"))
-            .addFunction(
-                FunSpec.builder("close")
-                    .addAnnotation(ClassName("kotlin.jvm", "Synchronized"))
-                    .addModifiers(KModifier.OVERRIDE)
-                    .beginControlFlow("if (!isClosed)")
-                    .addStatement("isClosed = true")
-                    .addStatement("%T.nativeSessionClose(sessionPtr)", jniBridgeClass)
-                    .endControlFlow()
-                    .build(),
-            )
-            .addType(
-                TypeSpec.companionObjectBuilder()
-                    .addFunction(
-                        FunSpec.builder("open")
-                            .addParameter("wasmPath", pathClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(jniSessionClass)
-                            .addStatement("return %T(%T.openSession(wasmPath, imports%L))", jniSessionClass, jniBridgeClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("open")
-                            .addParameter("wasmBytes", byteArrayClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(jniSessionClass)
-                            .addStatement("return %T(%T.openSessionBytes(wasmBytes, imports%L))", jniSessionClass, jniBridgeClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmPath", pathClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(jniSessionClass)
-                            .addStatement("return %T(%T.openPrecompiledSession(cwasmPath, imports%L))", jniSessionClass, jniBridgeClass, bridgeIdArg)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("openPrecompiled")
-                            .addKdoc(PRECOMPILED_TRUST_KDOC)
-                            .addParameter("cwasmBytes", byteArrayClass)
-                            .addParameter("imports", anyNullable)
-                            .returns(jniSessionClass)
-                            .addStatement("return %T(%T.openPrecompiledSessionBytes(cwasmBytes, imports%L))", jniSessionClass, jniBridgeClass, bridgeIdArg)
-                            .build(),
-                    )
                     .build(),
             )
             .build()
     }
 
     /**
-     * Adapts any [wasm2kt.runtime.ComponentBackend] (such as the Chicory backend) to the generated
-     * `WasmtimeSession` contract, using the same JSON value encoding as the Wasmtime bridge.
+     * Adapts any [wasm2kt.runtime.ComponentBackend] to the generated `WasmtimeSession` contract,
+     * using the binary value encoding (ADR-0015).
      */
     private fun buildBackendWasmtimeSessionTypeSpec(): TypeSpec {
         val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")

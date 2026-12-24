@@ -18,7 +18,6 @@ import wasm2kt.runtime.ComponentTrapException
 import wasm2kt.runtime.WitWriter
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.testing.JsonBackend
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
 import java.io.File
@@ -202,7 +201,7 @@ class AotComposedComponentTest {
 
         val urls = arrayOf(compiledKtDir.toUri().toURL(), classesDir.toUri().toURL(), resourcesDir.toUri().toURL())
         URLClassLoader(urls, javaClass.classLoader).use { loader ->
-            val factory = loader.loadClass("$pkg.${ComponentCodegen.componentObjectName("shared-table")}")
+            val factory = loader.loadClass("$pkg.${AotComponentCodegen.componentObjectName("shared-table")}")
                 .getField("INSTANCE").get(null) as ComponentBackendFactory
 
             factory.instantiate(null).use { component ->

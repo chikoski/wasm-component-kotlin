@@ -2,7 +2,7 @@
 
 > [English](README.md)
 
-`io.github.wasm2kt` Gradle プラグインを使って `.wasm` コンポーネントをビルド時に分解・静的 JVM バイトコードへコンパイルし、ネイティブライブラリ（JNI / FFM）を使わずに Pure JVM（既定の `AOT` バックエンド）上で実行するサンプルです。`backend.set(Wasm2KtBackend.CHICORY)` によるオプトアウトにも対応します。
+`io.github.wasm2kt` Gradle プラグインを使って `.wasm` コンポーネントをビルド時に分解し、静的 JVM バイトコードへコンパイルして実行するサンプルです。ネイティブライブラリを使わずに Pure JVM の `AOT` バックエンド上で動作します。
 
 ---
 

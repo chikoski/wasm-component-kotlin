@@ -1,7 +1,6 @@
 package wasm2kt.bench
 
-import wasm2kt.tooling.BuildBackend
-import wasm2kt.tooling.ComponentBuild
+import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
 import java.nio.file.Files
@@ -12,7 +11,7 @@ import kotlin.io.path.name
 
 /**
  * Builds async and WASI 0.3 benchmark components (`async-stream`, `async-pipeline`, `wasi-03`)
- * for both Chicory and AOT backends, and records build-time output size/time stats.
+ * on the AOT backend and records build-time output size/time stats.
  */
 fun main(args: Array<String>) {
     val fixtures = Paths.get(args[0])
@@ -20,7 +19,6 @@ fun main(args: Array<String>) {
     val kotlinOut = out.resolve("kotlin")
     val wasiLibrary = resolveWasiLibraryPath()
 
-    val chicoryStats = StringBuilder("component\tcomponent_bytes\tcore_modules\tcore_bytes\tfunctions\tinterpreted_functions\tclass_files\tclass_bytes\tmeta_bytes\tplan_bytes\tbuild_ms\n")
     val aotStats = StringBuilder("component\tcomponent_bytes\tcore_modules\tcore_bytes\tfunctions\tsplit_functions\tgenerated_helpers\tclass_files\tclass_bytes\tdata_bytes\tmax_method_bytes\tbuild_ms\n")
 
     for (name in args.drop(2)) {
@@ -29,46 +27,13 @@ fun main(args: Array<String>) {
         val libs = if (name == "wasi-03") listOf(wasiLibrary) else emptyList()
         val wasm = fixtures.resolve("$name.wasm")
 
-        val chicoryWork = out.resolve("work/$name-chicory")
-        chicoryWork.toFile().deleteRecursively()
-        val cStart = System.nanoTime()
-        val cBuilt = ComponentBuild.run(
-            component = wasm,
-            componentName = name,
-            packageName = basePkg,
-            workDir = chicoryWork,
-            libraryClasspath = libs,
-            backend = BuildBackend.CHICORY,
-        )
-        val cBuildMs = (System.nanoTime() - cStart) / 1_000_000
-        copyTree(cBuilt.kotlinDir, kotlinOut)
-        copyTree(cBuilt.classesDir, out.resolve("classes"))
-        copyTree(cBuilt.resourcesDir, out.resolve("resources"))
-
-        val decomposed = chicoryWork.resolve("decomposed")
-        copyTree(decomposed, out.resolve("decomposed/$name"))
-
-        val coreFiles = Files.list(decomposed).use { s -> s.filter { it.name.matches(Regex("core\\d+\\.wasm")) }.toList() }
-        val functions = coreFiles.sumOf { f -> com.dylibso.chicory.wasm.Parser.parse(f).functionSection().functionCount() }
-        val interpreted = coreFiles.sumOf { f ->
-            val cfg = com.dylibso.chicory.build.time.compiler.Config.builder()
-                .withWasmFile(f).withName("$basePkg.recount.C").withTargetClassFolder(chicoryWork.resolve("recount/classes"))
-                .withTargetSourceFolder(chicoryWork.resolve("recount/src")).withTargetWasmFolder(chicoryWork.resolve("recount/res"))
-                .withInterpreterFallback(com.dylibso.chicory.compiler.InterpreterFallback.SILENT).build()
-            com.dylibso.chicory.build.time.compiler.Generator(cfg).generateResources().size
-        }
-        val cClasses = Files.walk(cBuilt.classesDir).use { s -> s.filter { it.toString().endsWith(".class") }.toList() }
-        val cMetaBytes = Files.walk(cBuilt.resourcesDir).use { s -> s.filter { it.toString().endsWith(".meta") }.mapToLong { Files.size(it) }.sum() }
-        val cPlanBytes = Files.walk(cBuilt.resourcesDir).use { s -> s.filter { it.fileName.toString() == "plan.json" }.mapToLong { Files.size(it) }.sum() }
-        chicoryStats.append(
-            listOf(
-                name, Files.size(wasm), coreFiles.size, coreFiles.sumOf { Files.size(it) }, functions,
-                interpreted, cClasses.size, cClasses.sumOf { Files.size(it) }, cMetaBytes, cPlanBytes, cBuildMs,
-            ).joinToString("\t"),
-        ).append('\n')
-
         val aotWork = out.resolve("work/$name-aot")
         aotWork.toFile().deleteRecursively()
+        val decomposed = aotWork.resolve("decomposed")
+        Decomposer.decompose(wasm, decomposed)
+        val coreFiles = Files.list(decomposed).use { s -> s.filter { it.name.matches(Regex("core\\d+\\.wasm")) }.toList() }
+        val functions = coreFiles.sumOf { f -> com.dylibso.chicory.wasm.Parser.parse(f).functionSection().functionCount() }
+
         val aotClasses = aotWork.resolve("classes")
         val aotResources = aotWork.resolve("resources")
         val aotKotlin = aotWork.resolve("kotlin")
@@ -104,11 +69,9 @@ fun main(args: Array<String>) {
             ).joinToString("\t"),
         ).append('\n')
 
-        println("prepared async $name: chicory=${cBuildMs}ms (classes=${cClasses.sumOf { Files.size(it) }}B, meta=${cMetaBytes}B, plan=${cPlanBytes}B), aot=${aBuildMs}ms (classes=${aClassFiles.sumOf { Files.size(it) }}B, data=${aDataBytes}B)")
+        println("prepared async $name: aot=${aBuildMs}ms (classes=${aClassFiles.sumOf { Files.size(it) }}B, data=${aDataBytes}B)")
     }
-    Files.writeString(out.resolve("async-build-stats.tsv"), chicoryStats)
     Files.writeString(out.resolve("async-aot-build-stats.tsv"), aotStats)
-    print(chicoryStats)
     print(aotStats)
 }
 
