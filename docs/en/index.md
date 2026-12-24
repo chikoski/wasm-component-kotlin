@@ -34,7 +34,7 @@ Choose a starting point based on your role and goal.
 * [Host Imports and Sharing Interfaces](guides/host-imports.md): `imports(...)`, `Linker`, host-defined `resource`s, and mapping existing packages (`with`)
 * [Resources and Ownership](guides/resources-and-ownership.md): Component-defined `resource`s, `own` vs. `borrow`, and `AutoCloseable`
 * [Errors and Traps](guides/errors-and-traps.md): `ComponentTrapException`, instance poisoning, and how host argument errors differ
-* [Testing](guides/testing.md): Unit tests with Gradle-generated bindings, `InMemoryWasmtimeSession`, and `ChicoryComponent.fromDirectory`
+* [Testing](guides/testing.md): Unit tests with Gradle-generated bindings, `InMemoryComponentSession`, and `ChicoryComponent.fromDirectory`
 * [Authoring Components](guides/authoring-components.md): Supported WIT features, building with Rust, and pre-checking unsupported features
 * [Troubleshooting](guides/troubleshooting.md): JDK and Gradle daemon setup, native bridge discovery, large wasm functions, and more
 

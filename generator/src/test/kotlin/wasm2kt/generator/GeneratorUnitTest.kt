@@ -461,10 +461,10 @@ class GeneratorUnitTest {
     }
 
     @Test
-    fun `aotDirectMode omits wire codecs, Linker, WasmtimeSession, and uses AotComponentFactory`() {
+    fun `aotDirectMode omits wire codecs, Linker, ComponentSession, and uses AotComponentFactory`() {
         val (files, model) = generateAot("roundtrip")
         val allText = files.values.joinToString("\n")
-        for (forbidden in listOf("WitWriter", "WitReader", "WasmtimeSession", "BackendWasmtimeSession", "HostResourceBoundSession", "ComponentBackendFactory", "Linker", "ImportsFactory")) {
+        for (forbidden in listOf("WitWriter", "WitReader", "ComponentSession", "BackendComponentSession", "WasmtimeSession", "BackendWasmtimeSession", "HostResourceBoundSession", "ComponentBackendFactory", "Linker", "ImportsFactory")) {
             assertFalse(forbidden in allText, "Unmapped AOT mode must not reference $forbidden")
         }
         val world = files.getValue("RoundtripWorld")
@@ -719,9 +719,9 @@ class GeneratorUnitTest {
     }
 
     @Test
-    fun `BackendWasmtimeSession uses Volatile isClosed and guards suspending checks`() {
+    fun `BackendComponentSession uses Volatile isClosed and guards suspending checks`() {
         val support = generate("roundtrip").getValue("WitSupport")
-        val backend = support.substringAfter("class BackendWasmtimeSession").substringBefore("class InMemoryWasmtimeSession")
+        val backend = support.substringAfter("class BackendComponentSession").substringBefore("class InMemoryComponentSession")
         assertTrue("@Volatile\n  var isClosed: Boolean = false" in backend || Regex("""@Volatile\s+var isClosed:\s*Boolean\s*=\s*false""").containsMatchIn(backend), backend)
         val invokeSusp = backend.substringAfter("override suspend fun <R> invokeSuspending").substringBefore("override suspend fun <R> invokeMethodSuspending")
         assertTrue("synchronized(this) { check(!isClosed)" in invokeSusp, invokeSusp)

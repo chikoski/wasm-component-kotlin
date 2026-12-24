@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-24。対象ブランチは `feat/adr-0027-phase4-self-hosted-decomposer`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 4 による `:aot-compiler` モジュール分離、`decomposer` のゼロインポート WIT コンポーネント化とビルド時セルフホスト化、`chicory-compiler`・`chicory-wasi`・ASM 固定制約の撤去、および `cli` からの外部 `wasm-tools` 排除です。
+> 最終更新: 2026-12-24。対象ブランチは `refactor/adr-0027-phase5-runtime-cleanup`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 5 による [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) 再評価の記録、`ComponentSession` への命名整理、および `architecture.md` 等のドキュメント改訂です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -125,6 +125,8 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* ADR-0027 Phase 5 ADR-0025 再評価と実行時構造・命名・アーキテクチャ文書の整理
+* ADR-0027 Phase 4 `:aot-compiler` 分離と `decomposer` セルフホスト化
 * ADR-0027 Phase 3 旧バックエンド削除とビルド・CI・ドキュメントの AOT 専用化
 * ADR-0027 Phase 1 記録型 Wasmtime オラクル導入と Phase 2 テスト・フィクスチャ移管
 * ADR-0027 承認と Phase 0 自己ホスト `decomposer` PoC 検証
@@ -157,6 +159,8 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) の Phase 5 として、`:runtime-chicory` 廃止後の [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) 再評価を実施しました。AGP `9.5.3` と R8 最適化有効の Release APK を計測した結果、純ローカル非同期最小アプリ `async-pipeline-all` の狭義ワイヤ層は Dalvik 命令比 `3.55%`、実用構成の `samples/android-wasi-fs` では `0.64%` にとどまりました。そのため ADR-0025 の非採用方針を維持しています。また `AsyncBackendHost` は `:runtime-canonical` 単体テストの分離境界および `AotComponentBackend` 公開面の抑制のため維持し、レガシー名の `WasmtimeSession`、`BackendWasmtimeSession`、および `InMemoryWasmtimeSession` をそれぞれ `ComponentSession`、`BackendComponentSession`、`InMemoryComponentSession` へ改名しました。あわせて `docs/explanation/architecture.md` と `docs/en/explanation/architecture.md` を AOT 専用構成へ改訂しています。詳細と実測表は [adr-0027-phase5-evaluation.md](notes/adr-0027-phase5-evaluation.md) に記録しています。
 
 [#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づく Phase 0 技術検証を完了しました。`decompose` 単体の `wasm32-unknown-unknown` WIT コンポーネントを自作 AOT コンパイラで事前変換しました。import は `0` 件、`verifyAll` エラーは `0` 件、`interpretedFunctions` は `0` 件です。全 `33` 件のフィクスチャと自身を加えた `34` 件で Chicory 版 `Decomposer` とバイト単位で一致しました。2 回実行の決定性、4 スレッド並列実行、および `512 KiB` スタックも通過しています。別 JVM 初回起動は `heavy.wasm` が `1,364.82 ms` から `121.35 ms`、`poc-decomposer.wasm` が `1,412.09 ms` から `182.97 ms` に短くなりました。ウォーム中央値比は `0.42` から `0.64` です。`emitLineNumbers = false` では圧縮後サイズの差分が `+492,454` バイトとなり、既定の `512 MB` ヒープでもコア Wasm の変換と検証が完了します。一方で、同じ `512 MB` ヒープ上で既定設定の `AotComponentCompiler.compile` を続けて呼ぶと `OutOfMemoryError` が発生しました。また、`.wit` パース機能、OS 間の決定性、および独立クラスローダー検証は今回の PoC の対象外です。詳細と Phase 4 への引き継ぎ事項は [adr-0027-phase0-poc-evaluation.md](notes/adr-0027-phase0-poc-evaluation.md) に記録しています。
 

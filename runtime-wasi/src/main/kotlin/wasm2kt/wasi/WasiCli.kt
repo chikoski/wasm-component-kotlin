@@ -470,9 +470,7 @@ fun wasi03Imports(configure: Wasi03.Builder.() -> Unit = {}): ImportsFactory =
  *
  * Because guest `wasi:cli/exit` terminates the component instance (even for status `0`), wrap
  * `withSession(...)` or `withSessionBlocking(...)` inside [block] rather than reusing a session
- * after calling `exit`. Other exceptions propagate unchanged. Preserving [ComponentExitException]
- * across guest calls requires the Chicory backend; the Wasmtime native bridge currently reports
- * traps and host callback failures as [IllegalStateException].
+ * after calling `exit`. Other exceptions propagate unchanged.
  */
 inline fun runWasiCommand(block: () -> WitResultValue<*, *>): Int =
     try {

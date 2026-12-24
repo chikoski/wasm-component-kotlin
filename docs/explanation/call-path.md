@@ -11,7 +11,7 @@
 | :--- | :--- | :--- |
 | 生成された関数 | `context(session: Session) fun scale(...)` など | Kotlin の値を受け取り、`session.runtimeSession.invoke(名前, 引数, エンコーダー, デコーダー)` を呼ぶ |
 | `HostResourceBoundSession` | 生成コード（`WitSupport.kt`） | 呼び出しの間、`@Synchronized` でセッションを直列化し、そのセッションの `HostResourceTable` をスレッドに束縛する（[ADR-0008](../adr/0008-host-defined-resources.md)、[#75](https://github.com/chikoski/wasm-component-kotlin/issues/75)） |
-| `BackendWasmtimeSession` | 生成コード | `ComponentBackend`（Chicory）への橋渡し。関数名をインデックスにしてキャッシュし、引数を `WitWriter` に書く |
+| `BackendComponentSession` | 生成コード | `ComponentBackend` への橋渡し。関数名をインデックスにしてキャッシュし、引数を `WitWriter` に書く |
 | `FfmWasmtimeSession` / `JniWasmtimeSession` | 生成コード | Wasmtime ブリッジへの橋渡し。同上 |
 | `WitWriter` / `WitReader` | `runtime-api` | 値のバイナリ形式（[ADR-0015](../adr/0015-binary-value-boundary.md)）の読み書き |
 | `ChicoryComponent` | `runtime-chicory` | `CHICORY` オプトアウト時の関数名解決、Canonical ABI の lower / lift、core 関数の呼び出し |
@@ -34,7 +34,7 @@
 ```mermaid
 sequenceDiagram
     participant G as 生成された関数
-    participant B as BackendWasmtimeSession
+    participant B as BackendComponentSession
     participant C as ChicoryComponent
     participant W as core wasm (AOT)
     G->>B: invoke(name, args, encode, decode)
@@ -117,6 +117,6 @@ Chicory・Wasmtime ともに同じ順序で処理します。
 
 同期コンポーネントでは、`WitWriter`、`WitReader`、`ComponentBackend.invoke`、および `Linker` を経由せず、生成された `Session` の内部メソッドを通じて `<Name>Component.Instance` 内のエクスポート実装を直接呼び出します。エクスポート関数とローカルのホスト import は `DirectCanonicalAbi` と `LinearMemory` へ直接 Lower と Lift を行い、外部ライブラリと共有される `with` 指定済み interface のみ `AotMappedImportBridge` を通じて `Linker` へ接続します。
 
-非同期コンポーネントと WASI 0.3 コンポーネントでは、`BackendWasmtimeSession` と `WitWriter`・`WitReader` を経由して `AotComponentBackend` を呼び出します。`AotComponentBackend` は `AsyncBackendHost` を介して `:runtime-canonical` の共有 `AsyncAbi` と連携し、ホスト import も `callHostAsyncAware` を通じて `suspend fun` や WASI 0.3 ホスト実装へ接続されます。
+非同期コンポーネントと WASI 0.3 コンポーネントでは、`BackendComponentSession` と `WitWriter`・`WitReader` を経由して `AotComponentBackend` を呼び出します。`AotComponentBackend` は `AsyncBackendHost` を介して `:runtime-canonical` の共有 `AsyncAbi` と連携し、ホスト import も `callHostAsyncAware` を通じて `suspend fun` や WASI 0.3 ホスト実装へ接続されます。
 
 このように同期コンポーネントと非同期コンポーネントで配線が分離されているため、非同期機能を使わない純粋な同期コンポーネントの実行バイナリでは、R8 によって `WitWriter`、`Linker`、および `AsyncAbi` 関連クラスをすべて除去できます。

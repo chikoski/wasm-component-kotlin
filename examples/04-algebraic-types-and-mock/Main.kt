@@ -8,11 +8,11 @@ import wasm2kt.runtime.WitWriter
 import java.nio.file.Paths
 
 fun main() {
-    var activeSession: InMemoryWasmtimeSession? = null
+    var activeSession: InMemoryComponentSession? = null
 
-    WasmtimeSession.factory = { _, imports ->
+    ComponentSession.factory = { _, imports ->
         val hostImports = imports as Linker
-        InMemoryWasmtimeSession(imports).apply {
+        InMemoryComponentSession(imports).apply {
             activeSession = this
             registerFunction("add") { args ->
                 val a = args[0] as Int

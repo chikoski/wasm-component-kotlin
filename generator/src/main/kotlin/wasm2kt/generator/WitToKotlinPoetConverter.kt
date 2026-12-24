@@ -81,7 +81,7 @@ data class GeneratedKotlinFile(
 
 private const val NO_PATH_BACKEND_MESSAGE =
     "Open a session with a ComponentBackendFactory (e.g. the generated <Name>Component) " +
-        "or assign WasmtimeSession.factory / bytesFactory."
+        "or assign ComponentSession.factory / bytesFactory."
 
 /** KDoc of the generated `writeTo` / `read` of WIT types (ADR-0015). */
 private const val WRITE_TO_KDOC =
@@ -507,7 +507,7 @@ class WitToKotlinPoetConverter(
         }
 
         // 3. Session & entry points (non-AOT emits before exports; AOT emits after exports populate Session methods)
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         if (!aotDirectMode) {
             worldObjBuilder.addType(
                 TypeSpec.classBuilder("Session")
@@ -545,10 +545,10 @@ class WitToKotlinPoetConverter(
                 )
             }
 
-            // Backend-agnostic overload: any runtime implementing ComponentBackendFactory (e.g. the Chicory
-            // backend running core modules compiled at build time) can host this world.
+            // Backend-agnostic overload: any runtime implementing ComponentBackendFactory (e.g. the AOT
+            // async backend running core modules compiled at build time) can host this world.
             val backendFactoryClass = ClassName("wasm2kt.runtime", "ComponentBackendFactory")
-            val backendSessionClass = ClassName(targetPackage, "BackendWasmtimeSession")
+            val backendSessionClass = ClassName(targetPackage, "BackendComponentSession")
             worldObjBuilder.addFunction(
                 FunSpec.builder("openSession")
                     .addParameter("component", backendFactoryClass)
@@ -1168,8 +1168,8 @@ class WitToKotlinPoetConverter(
      */
     private fun checkReservedWorldNames(world: WitWorld) {
         val baseReservedTypes = setOf(
-            "Session", "Imports", "WitSession", "WitExports", "WitOption", "WitResult", "CodePoint", "WasmtimeSession",
-            "InMemoryWasmtimeSession", "BackendWasmtimeSession", "HostResourceBoundSession",
+            "Session", "Imports", "WitSession", "WitExports", "WitOption", "WitResult", "CodePoint", "ComponentSession",
+            "InMemoryComponentSession", "BackendComponentSession", "HostResourceBoundSession",
         )
         val reservedTypes = if (aotDirectMode) baseReservedTypes + "AotImports" else baseReservedTypes
         val reservedFunctions = setOf("imports", "openSession", "withSession", "withSessionBlocking")
@@ -2624,7 +2624,7 @@ class WitToKotlinPoetConverter(
 
     /**
      * The parts of one call into the component (ADR-0015): statements to run first, the arguments as
-     * Kotlin values (what `InMemoryWasmtimeSession` receives), the lambda writing them, and the lambda
+     * Kotlin values (what `InMemoryComponentSession` receives), the lambda writing them, and the lambda
      * reading the results.
      */
     /**
@@ -2722,7 +2722,7 @@ class WitToKotlinPoetConverter(
         }
         val decode = when {
             // An owned guest resource comes back as its handle; the caller wraps it, so that
-            // InMemoryWasmtimeSession can return plain handles.
+            // InMemoryComponentSession can return plain handles.
             returnsOwnedResource(fn) -> CodeBlock.of("{ __r -> __r.int() }")
             fn.results.isEmpty() -> CodeBlock.of("{ }")
             fn.results.size == 1 -> CodeBlock.of("{ __r -> %L }", buildRead(fn.results.first().type, "__r", sessionExpr = sessionExpr))
@@ -2996,10 +2996,10 @@ class WitToKotlinPoetConverter(
         if (interfacesOnly) return fileBuilder.build()
 
         if (!aotDirectMode) {
-            // 4. WasmtimeSession runtime bridge interface, BackendWasmtimeSession & InMemoryWasmtimeSession
-            fileBuilder.addType(buildWasmtimeSessionTypeSpec())
-            fileBuilder.addType(buildInMemoryWasmtimeSessionTypeSpec())
-            fileBuilder.addType(buildBackendWasmtimeSessionTypeSpec())
+            // 4. ComponentSession runtime bridge interface, BackendComponentSession & InMemoryComponentSession
+            fileBuilder.addType(buildComponentSessionTypeSpec())
+            fileBuilder.addType(buildInMemoryComponentSessionTypeSpec())
+            fileBuilder.addType(buildBackendComponentSessionTypeSpec())
             fileBuilder.addType(buildHostResourceBoundSessionTypeSpec())
             fileBuilder.addType(buildWitSessionTypeSpec())
         }
@@ -3023,7 +3023,7 @@ class WitToKotlinPoetConverter(
      * resources) takes this type so it can be shared by all worlds of one generation (ADR-0011).
      */
     private fun buildWitSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         return TypeSpec.classBuilder(witSessionClass)
             .addModifiers(KModifier.ABSTRACT)
             .addKdoc("A session of any world generated into this package. Close it to release the component instance.\n")
@@ -3045,7 +3045,7 @@ class WitToKotlinPoetConverter(
      * two threads at once would mix up their lends (#75).
      */
     private fun buildHostResourceBoundSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         val typeR = TypeVariableName("R")
         val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
         val argsType = ARRAY.parameterizedBy(WildcardTypeName.producerOf(anyNullable))
@@ -3381,24 +3381,24 @@ class WitToKotlinPoetConverter(
             .addParameter("decode", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(witReaderClass)), returnType = typeR))
             .returns(typeR)
 
-    private fun buildWasmtimeSessionTypeSpec(): TypeSpec {
+    private fun buildComponentSessionTypeSpec(): TypeSpec {
         val autoCloseableClass = ClassName("java.lang", "AutoCloseable")
         val pathClass = ClassName("java.nio.file", "Path")
         val byteArrayClass = ClassName("kotlin", "ByteArray")
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         val typeR = TypeVariableName("R")
         val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
 
-        return TypeSpec.interfaceBuilder("WasmtimeSession")
+        return TypeSpec.interfaceBuilder("ComponentSession")
             .addKdoc(
                 "One instance of a component. Generated bindings pass every call three ways: the arguments as Kotlin " +
-                    "values ([InMemoryWasmtimeSession] uses them), [encode] writing them in the binary format, and " +
+                    "values ([InMemoryComponentSession] uses them), [encode] writing them in the binary format, and " +
                     "[decode] reading the results (ADR-0015).\n",
             )
             .addSuperinterface(autoCloseableClass)
             .addProperty(
                 PropertySpec.builder("usesArgArray", BOOLEAN)
-                    .addKdoc("Whether this session consumes the boxed Kotlin `args` array (true only for [InMemoryWasmtimeSession]).\n")
+                    .addKdoc("Whether this session consumes the boxed Kotlin `args` array (true only for [InMemoryComponentSession]).\n")
                     .getter(FunSpec.getterBuilder().addStatement("return false").build())
                     .build(),
             )
@@ -3527,18 +3527,18 @@ class WitToKotlinPoetConverter(
     }
 
     /**
-     * Adapts any [wasm2kt.runtime.ComponentBackend] to the generated `WasmtimeSession` contract,
+     * Adapts any [wasm2kt.runtime.ComponentBackend] to the generated `ComponentSession` contract,
      * using the binary value encoding (ADR-0015).
      */
-    private fun buildBackendWasmtimeSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+    private fun buildBackendComponentSessionTypeSpec(): TypeSpec {
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         val backendClass = ClassName("wasm2kt.runtime", "ComponentBackend")
         val atomicRefClass = ClassName("java.util.concurrent.atomic", "AtomicReference")
         val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
         val synchronizedAnnotation = ClassName("kotlin.jvm", "Synchronized")
         val typeR = TypeVariableName("R")
-        val closedMessage = "WasmtimeSession is already closed"
-        return TypeSpec.classBuilder("BackendWasmtimeSession")
+        val closedMessage = "ComponentSession is already closed"
+        return TypeSpec.classBuilder("BackendComponentSession")
             .addSuperinterface(runtimeSessionClass)
             .primaryConstructor(FunSpec.constructorBuilder().addParameter("backend", backendClass).build())
             .addProperty(PropertySpec.builder("backend", backendClass, KModifier.PRIVATE).initializer("backend").build())
@@ -3674,8 +3674,8 @@ class WitToKotlinPoetConverter(
             .build()
     }
 
-    private fun buildInMemoryWasmtimeSessionTypeSpec(): TypeSpec {
-        val runtimeSessionClass = ClassName(targetPackage, "WasmtimeSession")
+    private fun buildInMemoryComponentSessionTypeSpec(): TypeSpec {
+        val runtimeSessionClass = ClassName(targetPackage, "ComponentSession")
         val anyNullable = ClassName("kotlin", "Any").copy(nullable = true)
         val argsListType = LIST.parameterizedBy(anyNullable)
         val typeR = TypeVariableName("R")
@@ -3691,7 +3691,7 @@ class WitToKotlinPoetConverter(
             returnType = anyNullable,
         )
 
-        return TypeSpec.classBuilder("InMemoryWasmtimeSession")
+        return TypeSpec.classBuilder("InMemoryComponentSession")
             .addSuperinterface(runtimeSessionClass)
             .addProperty(
                 PropertySpec.builder("usesArgArray", BOOLEAN, KModifier.OVERRIDE)
@@ -3821,7 +3821,7 @@ class WitToKotlinPoetConverter(
                     .addParameter("encode", encodeLambdaType)
                     .addParameter("decode", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(witReaderClass)), returnType = typeR))
                     .returns(typeR)
-                    .addStatement("check(!isClosed) { %S }", "WasmtimeSession is already closed")
+                    .addStatement("check(!isClosed) { %S }", "ComponentSession is already closed")
                     .addStatement(
                         "val handler = functionHandlers[functionName] ?: error(%P)",
                         "No handler registered for function: \$functionName",
@@ -3836,7 +3836,7 @@ class WitToKotlinPoetConverter(
                     .addParameter("args", ARRAY.parameterizedBy(WildcardTypeName.producerOf(anyNullable)))
                     .addParameter("encode", encodeLambdaType)
                     .returns(INT)
-                    .addStatement("check(!isClosed) { %S }", "WasmtimeSession is already closed")
+                    .addStatement("check(!isClosed) { %S }", "ComponentSession is already closed")
                     .addStatement("val handle = nextHandle++")
                     .addStatement("val argList = args.toList()")
                     .addStatement("val state = resourceConstructors[constructorName]?.invoke(argList) ?: argList")
@@ -3859,7 +3859,7 @@ class WitToKotlinPoetConverter(
                     .addParameter("encode", encodeLambdaType)
                     .addParameter("decode", LambdaTypeName.get(parameters = listOf(ParameterSpec.unnamed(witReaderClass)), returnType = typeR))
                     .returns(typeR)
-                    .addStatement("check(!isClosed) { %S }", "WasmtimeSession is already closed")
+                    .addStatement("check(!isClosed) { %S }", "ComponentSession is already closed")
                     .addStatement("check(handle in activeResources) { %P }", "Resource handle \$handle is not active")
                     .addStatement(
                         "val handler = methodHandlers[methodName] ?: error(%P)",
@@ -3872,7 +3872,7 @@ class WitToKotlinPoetConverter(
                 FunSpec.builder("dropResource")
                     .addModifiers(KModifier.OVERRIDE)
                     .addParameter("handle", INT)
-                    .addStatement("check(!isClosed) { %S }", "WasmtimeSession is already closed")
+                    .addStatement("check(!isClosed) { %S }", "ComponentSession is already closed")
                     .addStatement("check(activeResources.remove(handle) != null) { %P }", "Resource handle \$handle was already dropped or invalid")
                     .addStatement("droppedHandles.add(handle)")
                     .build(),

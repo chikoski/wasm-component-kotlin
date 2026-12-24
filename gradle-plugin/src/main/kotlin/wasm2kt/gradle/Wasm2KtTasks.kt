@@ -33,7 +33,7 @@ import java.util.jar.JarOutputStream
 import javax.inject.Inject
 
 /**
- * Base for tasks that run wasm2kt's tooling. The tooling (Chicory's compiler, ASM, KotlinPoet, ...)
+ * Base for tasks that run wasm2kt's tooling. The tooling (`:aot-compiler`, self-hosted decomposer, ASM, KotlinPoet, ...)
  * runs in an isolated class loader so it cannot clash with the Android Gradle plugin's own ASM.
  */
 @DisableCachingByDefault(because = "Abstract base task; concrete subclasses opt into caching.")
