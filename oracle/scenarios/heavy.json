@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "fixture": "heavy",
+  "description": "Rust std + regex + serde_json component from AotPhase2DifferentialTest.",
+  "sessions": [
+    {
+      "name": "compute",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "lcg-sum", "args": [13, 5000] },
+        { "op": "invoke", "fn": "regex-count", "args": ["[a-z]+ing", "running walked running "] },
+        { "op": "invoke", "fn": "json-roundtrip", "args": ["[{\"id\":1,\"ok\":true}]"] },
+        { "op": "invoke", "fn": "sort-bytes", "args": [[5, 1, 9, 2, 0]] }
+      ]
+    }
+  ]
+}

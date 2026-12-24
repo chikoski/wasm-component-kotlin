@@ -1,0 +1,431 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "composed-str",
+  "sessions": [
+    {
+      "name": "transcode-and-lists",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "hello"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "é ü ÿ"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "日本語"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a🎌é日"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 3000,
+              "sha256": "e1630f843370f402870799e14abbf2b06af2d23b0153658e1211dffabc61ad8f",
+              "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a🎌é日"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "é ü ÿ"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 3000,
+              "sha256": "e1630f843370f402870799e14abbf2b06af2d23b0153658e1211dffabc61ad8f",
+              "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a🎌é日"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "日本語"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 3000,
+              "sha256": "e1630f843370f402870799e14abbf2b06af2d23b0153658e1211dffabc61ad8f",
+              "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a🎌é日"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf16-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "é ü ÿ"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-utf8",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a🎌é日"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-utf16",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 5000,
+              "sha256": "7eaffeff4a68a848b27d907af14353556c952b332d79855983b052b88245e336",
+              "head": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌",
+              "tail": "éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌éa日🎌"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "hello"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-compact-compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "string",
+              "byte_length": 3000,
+              "sha256": "e1630f843370f402870799e14abbf2b06af2d23b0153658e1211dffabc61ad8f",
+              "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "sum",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 124750
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-list",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "list",
+              "length": 500,
+              "sha256": "85aa7c24632884add6fc63df50fe818b2d23d3ff76b246edbec332e897dd28bd",
+              "head": [
+                0,
+                3,
+                6,
+                9,
+                12,
+                15,
+                18,
+                21
+              ],
+              "tail": [
+                1476,
+                1479,
+                1482,
+                1485,
+                1488,
+                1491,
+                1494,
+                1497
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-list",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-utf8",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf8-via-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-utf16",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf8-via-utf16",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-compact",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf8-via-compact",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-utf8",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf16-via-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-utf16",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf16-via-utf16",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-compact",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "bad-utf16-via-compact",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-utf8-utf8",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    }
+  ]
+}
