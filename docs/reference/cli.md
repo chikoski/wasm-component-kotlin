@@ -2,6 +2,9 @@
 
 > [English](../en/reference/cli.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 `wasm2kt` CLI は、ビルドのステップごとに 2 つのサブコマンドを提供します。
 
 * `wasm2kt generate`（サブコマンドを省略した場合の既定）: `.wit` / `.wasm` / JSON AST から Kotlin のバインディングを生成する
@@ -34,8 +37,8 @@ Usage: wasm2kt generate [<options>] [<input-path>]
 | `--no-library-interfaces` | 任意 | `--library` のマニフェストによる自動対応付けを無効にし、`--with` の明示指定のみを適用します |
 | `--interfaces-only` | 任意 | world 本体やセッションを生成せず、import される interface とそのマニフェスト（`META-INF/wasm2kt/interfaces/<package>.json`）だけを生成します |
 | `--resources-output=<path>` | 任意 | `--interfaces-only` のマニフェストの出力先ディレクトリ（省略時は `--output` と同じ） |
-| `--bridge-id=<text>` | 任意 | Wasmtime のセッションを、型付きブリッジ（`wasm2kt bridge`）内のこの ID のコンポーネントとして開きます（[ADR-0016](../adr/0016-typed-bridge-from-wit-json.md)） |
-| `--wasm-tools-path=<text>` | 任意 | `wasm-tools` 実行バイナリのパス（既定値: `"wasm-tools"`） |
+
+`.wit` ファイル、`.wat`/`.wasm` エンコード済み WIT パッケージ、`.wasm` コンポーネント、および `deps/` を含む WIT ディレクトリのいずれも、セルフホスト版 `Decomposer` により外部 `wasm-tools` なしで解析します。
 
 ### 実行例
 
@@ -43,8 +46,8 @@ Usage: wasm2kt generate [<options>] [<input-path>]
 # .wit ファイルから生成
 ./gradlew run --args="generate fixtures/counter.wit -o build/generated -p com.example.counter"
 
-# .wasm から生成（型付きブリッジ用の ID を付与）
-./gradlew run --args="generate fixtures/counter.wasm -o build/generated -p com.example.counter --bridge-id counter"
+# .wasm から生成（外部 wasm-tools 不要）
+./gradlew run --args="generate fixtures/counter.wasm -o build/generated -p com.example.counter"
 
 # wasm-tools の JSON AST をパイプで渡して生成
 wasm-tools component wit --json fixtures/counter.wasm | ./gradlew run --args="generate --from-json -o build/generated -p com.example.counter"

@@ -34,7 +34,7 @@
 * [ホスト import と interface の共有](guides/host-imports.md): `imports(...)`、`Linker`、ホスト定義 `resource`、既存パッケージへの対応付け（`with`）
 * [リソースと所有権](guides/resources-and-ownership.md): コンポーネント定義 `resource`、`own` と `borrow`、`AutoCloseable`
 * [エラーとトラップ](guides/errors-and-traps.md): `ComponentTrapException`、インスタンスの poison、ホスト側の引数エラーとの違い
-* [テストの書き方](guides/testing.md): Gradle プラグイン生成物を使う単体テスト、`InMemoryWasmtimeSession`、`ChicoryComponent.fromDirectory`
+* [テストの書き方](guides/testing.md): Gradle プラグイン生成物を使う単体テスト、`InMemoryComponentSession`、`ChicoryComponent.fromDirectory`
 * [コンポーネント作者向けガイド](guides/authoring-components.md): 対応する WIT 機能、Rust でのビルド、未対応機能の事前検査
 * [トラブルシューティング](guides/troubleshooting.md): JDK・Gradle デーモン、ネイティブブリッジの探索、大きな wasm 関数など
 

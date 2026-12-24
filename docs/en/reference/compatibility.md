@@ -2,6 +2,9 @@
 
 > [日本語](../../reference/compatibility.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 Tool and runtime versions verified and pinned in this repository.
 
 ## 1. Consumer Requirements

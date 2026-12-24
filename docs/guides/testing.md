@@ -2,6 +2,9 @@
 
 > [English](../en/guides/testing.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 このガイドでは、`wasm2kt` で生成したバインディングを使うコードをテストする 3 つの方法を説明します。
 
 ## 1. Gradle プラグインの生成物をそのまま単体テストで動かす（推奨）
@@ -31,15 +34,15 @@ class CounterTest {
 }
 ```
 
-## 2. `InMemoryWasmtimeSession` でコンポーネントをモックする
+## 2. `InMemoryComponentSession` でコンポーネントをモックする
 
-`.wasm` バイナリがまだ手元にない段階や、ホスト側のロジック・リソース解放漏れ（`close()` の呼び忘れ）だけを単体テストしたい場合は、生成される `InMemoryWasmtimeSession` を使えます（`--no-wasmtime` を付けずに生成した場合に含まれます）。
+`.wasm` バイナリがまだ手元にない段階や、ホスト側のロジックやリソース解放漏れだけを単体テストしたい場合は、生成される `InMemoryComponentSession` を利用できます。
 
-`WasmtimeSession.factory` を差し替えることで、`withSession(Paths.get("mock.wasm"))` がネイティブライブラリの代わりにインメモリのモックセッションを返すようになります。
+`ComponentSession.factory` を差し替えることで、`withSession(Paths.get("mock.wasm"))` がインメモリのモックセッションを返すようになります。
 
 ```kotlin
-import com.example.arithmetic.InMemoryWasmtimeSession
-import com.example.arithmetic.WasmtimeSession
+import com.example.arithmetic.ComponentSession
+import com.example.arithmetic.InMemoryComponentSession
 import com.example.arithmetic.add
 import com.example.arithmetic.withSession
 import java.nio.file.Paths
@@ -51,14 +54,14 @@ import kotlin.test.assertTrue
 class MockArithmeticTest {
     @AfterTest
     fun resetFactory() {
-        WasmtimeSession.resetFactory()
+        ComponentSession.resetFactory()
     }
 
     @Test
     fun mockAdd() {
-        var session: InMemoryWasmtimeSession? = null
-        WasmtimeSession.factory = { _, imports ->
-            InMemoryWasmtimeSession(imports).apply {
+        var session: InMemoryComponentSession? = null
+        ComponentSession.factory = { _, imports ->
+            InMemoryComponentSession(imports).apply {
                 session = this
                 registerFunction("add") { args ->
                     (args[0] as Int) + (args[1] as Int)

@@ -2,6 +2,9 @@
 
 > [English](../en/reference/gradle-plugin.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 `io.github.wasm2kt` は、`.wasm` コンポーネントをビルド時に分解・コンパイルし、Kotlin バインディングを生成する Gradle プラグインです。
 Kotlin/JVM と Android のアプリケーションおよびライブラリプロジェクトに対応しています。バックエンドは `AOT` が既定で、`backend` プロパティにより `CHICORY` へ切り替えられます。
 
@@ -79,7 +82,7 @@ wasm2kt {
 
 | タスク名 | 型 | 内容 |
 | :--- | :--- | :--- |
-| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | 同梱の `wasm2kt-decompose.wasm` で `.wasm` を `core*.wasm`・`plan.json`・`wit.json` に分解します |
+| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | セルフホスト版 `Decomposer` で `.wasm` を `core*.wasm`・`plan.json`・`wit.json` に分解します |
 | `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | 分解結果を選択バックエンドに対して検証し、未対応機能を検査します |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | 選択バックエンドに応じて Chicory AOT または自前 AOT コンパイラで JVM バイトコードを生成し、jar を出力します |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Kotlin バインディングとバックエンドに応じた `<Name>Component` 静的配線を生成します |

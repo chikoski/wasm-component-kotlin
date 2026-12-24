@@ -28,7 +28,6 @@ import wasm2kt.runtime.canonical.WitType
 import wasm2kt.testing.JsonBackend
 import wasm2kt.testing.JsonHostImports
 import wasm2kt.testing.PlanTypes
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -53,7 +52,7 @@ class AotCanonicalAbiStrictnessTest {
     private fun j(text: String): JsonElement = Json.parseToJsonElement(text)
 
     private fun openBackend(name: String, imports: JsonImports? = null): JsonBackend {
-        val decomposed = Paths.get("runtime-chicory/src/test/resources/components/$name").toAbsolutePath()
+        val decomposed = Paths.get("fixtures/decomposed/$name").toAbsolutePath()
         val types = PlanTypes.fromDirectory(decomposed)
         val factory = compiledFactory(name, decomposed)
         return JsonBackend(factory.instantiate(imports?.let { JsonHostImports(types, it) }), types)
@@ -270,7 +269,7 @@ class AotCanonicalAbiStrictnessTest {
                     resourcesDir.toUri().toURL(),
                 )
                 val loader = URLClassLoader(urls, AotCanonicalAbiStrictnessTest::class.java.classLoader)
-                val factoryClassName = "$pkg.${ComponentCodegen.componentObjectName(name)}"
+                val factoryClassName = "$pkg.${AotComponentCodegen.componentObjectName(name)}"
                 loader.loadClass(factoryClassName).getField("INSTANCE").get(null) as ComponentBackendFactory
             }
     }

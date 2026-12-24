@@ -54,7 +54,7 @@
 | **命名規則 & 識別子変換** | [`NamingConventions.kt`](../../generator/src/main/kotlin/wasm2kt/generator/NamingConventions.kt) | WIT のケバブケース（`kebab-case`）から Kotlin のキャメルケース（`camelCase`）、パスカルケース（`PascalCase`）、スネークケース、Kotlin 予約語衝突時のバッククォートエスケープ処理。 |
 | **World & DSL 骨格生成** | [`WitToKotlinPoetConverter.kt`](../../generator/src/main/kotlin/wasm2kt/generator/WitToKotlinPoetConverter.kt)<br>• `generateWorldFile`<br>• `withSession` / `openSession` | WIT の `world` を Kotlin シングルトン `object` として表現し、`withSession` ブロックや Kotlin Context Parameters (`context(session: Session)`) を展開する基本構造。 |
 | **KotlinPoet 整形 & 出力パイプライン** | [`WitToKotlinPoetConverter.kt`](../../generator/src/main/kotlin/wasm2kt/generator/WitToKotlinPoetConverter.kt)<br>• `formatIdiomaticKotlin`<br>• `GeneratedKotlinFile.writeTo` | 生成された AST から冗長な `public` 修飾子を除去し、イディオマティックな Kotlin コードとしてファイル書き出しを行うパイプライン。 |
-| **静的 JSON コーデック基盤** | [`WitJsonSerializable`](../../runtime-wasmtime/src/main/kotlin/wasm2kt/runtime/FfmWasmtimeBridge.kt)<br>[`WitHostImportDispatcher`](../../runtime-wasmtime/src/main/kotlin/wasm2kt/runtime/FfmWasmtimeBridge.kt) | リフレクションを一切使用せず、KotlinPoet で各型専用の `toWitJson()` / `fromWitJson()` を静的出力するアーキテクチャ（R8 / ProGuard 耐性）。 |
+| **静的 JSON コーデック基盤** | `WitJsonSerializable`<br>`WitHostImportDispatcher`（当時の `runtime-wasmtime`、ADR-0027 で削除済み） | リフレクションを一切使用せず、KotlinPoet で各型専用の `toWitJson()` / `fromWitJson()` を静的出力するアーキテクチャ（R8 / ProGuard 耐性）。 |
 
 ---
 

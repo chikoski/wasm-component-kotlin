@@ -2,6 +2,9 @@
 
 > [English](../en/guides/troubleshooting.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 よくある症状と原因・対処方法をまとめています。
 
 ## ビルド・環境まわり
@@ -19,7 +22,7 @@
 ### `wasm-tools exited with code ...` または `wasm-tools` が見つからない
 
 * **原因**: CLI（`wasm2kt generate` / `wasm2kt bridge`）や `integration-tests` は、`.wit` / `.wasm` から JSON AST を抽出するために `wasm-tools` を呼び出します（Gradle プラグインの Chicory 経路では `wasm-tools` は使われません）
-* **対処**: `wasm-tools`（CI は `1.258.0`）をインストールするか、`--wasm-tools-path`（テスト時は環境変数 `WASM_TOOLS_BIN`）でバイナリのパスを指定してください
+* **対処**: `wasm2kt generate` はセルフホスト版 `Decomposer` を使うため外部 `wasm-tools` は不要です。適合テストやフィクスチャ生成で `wasm-tools` を使う場合は、`wasm-tools` を導入するかテスト時の環境変数 `WASM_TOOLS_BIN` でパスを指定してください
   ```bash
   cargo install wasm-tools --version 1.258.0 --locked
   ```

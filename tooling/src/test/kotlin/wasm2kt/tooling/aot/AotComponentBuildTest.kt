@@ -12,7 +12,7 @@ import wasm2kt.runtime.WitHostImportDispatcher
 import wasm2kt.runtime.WitReader
 import wasm2kt.runtime.WitWriter
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
-import wasm2kt.runtime.chicory.ComponentPlan
+import wasm2kt.runtime.canonical.PlanSchema
 import wasm2kt.tooling.PlanCheck
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -29,19 +29,16 @@ import kotlin.test.assertTrue
 
 class AotComponentBuildTest {
     private val fixtures: Path = Paths.get(System.getProperty("wasm2kt.fixtures"))
-    private val componentsDir: Path = fixtures.parent.resolve("runtime-chicory/src/test/resources/components")
+    private val componentsDir: Path = fixtures.resolve("decomposed")
 
     @Test
-    fun `BuildPlan version and usesAsync match ComponentPlan and PlanCheck for all decomposed fixtures`() {
-        assertEquals(ComponentPlan.SUPPORTED_VERSION, BuildPlan.SUPPORTED_VERSION)
+    fun `BuildPlan version and usesAsync match PlanCheck for all decomposed fixtures`() {
+        assertEquals(PlanSchema.SUPPORTED_VERSION, BuildPlan.SUPPORTED_VERSION)
         val dirs = componentsDir.listDirectoryEntries().filter { Files.isDirectory(it) }.sortedBy { it.name }
         assertTrue(dirs.isNotEmpty())
         for (dir in dirs) {
-            val planJson = Files.readString(dir.resolve("plan.json"))
-            val chicoryPlan = ComponentPlan.parse(planJson)
             val buildPlan = BuildPlan.fromDirectory(dir)
-            assertEquals(chicoryPlan.usesAsync, buildPlan.usesAsync, "BuildPlan.usesAsync drifted for ${dir.name}")
-            assertEquals(chicoryPlan.usesAsync, PlanCheck.usesAsync(dir), "PlanCheck.usesAsync drifted for ${dir.name}")
+            assertEquals(buildPlan.usesAsync, PlanCheck.usesAsync(dir), "PlanCheck.usesAsync drifted for ${dir.name}")
             if (buildPlan.trampolines.values.any { it is BuildTrampoline.Unsupported }) {
                 assertTrue(PlanCheck.unsupportedFeatures(dir).isNotEmpty(), "Expected PlanCheck to report unsupported features for ${dir.name}")
             }
@@ -586,7 +583,7 @@ class AotComponentBuildTest {
                 packageName = pkg,
                 workDir = workDir,
             )
-            val compName = wasm2kt.tooling.ComponentCodegen.componentObjectName(name)
+            val compName = AotComponentCodegen.componentObjectName(name)
             val compFile = out.kotlinDir.resolve("${pkg.replace('.', '/')}/$compName.kt")
             val src = Files.readString(compFile)
             for (forbidden in listOf(
@@ -749,7 +746,7 @@ class AotComponentBuildTest {
     }
 
     @Test
-    fun `sync-only component with stream and future exports is classified as async and runs on Chicory and AOT`(@TempDir dir: Path) {
+    fun `sync-only component with stream and future exports is classified as async and runs on AOT`(@TempDir dir: Path) {
         val wasmBytes = syncStreamFuturePassthroughComponent()
         val wasmFile = dir.resolve("sync-transmit.wasm")
         Files.write(wasmFile, wasmBytes)
@@ -760,34 +757,12 @@ class AotComponentBuildTest {
         assertEquals(emptyList(), PlanCheck.unsupportedFeatures(decomposed))
         assertTrue(PlanCheck.usesAsync(decomposed), "PlanCheck.usesAsync must be true for sync-only stream/future component")
 
-        val planJson = Files.readString(decomposed.resolve("plan.json"))
-        val chicoryPlan = ComponentPlan.parse(planJson)
         val buildPlan = BuildPlan.fromDirectory(decomposed)
-        assertTrue(chicoryPlan.usesAsync, "ComponentPlan.usesAsync must be true")
         assertTrue(buildPlan.usesAsync, "BuildPlan.usesAsync must be true")
         assertTrue(buildPlan.trampolines.isEmpty(), "Expected no trampolines, got ${buildPlan.trampolines}")
         assertTrue(buildPlan.exports.all { !it.type.async }, "All exports should be synchronous")
         assertEquals(1, buildPlan.streamTables.size)
         assertEquals(1, buildPlan.futureTables.size)
-
-        // Verify Chicory backend handles sync-only stream/future exports through AsyncAbi cleanly.
-        wasm2kt.runtime.chicory.ChicoryComponent.fromDirectory(decomposed).instantiate(null).use { backend ->
-            val streamBytes = WitWriter().apply { int(10); int(20); int(30) }.toByteArray()
-            val inStream = backend.newStream(streamBytes, 3)
-            val outStream = backend.invoke(backend.resolve("pass-stream"), WitWriter().apply { int(inStream) }.toReader()).int()
-            val received = mutableListOf<Int>()
-            while (true) {
-                val chunk = backend.readStream(outStream, 2) ?: break
-                repeat(chunk.length()) { received += chunk.int() }
-                chunk.requireEnd()
-            }
-            assertEquals(listOf(10, 20, 30), received)
-
-            val inFuture = backend.newFuture(WitWriter().apply { int(42) }.toByteArray())
-            val outFuture = backend.invoke(backend.resolve("pass-future"), WitWriter().apply { int(inFuture) }.toReader()).int()
-            val futureVal = backend.readFuture(outFuture)!!.int()
-            assertEquals(42, futureVal)
-        }
 
         // Verify AOT backend routes through shared AsyncAbi (not DirectAotComponentEmitter) and executes World DSL cleanly.
         val aotOut = AotComponentBuild.run(
@@ -835,9 +810,8 @@ class AotComponentBuildTest {
     }
 
     @Test
-    fun `ComponentPlan, BuildPlan, and PlanCheck classify errorContextTables-only plan as async`(@TempDir dir: Path) {
+    fun `BuildPlan and PlanCheck classify errorContextTables-only plan as async`(@TempDir dir: Path) {
         val basePlan = Files.readString(componentsDir.resolve("arithmetic/plan.json"))
-        assertTrue(!ComponentPlan.parse(basePlan).usesAsync)
         assertTrue(!BuildPlan.parse(basePlan).usesAsync)
 
         val errCtxPlan = basePlan.replace(
@@ -849,7 +823,6 @@ class AotComponentBuildTest {
         Files.createDirectories(planDir)
         Files.writeString(planDir.resolve("plan.json"), errCtxPlan)
 
-        assertTrue(ComponentPlan.parse(errCtxPlan).usesAsync)
         assertTrue(BuildPlan.parse(errCtxPlan).usesAsync)
         assertTrue(PlanCheck.usesAsync(planDir))
     }

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "fixture": "live_calc",
+  "description": "Host import argument recording trace from ChicoryDifferentialTest.",
+  "sessions": [
+    {
+      "name": "record-imports",
+      "host_mock": { "kind": "record-only" },
+      "steps": [
+        { "op": "invoke", "fn": "add", "args": [15, 27] },
+        { "op": "invoke", "fn": "add", "args": [6, 7] },
+        { "op": "invoke", "fn": "add", "args": [2147483647, 1] }
+      ]
+    }
+  ]
+}

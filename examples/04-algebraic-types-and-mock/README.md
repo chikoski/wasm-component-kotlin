@@ -1,8 +1,8 @@
-# Example 04: Algebraic Data Types (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) and Unit Testing with `InMemoryWasmtimeSession`
+# Example 04: Algebraic Data Types (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) and Unit Testing with `InMemoryComponentSession`
 
 > [日本語](README.ja.md)
 
-Demonstrates WIT's type system (`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`) and how to unit-test host logic and resource disposal with `InMemoryWasmtimeSession` without a `.wasm` binary.
+Demonstrates WIT's type system (`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`) and how to unit-test host logic and resource disposal with `InMemoryComponentSession` without a `.wasm` binary.
 
 ---
 
@@ -54,9 +54,9 @@ world calculator {
 
 ---
 
-## 3. Running and Testing with `InMemoryWasmtimeSession` ([Main.kt](Main.kt))
+## 3. Running and Testing with `InMemoryComponentSession` ([Main.kt](Main.kt))
 
-Assign `InMemoryWasmtimeSession` to `WasmtimeSession.factory` to exercise all types and resource lifecycles without native libraries or a `.wasm` file.
+Assign `InMemoryComponentSession` to `ComponentSession.factory` to exercise all types and resource lifecycles without native libraries or a `.wasm` file.
 
 ```kotlin
 package com.example.wasm
@@ -69,11 +69,11 @@ import wasm2kt.runtime.Linker
 import java.nio.file.Paths
 
 fun main() {
-    var activeSession: InMemoryWasmtimeSession? = null
+    var activeSession: InMemoryComponentSession? = null
 
-    WasmtimeSession.factory = { _, imports ->
+    ComponentSession.factory = { _, imports ->
         val hostImports = imports as Linker
-        InMemoryWasmtimeSession(imports).apply {
+        InMemoryComponentSession(imports).apply {
             activeSession = this
             registerFunction("add") { args ->
                 val a = args[0] as Int

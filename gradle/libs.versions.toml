@@ -5,9 +5,6 @@ kotlinx-serialization = "1.13.0"
 clikt = "5.2.1"
 junit = "6.1.3"
 chicory = "1.7.5"
-# ASM 9.11+ hardcodes ComputeLimits(10MB, 100M ops) in ClassWriter, throwing LimitExceededException:
-# Too many operations in Chicory 1.7.5's Compiler.compileExtraClass on png-glitch-component.wasm.
-# AGP 9.5.1 also ships ASM 9.9.
 asm = "9.9.1"
 kotlinx-coroutines = "1.11.0"
 android-gradle-api = "9.5.1"
@@ -20,10 +17,7 @@ android-api-signature = "net.sf.androidscents.signature:android-api-level-26:8.0
 kotlinpoet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinpoet" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 clikt = { module = "com.github.ajalt.clikt:clikt", version.ref = "clikt" }
-chicory-runtime = { module = "com.dylibso.chicory:runtime", version.ref = "chicory" }
-chicory-wasi = { module = "com.dylibso.chicory:wasi", version.ref = "chicory" }
-chicory-compiler = { module = "com.dylibso.chicory:compiler", version.ref = "chicory" }
-chicory-build-time-compiler = { module = "com.dylibso.chicory:build-time-compiler", version.ref = "chicory" }
+# Binary-only Wasm parser used by ChicoryWasmAdapter (replacement tracked in Issue #328).
 chicory-wasm = { module = "com.dylibso.chicory:wasm", version.ref = "chicory" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
@@ -38,7 +32,7 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "jun
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
-# Checks that runtime-api / runtime-chicory only call APIs Android's minSdk has (#80).
+# Checks that runtime-api / runtime-canonical / runtime-aot only call APIs Android's minSdk has (#80).
 animalsniffer = { id = "ru.vyarus.animalsniffer", version = "2.0.1" }
 # Trial mutation testing on :runtime-api pure classes (#167).
 pitest = { id = "info.solidsoft.pitest", version.ref = "pitest-plugin" }

@@ -1,6 +1,5 @@
 package wasm2kt.tooling.aot
 
-import wasm2kt.tooling.ComponentBuild
 import wasm2kt.tooling.Decomposer
 import java.nio.file.Path
 
@@ -10,11 +9,16 @@ import java.nio.file.Path
  * emitting Phase 2 direct static wiring for unmapped synchronous components and Phase 3 async
  * or mapped compatibility wiring where needed.
  *
- * Unlike the Chicory backend in [ComponentBuild], nothing in [ComponentBuild.Output.resourcesDir]
- * contains `plan.json` or `.meta` files, and the generated Kotlin has zero Chicory or
- * `kotlinx.serialization` dependencies.
+ * Nothing in [Output.resourcesDir] contains `plan.json` or `.meta` files, and the generated Kotlin
+ * has zero Chicory or `kotlinx.serialization` dependencies.
  */
 object AotComponentBuild {
+    class Output(val kotlinDir: Path, val classesDir: Path, val resourcesDir: Path)
+
+    /** Package holding a component's compiled core modules, kept apart per component. */
+    fun internalPackage(packageName: String, componentName: String): String =
+        AotComponentCodegen.internalPackage(packageName, componentName)
+
     fun run(
         component: Path,
         componentName: String,
@@ -24,7 +28,7 @@ object AotComponentBuild {
         interfaceMappings: Map<String, String> = emptyMap(),
         libraryClasspath: List<Path> = emptyList(),
         options: AotCompileOptions = AotCompileOptions(),
-    ): ComponentBuild.Output {
+    ): Output {
         val decomposed = workDir.resolve("decomposed")
         Decomposer.decompose(component, decomposed)
         return runFromDecomposed(
@@ -48,11 +52,11 @@ object AotComponentBuild {
         interfaceMappings: Map<String, String> = emptyMap(),
         libraryClasspath: List<Path> = emptyList(),
         options: AotCompileOptions = AotCompileOptions(),
-    ): ComponentBuild.Output {
+    ): Output {
         val classes = workDir.resolve("classes")
         val resources = workDir.resolve("resources")
         val kotlin = workDir.resolve("kotlin")
-        val internalPackage = ComponentBuild.internalPackage(packageName, componentName)
+        val internalPackage = internalPackage(packageName, componentName)
         val compiled = AotComponentCompiler.compile(
             decomposedDir = decomposedDir,
             classesDir = classes,
@@ -71,6 +75,6 @@ object AotComponentBuild {
             interfaceMappings = interfaceMappings,
             libraryClasspath = libraryClasspath,
         )
-        return ComponentBuild.Output(kotlin, classes, resources)
+        return Output(kotlin, classes, resources)
     }
 }

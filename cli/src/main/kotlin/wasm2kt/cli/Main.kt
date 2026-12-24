@@ -6,7 +6,6 @@ import com.github.ajalt.clikt.core.main
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
-import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.convert
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.multiple
@@ -16,24 +15,23 @@ import com.github.ajalt.clikt.parameters.types.path
 import wasm2kt.ast.WitResolve
 import wasm2kt.generator.InterfaceManifest
 import wasm2kt.generator.WitToKotlinPoetConverter
-import wasm2kt.tooling.TypedBridge
-import java.io.File
+import wasm2kt.tooling.Decomposer
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** `wasm2kt`: one subcommand per build step, so each fits a task runner (make, just, ...). */
+/** `wasm2kt`: CLI entry point for generating Kotlin bindings from WIT or components. */
 class Wasm2KtCommand : CliktCommand(name = "wasm2kt") {
     init {
-        subcommands(GenerateCommand(), BridgeCommand())
+        subcommands(GenerateCommand())
     }
 
     override fun help(context: Context): String =
-        "Build steps for WebAssembly components in Kotlin: generate bindings, build a typed Wasmtime bridge."
+        "Build steps for WebAssembly components in Kotlin: generate bindings."
 
     override fun run() = Unit
 
     companion object {
-        private val SUBCOMMANDS = setOf("generate", "bridge")
+        private val SUBCOMMANDS = setOf("generate")
 
         /** `wasm2kt <input> -o ... -p ...` (without a subcommand) is `wasm2kt generate ...`. */
         fun withDefaultSubcommand(args: List<String>): List<String> {
@@ -73,12 +71,7 @@ class GenerateCommand : CliktCommand(name = "generate") {
 
     private val fromJson: Boolean by option(
         "--from-json",
-        help = "Indicate input is already a wasm-tools JSON AST",
-    ).flag(default = false)
-
-    private val noWasmtime: Boolean by option(
-        "--no-wasmtime",
-        help = "Omit the Wasmtime (FFM/JNI) session implementations, e.g. for Android builds using the Chicory backend",
+        help = "Indicate input is already a WIT JSON AST (matching wasm-tools component wit --json)",
     ).flag(default = false)
 
     private val mappings: List<Pair<String, String>> by option(
@@ -114,17 +107,6 @@ class GenerateCommand : CliktCommand(name = "generate") {
         help = "Directory for the --interfaces-only manifest (META-INF/wasm2kt/interfaces/<package>.json); defaults to --output",
     ).path()
 
-    private val wasmToolsPath: String by option(
-        "--wasm-tools-path",
-        help = "Override for the wasm-tools binary path",
-    ).default("wasm-tools")
-
-    private val bridgeId: String? by option(
-        "--bridge-id",
-        help = "Open the Wasmtime sessions as this component of a typed bridge (see `wasm2kt bridge`); " +
-            "the bridge library must then be a typed bridge that contains it (ADR-0016)",
-    )
-
     override fun run() {
         val jsonAst = if (fromJson) {
             val path = inputPath
@@ -136,7 +118,7 @@ class GenerateCommand : CliktCommand(name = "generate") {
         } else {
             val path = inputPath
                 ?: throw IllegalArgumentException("<input-path> is required when --from-json is not set.")
-            extractWitJsonViaWasmTools(wasmToolsPath, path)
+            Decomposer.witJsonFromPath(path)
         }
 
         val resolve = WitResolve.parse(jsonAst)
@@ -144,14 +126,12 @@ class GenerateCommand : CliktCommand(name = "generate") {
             resolve = resolve,
             targetPackage = packageName,
             targetWorldName = worldName,
-            emitWasmtimeSessions = !noWasmtime,
             interfaceMappings = mappings.groupBy({ it.first }, { it.second }).mapValues { (key, pkgs) ->
                 require(pkgs.distinct().size == 1) { "--with maps '$key' to several packages: ${pkgs.distinct().joinToString()}" }
                 pkgs.first()
             },
             libraryManifests = if (noLibraryInterfaces) emptyList() else InterfaceManifest.readAll(libraries),
             interfacesOnly = interfacesOnly,
-            bridgeId = bridgeId,
         )
 
         val fileSpecs = converter.generate()
@@ -163,101 +143,9 @@ class GenerateCommand : CliktCommand(name = "generate") {
     }
 
     companion object {
-        /** The WIT JSON of [path]: a `.json` file as is, otherwise from `wasm-tools component wit --json`. */
-        fun witJson(wasmToolsExecutable: String, path: Path): String =
-            if (path.toString().endsWith(".json")) Files.readString(path) else extractWitJsonViaWasmTools(wasmToolsExecutable, path)
-
-        fun extractWitJsonViaWasmTools(wasmToolsExecutable: String, targetPath: Path): String {
-            val process = ProcessBuilder(
-                wasmToolsExecutable,
-                "component",
-                "wit",
-                "--json",
-                targetPath.toAbsolutePath().toString(),
-            )
-                .redirectErrorStream(false)
-                .start()
-
-            val stderrFuture = java.util.concurrent.CompletableFuture.supplyAsync {
-                process.errorStream.bufferedReader().use { it.readText() }
-            }
-            val stdout = process.inputStream.bufferedReader().use { it.readText() }
-            val stderr = stderrFuture.join()
-            val exitCode = process.waitFor()
-            if (exitCode != 0) {
-                throw IllegalStateException(
-                    "wasm-tools exited with code $exitCode:\n$stderr",
-                )
-            }
-            return stdout
-        }
-    }
-}
-
-/**
- * `wasm2kt bridge`: the typed Wasmtime bridge (ADR-0016) of a project's components, as one Cargo crate
- * and one native library. Each component's ID must match its bindings' `wasm2kt generate --bridge-id`.
- */
-class BridgeCommand : CliktCommand(name = "bridge") {
-    override fun help(context: Context): String =
-        "Generate the typed Wasmtime bridge crate for components (and build it with --build)."
-
-    private val outputDir: Path by option("-o", "--output", help = "Directory of the generated Cargo crate").path().required()
-
-    private val components: List<Pair<String, Path>> by option(
-        "--component",
-        metavar = "ID=PATH",
-        help = "A component of the bridge: its ID (the bindings' --bridge-id) and its .wasm, .wit or WIT JSON. Repeatable",
-    ).convert { value ->
-        val id = value.substringBefore('=', "")
-        val path = value.substringAfter('=', "")
-        if (id.isEmpty() || path.isEmpty()) fail("expected ID=PATH, got '$value'")
-        id to Path.of(path)
-    }.multiple(required = true)
-
-    private val worlds: List<Pair<String, String>> by option(
-        "--world",
-        metavar = "ID=WORLD",
-        help = "The world of a component whose WIT defines several. Repeatable",
-    ).convert { value ->
-        val id = value.substringBefore('=', "")
-        val world = value.substringAfter('=', "")
-        if (id.isEmpty() || world.isEmpty()) fail("expected ID=WORLD, got '$value'")
-        id to world
-    }.multiple()
-
-    private val build: Boolean by option("--build", help = "Also run cargo build --release; prints the library's path (or its copy with --resources-output)").flag(default = false)
-
-    private val target: String? by option("--target", help = "Rust target triple to build for (default: the host)")
-
-    private val targetDir: Path? by option("--target-dir", help = "Cargo's target directory (share it between builds to compile Wasmtime once)").path()
-
-    private val cargo: String by option("--cargo", help = "Override for the cargo binary path").default("cargo")
-
-    private val resourcesOutput: Path? by option(
-        "--resources-output",
-        help = "With --build, also copy the library into this resources directory as " +
-            "META-INF/wasm2kt/native/<platform>/<file>, where runtime-wasmtime finds it on the class path (#65)",
-    ).path()
-
-    private val wasmToolsPath: String by option("--wasm-tools-path", help = "Override for the wasm-tools binary path").default("wasm-tools")
-
-    override fun run() {
-        val worldOf = worlds.toMap()
-        val unknown = worldOf.keys - components.map { it.first }.toSet()
-        require(unknown.isEmpty()) { "--world names unknown components: ${unknown.joinToString()}" }
-        TypedBridge.generateCrate(
-            components.map { (id, path) ->
-                TypedBridge.Component(id, WitResolve.parse(GenerateCommand.witJson(wasmToolsPath, path)), worldOf[id])
-            },
-            outputDir,
-        )
-        require(resourcesOutput == null || build) { "--resources-output needs --build" }
-        if (build) {
-            val library = TypedBridge.cargoBuild(outputDir, targetDir, target, cargo)
-            val resources = resourcesOutput
-            echo((if (resources != null) TypedBridge.copyToResources(library, resources, target) else library).toAbsolutePath())
-        }
+        /** The WIT JSON of [path]: a `.json` file as is, otherwise parsed by the self-hosted [Decomposer]. */
+        fun witJson(path: Path): String =
+            if (path.toString().endsWith(".json")) Files.readString(path) else Decomposer.witJsonFromPath(path)
     }
 }
 

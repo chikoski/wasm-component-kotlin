@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Host implementations of WASI 0.3 core interfaces (random, clocks, cli). Kept at JVM 17 so it
-// can ship alongside :runtime-api and :runtime-chicory on Android.
+// can ship alongside :runtime-api and :runtime-aot on Android.
 plugins {
     id("org.jetbrains.kotlin.jvm")
     alias(libs.plugins.animalsniffer)

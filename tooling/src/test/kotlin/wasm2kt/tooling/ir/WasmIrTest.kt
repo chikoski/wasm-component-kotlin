@@ -53,8 +53,8 @@ class WasmIrTest {
     }
 
     @Test
-    fun `all runtime-chicory component core modules lower cleanly to typed IR`() {
-        val componentsDir = rootDir.resolve("runtime-chicory/src/test/resources/components")
+    fun `all pre-decomposed component core modules lower cleanly to typed IR`() {
+        val componentsDir = rootDir.resolve("fixtures/decomposed")
         val coreWasms = Files.walk(componentsDir).use { stream ->
             stream.filter { it.name.startsWith("core") && it.name.endsWith(".wasm") }
                 .sorted()
@@ -818,7 +818,7 @@ class WasmIrTest {
 
     @Test
     fun `chicory parser dependency is isolated to ChicoryWasmAdapter`() {
-        val irSourceDir = rootDir.resolve("tooling/src/main/kotlin/wasm2kt/tooling/ir")
+        val irSourceDir = rootDir.resolve("aot-compiler/src/main/kotlin/wasm2kt/tooling/ir")
         val ktFiles = irSourceDir.listDirectoryEntries("*.kt").sortedBy { it.name }
         assertTrue(ktFiles.isNotEmpty())
         for (file in ktFiles) {

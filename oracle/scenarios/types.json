@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "fixture": "types",
+  "description": "Boundary values, large bytes/lists/strings, char edges, tagged-shaped option records, and mistyped host values.",
+  "sessions": [
+    {
+      "name": "boundaries",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "echo-bytes", "args": [{ "$gen": "byte-seq", "len": 0 }] },
+        { "op": "invoke", "fn": "reverse-bytes", "args": [{ "$gen": "byte-seq", "len": 0 }] },
+        { "op": "invoke", "fn": "echo-bytes", "args": [{ "$gen": "byte-seq", "len": 1 }] },
+        { "op": "invoke", "fn": "reverse-bytes", "args": [{ "$gen": "byte-seq", "len": 1 }] },
+        { "op": "invoke", "fn": "echo-bytes", "args": [{ "$gen": "byte-seq", "len": 65536 }] },
+        { "op": "invoke", "fn": "reverse-bytes", "args": [{ "$gen": "byte-seq", "len": 65536 }] },
+        { "op": "invoke", "fn": "echo-bytes", "args": [{ "$gen": "byte-seq", "len": 262144 }] },
+        { "op": "invoke", "fn": "reverse-bytes", "args": [{ "$gen": "byte-seq", "len": 262144 }] },
+        { "op": "invoke", "fn": "echo-name", "args": [""] },
+        { "op": "invoke", "fn": "maybe-len", "args": [""] },
+        { "op": "invoke", "fn": "echo-name", "args": ["a"] },
+        { "op": "invoke", "fn": "maybe-len", "args": ["a"] },
+        { "op": "invoke", "fn": "echo-name", "args": ["日本語"] },
+        { "op": "invoke", "fn": "maybe-len", "args": ["日本語"] },
+        { "op": "invoke", "fn": "echo-name", "args": ["🎌🎌"] },
+        { "op": "invoke", "fn": "maybe-len", "args": ["🎌🎌"] },
+        { "op": "invoke", "fn": "echo-name", "args": ["a\u0000b"] },
+        { "op": "invoke", "fn": "maybe-len", "args": ["a\u0000b"] },
+        { "op": "invoke", "fn": "echo-name", "args": [{ "$gen": "repeat-str", "text": "é", "count": 10000 }] },
+        { "op": "invoke", "fn": "maybe-len", "args": [{ "$gen": "repeat-str", "text": "é", "count": 10000 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 0 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 0 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 127 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 127 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 128 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 128 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 55295 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 55295 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 57344 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 57344 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 65535 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 65535 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 65536 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 65536 }] },
+        { "op": "invoke", "fn": "echo-char", "args": [{ "$gen": "char", "cp": 1114111 }] },
+        { "op": "invoke", "fn": "next-char", "args": [{ "$gen": "char", "cp": 1114111 }] },
+        { "op": "invoke", "fn": "compact", "args": [{ "$gen": "opt-s32-seq", "len": 0, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "echo-optional-list", "args": [{ "$gen": "opt-s32-seq", "len": 0, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "compact", "args": [{ "$gen": "opt-s32-seq", "len": 1, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "echo-optional-list", "args": [{ "$gen": "opt-s32-seq", "len": 1, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "compact", "args": [{ "$gen": "opt-s32-seq", "len": 10000, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "echo-optional-list", "args": [{ "$gen": "opt-s32-seq", "len": 10000, "noneEvery": 3, "offset": -5000 }] },
+        { "op": "invoke", "fn": "nested", "args": [{ "option": "some", "value": { "option": "some", "value": "" } }] },
+        { "op": "invoke", "fn": "echo-packet", "args": [{ "case": "bytes", "value": [] }] },
+        { "op": "invoke", "fn": "echo-packet", "args": [{ "case": "text", "value": "" }] }
+      ]
+    },
+    {
+      "name": "option-shapes-and-mistyped-host-values",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "echo-flagged", "args": [{ "option": "none", "value": 1, "note": "n" }] },
+        { "op": "invoke", "fn": "echo-flagged", "args": [{ "option": "some", "value": { "option": "none", "value": 1, "note": "n" } }] },
+        { "op": "invoke", "fn": "echo-flagged", "args": [{ "option": "none" }] },
+        { "op": "invoke", "fn": "echo-flagged", "args": [null] },
+        { "op": "invoke", "fn": "echo-name", "args": [5] },
+        { "op": "invoke", "fn": "echo-name", "args": [{ "option": "some", "value": null }] },
+        { "op": "invoke", "fn": "echo-char", "args": [65] },
+        { "op": "invoke", "fn": "echo-blob", "args": [{ "name": null, "data": [], "tag": null }] },
+        { "op": "invoke", "fn": "echo-blob", "args": [{ "name": "ok", "data": [1, 2], "tag": 7 }] }
+      ]
+    }
+  ]
+}

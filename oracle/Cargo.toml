@@ -1,0 +1,18 @@
+[package]
+name = "wasm2kt-oracle"
+version = "0.1.0"
+edition = "2021"
+description = "Recorded Wasmtime oracle for wasm2kt AOT differential testing (ADR-0027)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "wasm2kt-oracle"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+# Pinned to the same Wasmtime LTS patch version as decomposer/Cargo.toml (ADR-0010, ADR-0027).
+wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }

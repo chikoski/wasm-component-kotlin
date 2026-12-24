@@ -2,6 +2,9 @@
 
 > [English](../en/guides/choosing-a-backend.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 `wasm2kt` は、同じ生成コードのワールド DSL に対して純 JVM バックエンドの `AOT` と `CHICORY`、および `Wasmtime` の汎用ブリッジと型付きブリッジを提供します。Gradle プラグインでは既定が `AOT` であり、オプトアウト設定で `CHICORY` へ切り替えられます。
 実行環境、ビルド時のツール要件、コンポーネントの特性に合わせて選んでください。
 

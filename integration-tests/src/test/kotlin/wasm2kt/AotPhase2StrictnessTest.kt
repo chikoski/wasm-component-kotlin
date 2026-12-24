@@ -391,14 +391,11 @@ class AotPhase2StrictnessTest {
         val libPkg = "com.example.aot.p2strict.lib"
         val appPkg = "com.example.aot.p2strict.mapped"
         val sameNameWit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wit")).toURI())
-        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-            ?: "wasm-tools"
 
         val libSrc = tempDir.resolve("lib-src")
         val libClasses = tempDir.resolve("lib-classes")
         wasm2kt.cli.GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
+            listOf("--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
         )
         val libSources = generatedSources(libSrc)
         Files.createDirectories(libClasses)

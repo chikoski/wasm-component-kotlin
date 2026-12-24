@@ -41,7 +41,7 @@ gradlePlugin {
             id = "io.github.wasm2kt"
             implementationClass = "wasm2kt.gradle.Wasm2KtPlugin"
             displayName = "wasm2kt"
-            description = "Kotlin host bindings for WebAssembly components, running on the pure-JVM AOT backend by default with optional Chicory fallback"
+            description = "Kotlin host bindings for WebAssembly components, running on the pure-JVM AOT backend"
         }
     }
 }
@@ -85,8 +85,8 @@ val functionalTestTask = tasks.register<Test>("functionalTest") {
         ":runtime-api:publishAllPublicationsToTestRepository",
         ":runtime-canonical:publishAllPublicationsToTestRepository",
         ":runtime-aot:publishAllPublicationsToTestRepository",
-        ":runtime-chicory:publishAllPublicationsToTestRepository",
         ":runtime-wasi:publishAllPublicationsToTestRepository",
+        ":aot-compiler:publishAllPublicationsToTestRepository",
         ":tooling:publishAllPublicationsToTestRepository",
         ":gradle-plugin:publishAllPublicationsToTestRepository",
     )

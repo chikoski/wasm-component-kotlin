@@ -37,25 +37,45 @@ withSession(RoundtripComponent, hostImports) {
 
 各ラムダはセッションを開くたびに呼ばれるため、状態を持つ実装でもセッション間で混ざりません。セッション間で同じインスタンスを共有したい場合は、ラムダから同じオブジェクトを返します。
 
-## 2. `Linker` を直接組み立てる
+同期 AOT コンポーネントでは `imports` 関数が `AotImports` を返し、ローカルなホスト import は `Linker` を経由せず直接呼び出されます。非同期コンポーネントや CLI の単独生成では `imports` 関数が `ImportsFactory` を返します。どちらの構成でも、`imports` 関数に実装ファクトリを渡して `withSession`、`withSessionBlocking`、または `openSession` へ渡す書き方は共通です。
 
-`imports(...)` の下層では、interface ごとに生成される拡張関数 `fun Linker.add(impl)` が、完全修飾名のキー（`wasi:http/types@0.2.0#handle` など）で実装を `Linker` に登録しています。
-共通の実装をまとめて登録したい場合は、`Linker` を直接組み立てて `withSession` / `openSession` に渡すこともできます。
+## 2. `Linker` と `ImportsFactory` の位置づけと直接利用
+
+`Linker` は完全修飾キーとバイナリワイヤ形式でホスト import を登録するディスパッチャです。`ImportsFactory` はセッション開始時に `Linker` を供給するファクトリであり、通常はセッションごとに新しい `Linker` を生成します。
+
+`async func`、`stream`、`future`、`error-context` などの非同期機能を使わない同期 AOT コンポーネントでは、`with` や `:runtime-wasi` を併用する場合も含めて、ローカルな import に対する `fun Linker.add` は生成されません。また、`withSession`、`withSessionBlocking`、および `openSession` は `AotImports` のみを受け取るため、同期コンポーネントへ `Linker` を直接渡せません。逆に、WIT に `async func` がなくても `stream`、`future`、`error-context` を使うコンポーネントは非同期経路で生成され、`ImportsFactory` と `Linker` を使います。
+
+`Linker` と `ImportsFactory` が使われる主な場面は次の 3 つです。
+
+* 非同期コンポーネントと CLI 単独生成におけるホスト import の登録と共有
+* `with` や `--interfaces-only` による外部ライブラリおよび WASI 0.3 の合成と部分上書き
+* テストやインメモリモックにおける `Linker.call` の直接呼び出し
+
+非同期コンポーネントや CLI の `generate` サブコマンドで通常の world バインディングを生成した場合は、import した各 interface と world 直下の `Imports` に対して拡張関数 `fun Linker.add` が生成されます。これらの構成では `withSession`、`withSessionBlocking`、および `openSession` へ `ImportsFactory` または `Linker` を直接渡せます。なお、CLI に `--interfaces-only` を付けた場合は interface の型と `fun Linker.add` のみを生成するため、`withSession` と `openSession` は生成されません。複数のセッションで状態を分離したい場合は、セッションごとに新しい `Linker` を作る `ImportsFactory` で包みます。
 
 ```kotlin
-import com.example.roundtrip.example.roundtrip.env_provider.add
+import com.example.asyncapp.AsyncAppComponent
+import com.example.asyncapp.example.async_app.logger.add
+import com.example.asyncapp.withSession
+import wasm2kt.runtime.ImportsFactory
 import wasm2kt.runtime.Linker
 
-val linker = Linker().apply {
-    add(MyEnvProvider())
+val hostImports = ImportsFactory {
+    Linker().apply {
+        add(MyLogger())
+    }
 }
 
-withSession(RoundtripComponent, linker) {
+withSession(AsyncAppComponent, hostImports) {
     // ...
 }
 ```
 
-`Linker` を直接渡した場合、world が必要とするキーがすべて揃っているかはセッション開始時に検査され、不足があれば `IllegalArgumentException` が投げられます。
+`Linker` インスタンス自体も自身を返す `ImportsFactory` を実装しています。そのため、`Linker` をそのまま渡すと、開いた全セッションで同じハンドラが共有されます。セッション使用中に `Linker` を変更しないでください。すべての登録はセッション開始前に完了させます。`Linker` や `ImportsFactory` を直接渡した場合、world が必要とするキーがすべて揃っているかはセッション開始時に検査され、不足があれば `IllegalArgumentException` が投げられます。
+
+同期コンポーネントで `with` による外部ライブラリや `:runtime-wasi` を併用する場合は、`Linker` を直接 `withSession` へ渡すのではなく、`wasi03Imports` などの `ImportsFactory` を生成済み `imports` 関数の `base` 引数へ渡します。この場合、ローカルな import はコンパイル時に必須検査されます。一方、`base` 側のマップ済みキーに不足があるときはセッション開始時に `IllegalArgumentException` が投げられます。詳しくは第 4 節と第 5 節を参照してください。
+
+リリースビルド時のサイズ面ではトレードオフがあります。`with` を使わない同期 AOT コンポーネントは `Linker` とバイナリワイヤ層を参照しないため、R8 でこれらを除去できます。一方、`with` 対応付けを使う構成や非同期コンポーネントでは、`Linker` とバイナリワイヤ層がリリースビルドに保持されます。
 
 ## 3. ホスト定義 `resource`（import された `resource`）
 
@@ -123,7 +143,7 @@ withSession(component, hostImports) {
 ## 4. 既存のパッケージの interface を共有する（`with`）
 
 複数のコンポーネントが同じ WIT interface（たとえば `wasi:cli` や共通の型定義 interface）を import する場合、デフォルトでは各コンポーネントの出力先パッケージごとに別々の型が生成されます。
-`with` を使うと、import した interface を既存のパッケージに対応付け、同じ型と `Linker.add` 実装を複数のコンポーネントで共有できます（[ADR-0014](../adr/0014-interface-mappings.md)）。
+`with` を使うと、import した interface を既存のパッケージに対応付け、事前コンパイル済みの型と `Linker.add` 実装を複数のコンポーネントで共有できます。同期 AOT コンポーネントでも、`with` で対応付けた外部ライブラリの境界は `AotMappedImportBridge` を通じて `Linker` へ接続されます。設計の詳細は [ADR-0014](../adr/0014-interface-mappings.md) を参照してください。
 
 ### Gradle プラグインでの共有
 
@@ -158,7 +178,7 @@ wasm2kt {
 
 ## 5. WASI 0.3 のホスト実装を利用する
 
-純 JVM バックエンド（`AOT` / `CHICORY`）では `runtime-wasi` モジュールが WASI 0.3 の標準ホスト実装を提供します。対象パッケージは次の 4 つです。
+AOT ランタイムでは `runtime-wasi` モジュールが WASI 0.3 の標準ホスト実装を提供します。対象パッケージは次の 4 つです。
 
 * `wasi:random`
 * `wasi:clocks`
@@ -213,4 +233,4 @@ withSession(AppComponent, appImports) {
 }
 ```
 
-公開する WASI パッケージ群を制限したい場合は `includeRandom`、`includeClocks`、`includeCli`、`includeFilesystem` フラグを `false` に設定します。既定値はすべて `true` です。`includeFilesystem` を `false` にした場合は `mounts` などを同時に設定できません。`wasi:http` と `wasi:sockets` は P2 で追跡しています。
+公開する WASI パッケージ群を制限したい場合は `includeRandom`、`includeClocks`、`includeCli`、`includeFilesystem` フラグを `false` に設定します。既定値はすべて `true` です。`includeFilesystem` を `false` にした場合は `mounts` などを同時に設定できません。なお、`wasi03Imports` で `includeFilesystem` を `false` にしても内部ビルダーがファイルシステム関連クラスを参照するため、R8 では除去されません。`wasi:filesystem` を import しない構成でリリースサイズを抑えたい場合は、`ImportsFactory` 内で `Linker.addWasiRandom` や `Linker.addWasiClocks` など必要なパッケージだけを個別登録します。`wasi:http` と `wasi:sockets` は P2 で追跡しています。

@@ -2,6 +2,9 @@
 
 > [日本語](../../reference/gradle-plugin.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 `io.github.wasm2kt` is a Gradle plugin that decomposes and compiles `.wasm` components and generates Kotlin bindings at build time.
 It supports Kotlin/JVM and Android application and library projects. The default backend is `AOT`, and you can switch to `CHICORY` via the `backend` property.
 
@@ -79,7 +82,7 @@ Where `<Cap>` is the PascalCase form of `<name>`:
 
 | Task Name | Type | Description |
 | :--- | :--- | :--- |
-| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | Decomposes `.wasm` into `core*.wasm`, `plan.json`, and `wit.json` using the bundled `wasm2kt-decompose.wasm` |
+| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | Decomposes `.wasm` into `core*.wasm`, `plan.json`, and `wit.json` using the self-hosted `Decomposer` |
 | `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | Validates the decomposed plan against the selected backend and checks for unsupported features |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | Emits JVM bytecode and packages the jar using Chicory AOT or the custom AOT compiler |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Generates Kotlin bindings and static `<Name>Component` wiring for the selected backend |

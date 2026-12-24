@@ -3,11 +3,10 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // Performance and size measurements (#19, docs/performance.md). Not part of `check`: the module is
 // only included with -Pwasm2kt.bench (see settings.gradle.kts).
 //
-//   ./gradlew -Pwasm2kt.bench :benchmarks:bench        # steady-state per-call costs (sync)
-//   ./gradlew -Pwasm2kt.bench :benchmarks:coldStart    # first instantiation, in fresh JVMs (sync)
-//   ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped   # Wasmtime's typed bridge (needs cargo)
-//   ./gradlew -Pwasm2kt.bench :benchmarks:benchAsync   # steady-state suspending calls (async + WASI 0.3)
-//   ./gradlew -Pwasm2kt.bench :benchmarks:coldStartAsync # cold start in fresh JVMs (async + WASI 0.3)
+//   ./gradlew -Pwasm2kt.bench :benchmarks:bench          # steady-state per-call costs (sync, AOT)
+//   ./gradlew -Pwasm2kt.bench :benchmarks:coldStart      # first instantiation, in fresh JVMs (sync, AOT)
+//   ./gradlew -Pwasm2kt.bench :benchmarks:benchAsync     # steady-state suspending calls (async + WASI 0.3, AOT)
+//   ./gradlew -Pwasm2kt.bench :benchmarks:coldStartAsync # cold start in fresh JVMs (async + WASI 0.3, AOT)
 plugins {
     id("org.jetbrains.kotlin.jvm")
 }
@@ -20,8 +19,6 @@ dependencies {
     "prepareImplementation"(project(":tooling"))
     "prepareImplementation"(project(":runtime-wasi"))
     "prepareImplementation"(libs.chicory.wasm)
-    "prepareImplementation"(libs.chicory.build.time.compiler)
-    "prepareImplementation"(libs.chicory.compiler)
 }
 
 val benchGen = layout.buildDirectory.dir("bench-gen")
@@ -62,7 +59,7 @@ val overheadBenchComponents = listOf(
 )
 
 val prepareAsyncBench by tasks.registering(JavaExec::class) {
-    description = "Builds async and WASI 0.3 benchmark components on both Chicory and AOT."
+    description = "Builds async and WASI 0.3 benchmark components on AOT."
     classpath = prepare.runtimeClasspath
     mainClass.set("wasm2kt.bench.PrepareAsyncKt")
     val fixtures = rootProject.layout.projectDirectory.dir("fixtures")
@@ -99,15 +96,12 @@ val generatedOverheadClasses = files(overheadBenchGen.map { it.dir("classes") },
 dependencies {
     implementation(project(":tooling"))
     implementation(project(":runtime-aot"))
-    implementation(project(":runtime-chicory"))
-    implementation(project(":runtime-wasmtime"))
     implementation(generatedClasses)
 
     "asyncBenchImplementation"(sourceSets.main.get().output)
     "asyncBenchImplementation"(project(":runtime-api"))
     "asyncBenchImplementation"(project(":runtime-canonical"))
     "asyncBenchImplementation"(project(":runtime-aot"))
-    "asyncBenchImplementation"(project(":runtime-chicory"))
     "asyncBenchImplementation"(project(":runtime-wasi"))
     "asyncBenchImplementation"(libs.kotlinx.coroutines.core)
     "asyncBenchImplementation"(generatedAsyncClasses)
@@ -138,7 +132,7 @@ java {
 fun JavaExec.benchJvm() {
     classpath = sourceSets.main.get().runtimeClasspath
     workingDir = rootDir
-    jvmArgs("--enable-preview", "--enable-native-access=ALL-UNNAMED", "-Xms1g", "-Xmx1g")
+    jvmArgs("-Xms1g", "-Xmx1g")
     // -Pwasm2kt.bench.jvmArgs="-XX:-DontCompileHugeMethods" etc. for experiments.
     providers.gradleProperty("wasm2kt.bench.jvmArgs").orNull?.let { jvmArgs(it.split(' ')) }
     systemProperty("wasm2kt.bench.gen", benchGen.get().asFile.path)
@@ -159,14 +153,8 @@ fun JavaExec.asyncBenchJvm() {
 }
 
 tasks.register<JavaExec>("bench") {
-    description = "Measures steady-state per-call costs on every backend."
+    description = "Measures steady-state per-call costs on the AOT backend."
     mainClass.set("wasm2kt.bench.CallBenchKt")
-    benchJvm()
-}
-
-tasks.register<JavaExec>("benchTyped") {
-    description = "Measures the Wasmtime typed bridge (ADR-0016) against the generic path; builds it with cargo."
-    mainClass.set("wasm2kt.bench.TypedBenchKt")
     benchJvm()
 }
 
@@ -177,7 +165,7 @@ tasks.register<JavaExec>("coldStart") {
 }
 
 tasks.register<JavaExec>("benchAsync") {
-    description = "Measures steady-state async and WASI 0.3 costs on Chicory and AOT."
+    description = "Measures steady-state async and WASI 0.3 costs on AOT."
     mainClass.set("wasm2kt.bench.AsyncBenchKt")
     asyncBenchJvm()
 }
@@ -189,7 +177,7 @@ tasks.register<JavaExec>("coldStartAsync") {
 }
 
 tasks.register<JavaExec>("profile") {
-    description = "Samples where a heavy Chicory AOT call spends its time."
+    description = "Samples where a heavy AOT call spends its time."
     mainClass.set("wasm2kt.bench.ProfileKt")
     benchJvm()
 }

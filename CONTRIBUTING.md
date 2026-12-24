@@ -9,8 +9,8 @@ For current project status and priorities see [docs/STATUS.md](docs/STATUS.md) (
 ## 1. Required Tools
 
 * JDK 21: The Gradle daemon launches on JDK 21 via `gradle/gradle-daemon-jvm.properties`. If Gradle cannot locate JDK 21, add `org.gradle.java.installations.paths=<path to JDK 21>` to `~/.gradle/gradle.properties`.
-* **Rust toolchain (`1.97.0`)**: Pinned to the same version in `rust-bridge/rust-toolchain.toml` and `decomposer/rust-toolchain.toml`.
-* **`wasm-tools` (`1.258.0`)**: Required to run `integration-tests` (searched in `WASM_TOOLS_BIN`, `~/.cargo/bin`, or `PATH`).
+* Rust toolchain (`1.97.0`): Pinned in `decomposer/rust-toolchain.toml` and `oracle/rust-toolchain.toml`. Needed only when updating `decomposer/`, `oracle/`, or `fixtures/`.
+* `wasm-tools` (`1.258.0`): Required to run `integration-tests` (searched in `WASM_TOOLS_BIN`, `~/.cargo/bin`, or `PATH`).
   ```bash
   cargo install wasm-tools --version 1.258.0 --locked
   ```
@@ -21,71 +21,50 @@ For current project status and priorities see [docs/STATUS.md](docs/STATUS.md) (
 ## 2. Common Commands
 
 ```bash
-# Build the generic Rust Wasmtime bridge (required before integration-tests)
-cargo build --release --manifest-path rust-bridge/Cargo.toml
-
 # Run tests
 ./gradlew test                                  # Unit tests across all modules + integration-tests
 ./gradlew check -x :integration-tests:test      # All checks except integration-tests (includes animalsniffer and functionalTest)
-./gradlew :integration-tests:prTest             # Default PR integration suite (full AOT + Chicory async/fromDirectory)
-./gradlew :integration-tests:chicorySyncTest    # Chicory sync suite (ChicoryDifferential and Conformance sync)
+./gradlew :integration-tests:prTest             # Full AOT integration suite, recorded Wasmtime oracle comparison, and conformance
 ./gradlew :runtime-aot:test                     # AOT runtime unit tests
-./gradlew :runtime-chicory:test                 # Chicory backend unit tests
-./gradlew :integration-tests:typedBridgeTest    # Differential tests using the typed bridge (builds via cargo, runs in separate JVM)
+./gradlew :integration-tests:test --tests 'wasm2kt.RecordedWasmtimeOracleTest'
 
 # Test and build the Android sample
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
 # See samples/android/README.md for running connectedAndroidTest on an emulator (ART)
 
 # After modifying decomposer (run both and commit the outputs)
-decomposer/build-wasm.sh                        # Rebuilds dist/wasm2kt-decompose.wasm (reproducible build)
-decomposer/regenerate-fixtures.sh               # Regenerates decomposed test fixtures for runtime-chicory
+decomposer/build-wasm.sh                        # Rebuilds self-hosted dist/ artifacts (reproducible build)
+decomposer/regenerate-fixtures.sh               # Regenerates decomposed test fixtures under fixtures/decomposed/
 
 # Rust checks
-cargo clippy --manifest-path rust-bridge/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path rust-bridge/Cargo.toml
 cargo clippy --manifest-path decomposer/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path decomposer/Cargo.toml
-
-# Differential mutation testing with cargo-mutants
-# If there are new files, mark them intent-to-add with `git add -N` first
-mkdir -p .tmp
-git diff --no-ext-diff --no-color --relative=rust-bridge "$(git merge-base origin/main HEAD)" > .tmp/mutants-rust-bridge.diff
-cargo mutants --manifest-path rust-bridge/Cargo.toml --workspace --in-diff .tmp/mutants-rust-bridge.diff -o .tmp/mutants-rust-bridge
-git diff --no-ext-diff --no-color --relative=decomposer "$(git merge-base origin/main HEAD)" > .tmp/mutants-decomposer.diff
-WASM2KT_FIXTURES="$(pwd)/fixtures" cargo mutants --manifest-path decomposer/Cargo.toml --in-diff .tmp/mutants-decomposer.diff -o .tmp/mutants-decomposer
+cargo clippy --manifest-path oracle/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path oracle/Cargo.toml
+cargo run --locked --manifest-path oracle/Cargo.toml  # Regenerate oracle/golden/*.json when scenarios/fixtures/Wasmtime change
 
 # Benchmarks (see docs/en/explanation/performance.md)
 ./gradlew -Pwasm2kt.bench :benchmarks:bench
-./gradlew -Pwasm2kt.bench :benchmarks:benchTyped
 
 # Experimental Pitest run for Kotlin modules (#167 Phase 1)
 ./gradlew :runtime-api:pitest
 ```
 
-Both `rust-bridge` and `decomposer` include a `.cargo/mutants.toml` that excludes FFI/JNI entrypoints and `main` functions while checking boundary-condition test strength on changed lines. If `cargo-mutants` is not installed, differential mutation testing is skipped and normal verification proceeds. There is no fixed mutation score gate; surviving mutants are used during code review to decide where tests should be strengthened.
+`decomposer` includes a `.cargo/mutants.toml` for differential mutation testing with `cargo-mutants`. If `cargo-mutants` is not installed, differential mutation testing is skipped and normal verification proceeds.
 
 On the Kotlin side, Pitest is piloted on the pure synchronous classes in `:runtime-api`. Running `./gradlew :runtime-api:pitest` writes HTML and XML reports to `runtime-api/build/reports/pitest/`. It is not wired into `:runtime-api:check` and has no score threshold gate. Measurements and equivalent-mutant analysis are recorded in [docs/notes/kotlin-pitest-phase1-evaluation.md](docs/notes/kotlin-pitest-phase1-evaluation.md) (Japanese).
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) consists of 5 jobs: `jvm`, `decomposer`, `native`, `android`, and `emulator`. The `decomposer` job fails if the bundled `dist/wasm2kt-decompose.wasm` or decomposed test fixtures are stale.
-
-### Chicory Suite Split in CI and Handling Weekly Failures
-
-In the `native` job, every PR runs `:integration-tests:prTest` and `:integration-tests:typedBridgeTest`. `prTest` covers the full AOT backend suite plus minimal checks for `Chicory` async execution and `ChicoryComponent.fromDirectory`. Meanwhile, `ChicoryDifferentialTest`, `ChicoryDifferentialJniTest`, and the `values` and `resources` suites of `ConformanceTest` are split into `:integration-tests:chicorySyncTest`. These run only on PRs touching paths such as `runtime-chicory/`, `runtime-canonical/`, `decomposer/`, and `integration-tests/`, as well as on every push to `main` and on the weekly schedule.
-
-If `chicorySyncTest` fails on a weekly scheduled run, inspect the diff of recent PRs merged to `main` to isolate whether the regression came from `runtime-canonical`, `decomposer`, `runtime-wasmtime`, or an update to the official conformance suite. Reproduce locally by building the generic bridge and running `./gradlew :integration-tests:chicorySyncTest`. Fix the root cause with a dedicated patch or revert PR; never relax `test` or `prTest` to work around a failure.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) consists of 6 jobs: `jvm`, `decomposer`, `oracle`, `native`, `android`, and `emulator`. The `decomposer` job fails if `decomposer/dist/` (`plan.json`, `wit.json`, `core0.wasm`, `THIRD_PARTY_LICENSES.txt`) or decomposed test fixtures are stale, and checks that `decomposer/dist/plan.json` has zero imports. The `oracle` job re-runs the Rust oracle on PRs touching `oracle/` or `fixtures/` (and on scheduled runs) and verifies zero diff on `oracle/golden/`.
 
 ## 3. Invariants (Design and Implementation Rules)
 
-* **Maintain JVM 17 and Android API 26 compatibility**: Do not introduce APIs newer than JVM 17 or `java.lang.foreign` into `runtime-api`, `runtime-canonical`, `runtime-aot`, `runtime-chicory`, or `runtime-wasi`. Do not use APIs absent from Android API 26 (checked by `animalsnifferMain` during `./gradlew check`).
-* **`plan.json` versioning**: When changing the `plan.json` schema, bump `PLAN_VERSION` in `decomposer/src/main.rs` and `ComponentPlan.SUPPORTED_VERSION` together, then run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`.
-* **Pinned Wasmtime LTS**: Keep `wasmtime-environ` in `decomposer` and `wasmtime` in `rust-bridge` pinned to the exact same LTS patch release (currently `=48.0.12`; [ADR-0010](docs/adr/0010-wasmtime-lts.md), Japanese).
-* **Gradle plugin classloader isolation**: In `gradle-plugin`, do not reference `tooling` classes or Kotlin Gradle Plugin types directly at configuration time ([ADR-0004](docs/adr/0004-isolated-tooling-classloader.md), Japanese).
-* **Consistency across backends**:
-  * Keep the binary value format (`WitWriter` / `WitReader`), function name resolution, and host import keys aligned across `AOT`, `CHICORY`, and `Wasmtime` ([ADR-0011](docs/adr/0011-qualified-interface-keys.md), [ADR-0015](docs/adr/0015-binary-value-boundary.md), Japanese). After changing Chicory behavior, run `chicorySyncTest` and `prTest`. For synchronous components on the default `AOT` backend ([ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md), Japanese), exports and world-local host imports use `DirectCanonicalAbi` with static direct binding; only external library interfaces mapped with `with` go through `AotMappedImportBridge` to `Linker`. Async components use `AotComponentBackend` and the shared `AsyncAbi` in `:runtime-canonical`. Every path preserves the key rules from ADR-0011, trap and poison semantics from ADR-0007, and resource lifetime rules from ADR-0008.
-  * Both the generic bridge and typed bridges expose the same C ABI / JNI surface via `export_bridge!` in `rust-bridge/core`. Run `typedBridgeTest` after modifying `core` or `TypedBridge.kt` ([ADR-0016](docs/adr/0016-typed-bridge-from-wit-json.md), Japanese).
-  * Canonical ABI validation follows `trap_if` in the spec. Guest-caused violations throw `ComponentTrapException` (and poison the instance). Host argument errors throw `IllegalArgumentException` / `IllegalStateException` (without poisoning). Wrap guest execution in `guest { }` ([ADR-0007](docs/adr/0007-canonical-abi-validation.md), Japanese).
-  * Async and WASI 0.3 are supported on the default `AOT` backend and opt-out `CHICORY` backend, while the Wasmtime backend is maintained as the reference implementation for synchronous features ([ADR-0005](docs/adr/0005-async-and-wasi03-chicory-only.md), [ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md) Phase 3, [ADR-0024](docs/adr/0024-default-backend-and-chicory-role.md), Japanese).
+* Maintain JVM 17 and Android API 26 compatibility: Do not introduce APIs newer than JVM 17 or `java.lang.foreign` into `runtime-api`, `runtime-canonical`, `runtime-aot`, or `runtime-wasi`. Do not use APIs absent from Android API 26 (checked by `animalsnifferMain` during `./gradlew check`).
+* `plan.json` versioning: When changing the `plan.json` schema, bump `PLAN_VERSION` in `decomposer/src/main.rs` and `PlanSchema.SUPPORTED_VERSION` in `:runtime-canonical` together, then run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`. `BuildPlan.SUPPORTED_VERSION` delegates to `PlanSchema.SUPPORTED_VERSION`.
+* Pinned Wasmtime LTS: Keep `wasmtime-environ` in `decomposer` and `wasmtime` in `oracle` pinned to the exact same LTS patch release (currently `=48.0.12`; [ADR-0010](docs/adr/0010-wasmtime-lts.md), [ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md), Japanese).
+* Recorded oracle change control: Never hand-edit `oracle/golden/**`. Regenerate it strictly by running the Rust oracle binary when scenarios, fixtures, or Wasmtime LTS change.
+* Gradle plugin classloader isolation: In `gradle-plugin`, do not reference `tooling` classes or Kotlin Gradle Plugin types directly at configuration time ([ADR-0004](docs/adr/0004-isolated-tooling-classloader.md), Japanese).
+* AOT-only runtime consistency: For synchronous components on the AOT backend ([ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md), Japanese), exports and world-local host imports use `DirectCanonicalAbi` with static direct binding; only external library interfaces mapped with `with` go through `AotMappedImportBridge` to `Linker`. Async components and WASI 0.3 use `AotComponentBackend` and the shared `AsyncAbi` in `:runtime-canonical`. Every path preserves the key rules from ADR-0011, trap and poison semantics from ADR-0007, and resource lifetime rules from ADR-0008.
+* Canonical ABI validation follows `trap_if` in the spec. Guest-caused violations throw `ComponentTrapException` (and poison the instance). Host argument errors throw `IllegalArgumentException` / `IllegalStateException` (without poisoning). Wrap guest execution in `guest { }` ([ADR-0007](docs/adr/0007-canonical-abi-validation.md), Japanese).
 
 ## 4. Commits, PRs, and Documentation Updates
 

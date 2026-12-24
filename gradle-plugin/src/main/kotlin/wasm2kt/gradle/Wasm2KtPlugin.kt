@@ -12,12 +12,9 @@ import org.gradle.api.tasks.TaskProvider
 import java.util.Properties
 import javax.inject.Inject
 
-/** Code generation / execution backend used for a [Wasm2KtComponent] (ADR-0023, ADR-0024). */
+/** Code generation backend used for a [Wasm2KtComponent] (ADR-0023, ADR-0027). */
 enum class Wasm2KtBackend {
-    /** Compile core modules via Chicory and resolve component plans at runtime (opt-out fallback). */
-    CHICORY,
-
-    /** Directly compile core modules into JVM bytecode with static component wiring (default). */
+    /** Directly compile core modules into JVM bytecode with static component wiring. */
     AOT,
 }
 
@@ -39,15 +36,13 @@ abstract class Wasm2KtExtension @Inject constructor(project: Project) {
 
     /**
      * Backend used by components that do not override [Wasm2KtComponent.backend]. Defaults to
-     * [Wasm2KtBackend.AOT] (ADR-0024). Set to [Wasm2KtBackend.CHICORY] to opt out per build or
-     * per component.
+     * [Wasm2KtBackend.AOT], the sole supported backend since ADR-0027.
      */
     abstract val backend: Property<Wasm2KtBackend>
 
     /**
-     * Adds the matching runtime dependency (`runtime-aot` and/or `runtime-chicory`, matching the
-     * configured component backends) to `implementation`. Turn off to manage runtime dependencies
-     * yourself.
+     * Adds `io.github.wasm2kt:runtime-aot` to `implementation`. Turn off to manage runtime
+     * dependencies yourself.
      */
     abstract val addRuntimeDependency: Property<Boolean>
 
@@ -58,11 +53,10 @@ abstract class Wasm2KtExtension @Inject constructor(project: Project) {
     abstract val addWasiDependency: Property<Boolean>
 
     /**
-     * Fail the build when a component uses WIT features (such as `map<K, V>` or `wasi:http`)
+     * Fail the build when a component uses WIT features (such as `wasi:http` or fixed-length lists)
      * flagged by [Wasm2KtCheckTask]. Off by default for warnings: the build warns and calls that
      * reach unsupported WIT features throw at run time. Note that [Wasm2KtBackend.AOT] always fails
-     * at compile time on unsupported Core Wasm proposals (such as SIMD128, tail-call, or GC);
-     * set `backend.set(Wasm2KtBackend.CHICORY)` to run those components on the fallback backend.
+     * at compile time on unsupported Core Wasm proposals (such as SIMD128, tail-call, or GC).
      */
     abstract val failOnUnsupportedFeatures: Property<Boolean>
 
@@ -130,14 +124,8 @@ class Wasm2KtPlugin : Plugin<Project> {
             // nothing to compile against, but the wasm2kt tasks still work on their own.
             val hasImplementation = extension.components.isNotEmpty() &&
                 project.configurations.findByName("implementation") != null
-            val backends = extension.components.map { it.backend.get() }.toSet()
             if (extension.addRuntimeDependency.get() && hasImplementation) {
-                if (Wasm2KtBackend.CHICORY in backends) {
-                    project.dependencies.add("implementation", "io.github.wasm2kt:runtime-chicory:${pluginVersion()}")
-                }
-                if (Wasm2KtBackend.AOT in backends) {
-                    project.dependencies.add("implementation", "io.github.wasm2kt:runtime-aot:${pluginVersion()}")
-                }
+                project.dependencies.add("implementation", "io.github.wasm2kt:runtime-aot:${pluginVersion()}")
             }
             if (extension.addWasiDependency.get()) {
                 if (!extension.useLibraryInterfaces.get()) {
@@ -221,7 +209,7 @@ class Wasm2KtPlugin : Plugin<Project> {
         return ComponentTasks(component, decompose, check, compile, generate)
     }
 
-    /** Must match `wasm2kt.tooling.ComponentBuild.internalPackage` (the tooling isn't on this class path). */
+    /** Must match `wasm2kt.tooling.aot.AotComponentBuild.internalPackage` (the tooling isn't on this class path). */
     private fun internalPackage(packageName: String, componentName: String): String =
         "$packageName.wasm2kt." + componentName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
 

@@ -1,0 +1,745 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "types",
+  "sessions": [
+    {
+      "name": "boundaries",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "echo-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "reverse-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            0
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "reverse-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            0
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "bytes",
+              "length": 65536,
+              "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+              "head": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15
+              ],
+              "tail": [
+                240,
+                241,
+                242,
+                243,
+                244,
+                245,
+                246,
+                247,
+                248,
+                249,
+                250,
+                251,
+                252,
+                253,
+                254,
+                255
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "reverse-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "bytes",
+              "length": 65536,
+              "sha256": "2c4de308c38eb503c5ca2b558e16cb6be4eb504ac667569c052be79d366f3f16",
+              "head": [
+                255,
+                254,
+                253,
+                252,
+                251,
+                250,
+                249,
+                248,
+                247,
+                246,
+                245,
+                244,
+                243,
+                242,
+                241,
+                240
+              ],
+              "tail": [
+                15,
+                14,
+                13,
+                12,
+                11,
+                10,
+                9,
+                8,
+                7,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "bytes",
+              "length": 262144,
+              "sha256": "2312394bd99545d9de131c24efb781e765ac1aec243f2ed9347597a793a415e9",
+              "head": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15
+              ],
+              "tail": [
+                240,
+                241,
+                242,
+                243,
+                244,
+                245,
+                246,
+                247,
+                248,
+                249,
+                250,
+                251,
+                252,
+                253,
+                254,
+                255
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "reverse-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "bytes",
+              "length": 262144,
+              "sha256": "5b06f4eca7e8b6b2255bf80cf047ae8aac03f6f0d303ac52e1e42b34ecc63db7",
+              "head": [
+                255,
+                254,
+                253,
+                252,
+                251,
+                250,
+                249,
+                248,
+                247,
+                246,
+                245,
+                244,
+                243,
+                242,
+                241,
+                240
+              ],
+              "tail": [
+                15,
+                14,
+                13,
+                12,
+                11,
+                10,
+                9,
+                8,
+                7,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": ""
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 0
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": "a"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 1
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": "日本語"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 3
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": "🎌🎌"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 2
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": "a\u0000b"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 3
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "$digest": {
+                "kind": "string",
+                "byte_length": 20000,
+                "sha256": "3877d08990923f37e0442507f6aca03d1cc011fc4bb6860762f9cf0db0d13deb",
+                "head": "éééééééééééééééééééééééééééééééé",
+                "tail": "éééééééééééééééééééééééééééééééé"
+              }
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "maybe-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 10000
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "\u0000"
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "\u0001"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "퟿"
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "퟿"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "￿"
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "𐀀"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "𐀀"
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "𐀁"
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "􏿿"
+        },
+        {
+          "op": "invoke",
+          "fn": "next-char",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "􏿿"
+        },
+        {
+          "op": "invoke",
+          "fn": "compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-optional-list",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-optional-list",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            {
+              "option": "none"
+            }
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "compact",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "list",
+              "length": 6666,
+              "sha256": "794b73a382e72cbac5a12ca1490ccefa062ac447e00702921da86bd10915df93",
+              "head": [
+                -4999,
+                -4998,
+                -4996,
+                -4995,
+                -4993,
+                -4992,
+                -4990,
+                -4989
+              ],
+              "tail": [
+                4988,
+                4989,
+                4991,
+                4992,
+                4994,
+                4995,
+                4997,
+                4998
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-optional-list",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "list",
+              "length": 10000,
+              "sha256": "efdd8c30d049f98f7b0bf6e789490d8635fa30dbc0c8598c2006dd96b4e8167f",
+              "head": [
+                {
+                  "option": "none"
+                },
+                {
+                  "option": "some",
+                  "value": -4999
+                },
+                {
+                  "option": "some",
+                  "value": -4998
+                },
+                {
+                  "option": "none"
+                },
+                {
+                  "option": "some",
+                  "value": -4996
+                },
+                {
+                  "option": "some",
+                  "value": -4995
+                },
+                {
+                  "option": "none"
+                },
+                {
+                  "option": "some",
+                  "value": -4993
+                }
+              ],
+              "tail": [
+                {
+                  "option": "some",
+                  "value": 4992
+                },
+                {
+                  "option": "none"
+                },
+                {
+                  "option": "some",
+                  "value": 4994
+                },
+                {
+                  "option": "some",
+                  "value": 4995
+                },
+                {
+                  "option": "none"
+                },
+                {
+                  "option": "some",
+                  "value": 4997
+                },
+                {
+                  "option": "some",
+                  "value": 4998
+                },
+                {
+                  "option": "none"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "nested",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "option": "some",
+              "value": ""
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-packet",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "case": "bytes",
+            "value": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-packet",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "case": "text",
+            "value": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "option-shapes-and-mistyped-host-values",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "echo-flagged",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "note": "n",
+              "option": "none",
+              "value": 1
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-flagged",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": {
+              "note": "n",
+              "option": "none",
+              "value": 1
+            }
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-flagged",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-flagged",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-name",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-blob",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-blob",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "data": [
+              1,
+              2
+            ],
+            "name": "ok",
+            "tag": {
+              "option": "some",
+              "value": 7
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

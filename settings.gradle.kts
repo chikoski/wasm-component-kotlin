@@ -9,18 +9,17 @@ include(":cli")
 include(":runtime-api")
 include(":runtime-canonical")
 include(":runtime-aot")
-include(":runtime-wasmtime")
-include(":runtime-chicory")
 include(":runtime-wasi")
 
-// Pure-JVM build pipeline (AOT default and Chicory) and Gradle plugin
+// Pure-JVM build pipeline (AOT) and Gradle plugin
+include(":aot-compiler")
 include(":tooling")
 include(":gradle-plugin")
 
-// End-to-end tests across the generator, the CLI and both runtimes
+// End-to-end tests across the generator, the CLI and the AOT runtime
 include(":integration-tests")
 
-// Test-only helpers shared by runtime-chicory and integration-tests (not published).
+// Test-only helpers shared by integration-tests (not published).
 include(":test-support")
 
 // Performance measurements (#19); kept out of the default build.

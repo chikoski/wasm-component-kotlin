@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.cli.GenerateCommand
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -17,13 +16,6 @@ import kotlin.test.assertEquals
  * The fixture is built from fixtures/src/types.
  */
 open class TypeMappingE2ETest {
-    /** The Wasmtime sessions open as this typed bridge component (ADR-0016); see [TypedTypeMappingE2ETest]. */
-    protected open val bridgeId: String? = null
-
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val pkg = "com.example.typemapping"
 
     private val harness = """
@@ -83,15 +75,12 @@ open class TypeMappingE2ETest {
             return out.joinToString(",")
         }
 
-        fun runWasmtime(wasm: Path): String = withSession(wasm) { exercise() }
-
-        fun runChicory(component: ComponentBackendFactory): String = withSession(component) { exercise() }
+        fun runAot(component: ComponentBackendFactory): String = withSession(component) { exercise() }
     """.trimIndent()
 
     private fun compile(tempDir: Path): ClassLoader {
         val wit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/types.wit")).toURI())
-        val bridge = bridgeId?.let { listOf("--bridge-id", it) }.orEmpty()
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", pkg) + bridge + wit.toString())
+        GenerateCommand().parse(listOf("-o", tempDir.toString(), "-p", pkg, wit.toString()))
         val pkgDir = tempDir.resolve(pkg.replace('.', '/'))
         Files.writeString(pkgDir.resolve("Harness.kt"), harness)
         val classes = tempDir.resolve("classes")
@@ -118,18 +107,10 @@ open class TypeMappingE2ETest {
     ).joinToString(",")
 
     @Test
-    fun `new type mappings round-trip on Wasmtime`(@TempDir tempDir: Path) {
+    fun `new type mappings round-trip on AOT`(@TempDir tempDir: Path) {
         val loader = compile(tempDir)
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/types.wasm")).toURI())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runWasmtime", Path::class.java).invoke(null, wasm)
-        assertEquals(expected, result)
-    }
-
-    @Test
-    fun `new type mappings round-trip on Chicory`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/types").toAbsolutePath())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
+        val component = AotTestComponents.factory("types")
+        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java).invoke(null, component)
         assertEquals(expected, result)
     }
 }
