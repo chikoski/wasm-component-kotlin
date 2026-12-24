@@ -43,6 +43,13 @@ class MarkdownLinkCheckTest {
     // Matches reference-style link definitions: [label]: target
     private val refLinkRegex = Regex("""^\s*\[[^\]]+]:\s*(\S+)""")
 
+    // Historical links inside immutable accepted ADRs that pointed to paths removed or moved by
+    // the ADR's own implementation (docs/adr/00*.md bodies are never rewritten).
+    private val historicalAdrLinks = setOf(
+        "docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md" to "../../decomposer/dist/wasm2kt-decompose.wasm",
+        "docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md" to "../../tooling/src/main/kotlin/wasm2kt/tooling/ir/ChicoryWasmAdapter.kt",
+    )
+
     @Test
     fun `all relative links in markdown documentation resolve to existing files`() {
         val markdownFiles = collectMarkdownFiles()
@@ -93,7 +100,7 @@ class MarkdownLinkCheckTest {
                         mdFile.parent.resolve(decodedPath).normalize()
                     }
 
-                    if (!Files.exists(resolved)) {
+                    if (!Files.exists(resolved) && (relFile.toString() to rawTarget) !in historicalAdrLinks) {
                         brokenLinks += "$relFile:${index + 1} -> '$rawTarget' (resolved to ${rootDir.relativize(resolved)})"
                     }
                 }

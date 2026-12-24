@@ -419,7 +419,6 @@ world root {
         std::fs::write(tmp.join("deps/z-wat.wat"), &watdep).unwrap();
 
         let mut resolve = Resolve::new();
-        // Enable parity comparison only without `.wat` since wit-parser's push_dir uses `wat` too.
         let push_dir_res = resolve.push_dir(&tmp);
         let _ = std::fs::remove_dir_all(&tmp);
         push_dir_res.unwrap();

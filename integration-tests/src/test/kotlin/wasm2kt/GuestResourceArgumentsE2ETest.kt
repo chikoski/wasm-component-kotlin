@@ -16,10 +16,6 @@ import kotlin.test.assertEquals
  * once the call returned. The same harness runs on both backends.
  */
 class GuestResourceArgumentsE2ETest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val pkg = "com.example.guestres"
 
     private val harness = """
@@ -77,7 +73,7 @@ class GuestResourceArgumentsE2ETest {
 
     private fun compile(tempDir: Path): ClassLoader {
         val wit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/counter.wit")).toURI())
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", pkg, wit.toString()))
+        GenerateCommand().parse(listOf("-o", tempDir.toString(), "-p", pkg, wit.toString()))
         Files.writeString(tempDir.resolve(pkg.replace('.', '/')).resolve("Harness.kt"), harness)
         val classes = tempDir.resolve("classes")
         Files.createDirectories(classes)

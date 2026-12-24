@@ -22,7 +22,7 @@ Common symptoms, causes, and fixes.
 ### `wasm-tools exited with code ...` or `wasm-tools` not found
 
 * **Cause**: The CLI (`wasm2kt generate` / `wasm2kt bridge`) and `integration-tests` invoke `wasm-tools` to extract the JSON AST from `.wit` / `.wasm` files. (The Gradle plugin's pure-JVM path does not use `wasm-tools`.)
-* **Fix**: Install `wasm-tools` (CI uses `1.258.0`) or pass `--wasm-tools-path` (environment variable `WASM_TOOLS_BIN` for tests).
+* **Fix**: `wasm2kt generate` uses the self-hosted `Decomposer` and requires no external `wasm-tools`. For conformance tests or fixture generation, install `wasm-tools` (CI uses `1.258.0`) or set the `WASM_TOOLS_BIN` environment variable.
   ```bash
   cargo install wasm-tools --version 1.258.0 --locked
   ```

@@ -28,16 +28,16 @@ import java.nio.file.Path
  * `plan.json` or `kotlinx.serialization` at runtime.
  */
 class BuildPlan internal constructor(
-    internal val modules: List<BuildPlanModule>,
-    internal val initializers: List<BuildInitializer>,
-    internal val trampolines: Map<Int, BuildTrampoline>,
-    internal val options: Map<Int, BuildCanonOptions>,
-    internal val imports: Map<Int, BuildPlanImport>,
-    internal val resourceTables: Map<Int, BuildResourceTableInfo>,
-    internal val exports: List<BuildPlanExport>,
-    internal val streamTables: Map<Int, BuildTransmitTableInfo> = emptyMap(),
-    internal val futureTables: Map<Int, BuildTransmitTableInfo> = emptyMap(),
-    internal val errorContextTables: Map<Int, Int> = emptyMap(),
+    @InternalWasm2KtApi val modules: List<BuildPlanModule>,
+    @InternalWasm2KtApi val initializers: List<BuildInitializer>,
+    @InternalWasm2KtApi val trampolines: Map<Int, BuildTrampoline>,
+    @InternalWasm2KtApi val options: Map<Int, BuildCanonOptions>,
+    @InternalWasm2KtApi val imports: Map<Int, BuildPlanImport>,
+    @InternalWasm2KtApi val resourceTables: Map<Int, BuildResourceTableInfo>,
+    @InternalWasm2KtApi val exports: List<BuildPlanExport>,
+    @InternalWasm2KtApi val streamTables: Map<Int, BuildTransmitTableInfo> = emptyMap(),
+    @InternalWasm2KtApi val futureTables: Map<Int, BuildTransmitTableInfo> = emptyMap(),
+    @InternalWasm2KtApi val errorContextTables: Map<Int, Int> = emptyMap(),
 ) {
     /** Single source of truth defined in [PlanAsyncRules]. */
     val usesAsync: Boolean by lazy {
@@ -257,11 +257,14 @@ class BuildPlan internal constructor(
     }
 }
 
-internal class BuildPlanModule(val index: Int, val file: String, val imports: List<BuildPlanModuleImport>)
+@InternalWasm2KtApi
+class BuildPlanModule(val index: Int, val file: String, val imports: List<BuildPlanModuleImport>)
 
-internal class BuildPlanModuleImport(val module: String, val name: String, val kind: String)
+@InternalWasm2KtApi
+class BuildPlanModuleImport(val module: String, val name: String, val kind: String)
 
-internal class BuildPlanImport(val name: String, val path: List<String>) {
+@InternalWasm2KtApi
+class BuildPlanImport(val name: String, val path: List<String>) {
     val dispatchKey: String
         get() = if (path.isEmpty()) name else "$name#${path.joinToString("#")}"
 
@@ -269,7 +272,8 @@ internal class BuildPlanImport(val name: String, val path: List<String>) {
         get() = if (path.isEmpty()) "[resource-drop]$name" else "$name#[resource-drop]${path.last()}"
 }
 
-internal class BuildPlanExport(
+@InternalWasm2KtApi
+class BuildPlanExport(
     val instance: String?,
     val name: String,
     val func: BuildCoreDef,
@@ -277,7 +281,8 @@ internal class BuildPlanExport(
     val type: FuncType,
 )
 
-internal class BuildCanonOptions(
+@InternalWasm2KtApi
+class BuildCanonOptions(
     val stringEncoding: StringEncoding,
     val memory: Int?,
     val realloc: Int?,
@@ -288,7 +293,8 @@ internal class BuildCanonOptions(
     val cancellable: Boolean = false,
 )
 
-internal class BuildResourceTableInfo(
+@InternalWasm2KtApi
+class BuildResourceTableInfo(
     val index: Int,
     val resource: Int?,
     val imported: Boolean,
@@ -297,11 +303,14 @@ internal class BuildResourceTableInfo(
     val instance: Int = 0,
 )
 
-internal class BuildTransmitTableInfo(val index: Int, val instance: Int, val element: WitType?)
+@InternalWasm2KtApi
+class BuildTransmitTableInfo(val index: Int, val instance: Int, val element: WitType?)
 
-internal class BuildCoreExportRef(val instance: Int, val name: String)
+@InternalWasm2KtApi
+class BuildCoreExportRef(val instance: Int, val name: String)
 
-internal sealed interface BuildCoreDef {
+@InternalWasm2KtApi
+sealed interface BuildCoreDef {
     data class Export(val ref: BuildCoreExportRef) : BuildCoreDef
     data class Trampoline(val index: Int) : BuildCoreDef
     data class InstanceFlags(val index: Int) : BuildCoreDef
@@ -309,9 +318,11 @@ internal sealed interface BuildCoreDef {
     data class Intrinsic(val name: String) : BuildCoreDef
 }
 
-internal class BuildInstantiateArg(val module: String, val name: String, val def: BuildCoreDef)
+@InternalWasm2KtApi
+class BuildInstantiateArg(val module: String, val name: String, val def: BuildCoreDef)
 
-internal sealed interface BuildInitializer {
+@InternalWasm2KtApi
+sealed interface BuildInitializer {
     class Instantiate(val instance: Int, val module: Int, val args: List<BuildInstantiateArg>) : BuildInitializer
     class ExtractMemory(val index: Int, val export: BuildCoreExportRef) : BuildInitializer
     class ExtractRealloc(val index: Int, val def: BuildCoreDef) : BuildInitializer
@@ -321,7 +332,8 @@ internal sealed interface BuildInitializer {
     class ExtractCallback(val index: Int, val def: BuildCoreDef) : BuildInitializer
 }
 
-internal sealed interface BuildTrampoline {
+@InternalWasm2KtApi
+sealed interface BuildTrampoline {
     class LowerImport(val import: Int, val type: FuncType, val options: Int) : BuildTrampoline
     class ResourceNew(val table: Int) : BuildTrampoline
     class ResourceRep(val table: Int) : BuildTrampoline

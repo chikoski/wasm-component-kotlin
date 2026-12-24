@@ -38,7 +38,6 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.Transcoder
 import wasm2kt.runtime.canonical.WitType
-import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.ir.IrValType
 import java.nio.file.Files
 import java.nio.file.Path
@@ -55,18 +54,29 @@ import java.nio.file.Path
 object AotComponentCodegen {
     fun componentObjectName(componentName: String): String = NamingConventions.toPascalCase(componentName) + "Component"
 
+    /** Package holding a component's compiled core modules, kept apart per component. */
+    fun internalPackage(packageName: String, componentName: String): String =
+        "$packageName.wasm2kt." + componentName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+
+    private fun readWitJson(decomposedDir: Path): String {
+        val wit = decomposedDir.resolve("wit.json")
+        if (Files.exists(wit)) return Files.readString(wit)
+        val reason = decomposedDir.resolve("wit-error.txt").takeIf { Files.exists(it) }?.let { Files.readString(it).trim() }
+        throw IllegalStateException("No bindings can be generated: the component's WIT could not be decoded" + (reason?.let { ": $it" } ?: ""))
+    }
+
     fun generate(
         decomposedDir: Path,
         outputDir: Path,
         componentName: String,
         packageName: String,
         compiled: CompiledAotComponent,
-        internalPackage: String = AotComponentBuild.internalPackage(packageName, componentName),
+        internalPackage: String = internalPackage(packageName, componentName),
         worldName: String? = null,
         interfaceMappings: Map<String, String> = emptyMap(),
         libraryClasspath: List<Path> = emptyList(),
     ) {
-        val resolve = WitResolve.parse(Files.readString(Decomposer.witJson(decomposedDir)))
+        val resolve = WitResolve.parse(readWitJson(decomposedDir))
         if (compiled.plan.usesAsync) {
             WitToKotlinPoetConverter(
                 resolve = resolve,
@@ -107,7 +117,7 @@ object AotComponentCodegen {
         componentName: String,
         packageName: String,
         compiled: CompiledAotComponent,
-        @Suppress("UNUSED_PARAMETER") internalPackage: String = AotComponentBuild.internalPackage(packageName, componentName),
+        @Suppress("UNUSED_PARAMETER") internalPackage: String = internalPackage(packageName, componentName),
     ) {
         Phase1ComponentEmitter(
             componentName = componentName,
@@ -303,12 +313,13 @@ object AotComponentCodegen {
                     if (tr.options != null) b.add(", options = %L", tr.options)
                     if (tr.async) b.add(", async = true")
                     if (tr.cancellable) b.add(", cancellable = true")
-                    if (tr.results != null) {
-                        if (tr.results.isEmpty()) {
+                    val trResults = tr.results
+                    if (trResults != null) {
+                        if (trResults.isEmpty()) {
                             b.add(", results = emptyList()")
                         } else {
                             b.add(", results = listOf(")
-                            tr.results.forEachIndexed { rIdx, wt ->
+                            trResults.forEachIndexed { rIdx, wt ->
                                 if (rIdx > 0) b.add(", ")
                                 b.add(funcTypePool.witTypeCode(wt))
                             }

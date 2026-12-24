@@ -131,6 +131,6 @@ withSession(CounterComponent) {
 
 本リポジトリ独自のコードおよびドキュメントは Apache License 2.0 で提供します。著作権表示は Copyright 2026 N. Shimizu であり、全文は [LICENSE](LICENSE) に置いています。
 
-同梱している `decomposer/dist/wasm2kt-decompose.wasm` のサードパーティライセンス一覧は、`decomposer/dist/THIRD_PARTY_LICENSES.txt` に記載します。また `conformance/` 配下は外部テストスイートの写しであり、各サブディレクトリにある上流のライセンスに従います。
+`:tooling` にビルド時同梱するセルフホスト版 `decomposer` のサードパーティライセンス一覧は、`decomposer/dist/THIRD_PARTY_LICENSES.txt` に記載します。また `conformance/` 配下は外部テストスイートの写しであり、各サブディレクトリにある上流のライセンスに従います。
 
 `conformance/component-model/` は Apache License 2.0 の `LICENSE` と `LICENSE-APACHE` を維持しています。`conformance/core-wasm/spec/` には上流の `test/` 配下にあるテストファイルのみを取り込んでおり、`document/` や `papers/` は含めていません。適用条件は同ディレクトリの `LICENSE` に従って Apache License 2.0 です。

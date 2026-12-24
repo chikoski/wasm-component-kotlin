@@ -1119,34 +1119,3 @@ internal class FuncTypePool {
         }
     }
 }
-
-internal fun buildInstantiateArgQueues(
-    planMod: BuildPlanModule,
-    init: BuildInitializer.Instantiate,
-): HashMap<Triple<String, String, String>, ArrayDeque<BuildInstantiateArg>> {
-    val queues = HashMap<Triple<String, String, String>, ArrayDeque<BuildInstantiateArg>>()
-    val alignedWithPlanImports = planMod.imports.size == init.args.size &&
-        planMod.imports.indices.all {
-            planMod.imports[it].module == init.args[it].module && planMod.imports[it].name == init.args[it].name
-        }
-    for (i in init.args.indices) {
-        val arg = init.args[i]
-        val kind = if (alignedWithPlanImports) {
-            planMod.imports[i].kind
-        } else {
-            planMod.imports.first { it.module == arg.module && it.name == arg.name }.kind
-        }
-        queues.getOrPut(Triple(kind, arg.module, arg.name)) { ArrayDeque() }.addLast(arg)
-    }
-    return queues
-}
-
-internal fun popInstantiateArg(
-    queues: HashMap<Triple<String, String, String>, ArrayDeque<BuildInstantiateArg>>,
-    kind: String,
-    module: String,
-    name: String,
-    init: BuildInitializer.Instantiate,
-): BuildInstantiateArg =
-    queues[Triple(kind, module, name)]?.removeFirstOrNull()
-        ?: error("Missing instantiate arg ($kind $module::$name) for core instance ${init.instance} (module ${init.module})")

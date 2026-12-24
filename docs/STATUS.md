@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-24。対象ブランチは `refactor/adr-0027-phase3-remove-legacy-backends`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 による旧バックエンド `rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` の削除と、ビルド・CI・ドキュメントの AOT 専用化です。
+> 最終更新: 2026-12-24。対象ブランチは `feat/adr-0027-phase4-self-hosted-decomposer`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 4 による `:aot-compiler` モジュール分離、`decomposer` のゼロインポート WIT コンポーネント化とビルド時セルフホスト化、`chicory-compiler`・`chicory-wasi`・ASM 固定制約の撤去、および `cli` からの外部 `wasm-tools` 排除です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -15,7 +15,7 @@
 | `AOT` | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、デスクトップ JVM、サーバー JVM | `withSession(XxxComponent)` |
 
 ```text
-component.wasm ── Gradle プラグイン ──▶ 分解: wasm 版 decomposer を Chicory で実行し、Phase 4 でセルフホスト化予定
+component.wasm ── Gradle プラグイン ──▶ 分解: セルフホスト版 AOT decomposer を実行
                                         ├─▶ core モジュールの AOT 静的コンパイル
                                         └─▶ Kotlin バインディング + XxxComponent 生成
 アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot
@@ -32,7 +32,8 @@ component.wasm ── Gradle プラグイン ──▶ 分解: wasm 版 decompos
 | `cli` | `wasm2kt` コマンド | 21 | 稼働 |
 | `integration-tests` | 生成・コンパイル・AOT 実行・記録型オラクル比較・公式適合テスト | 21 | 稼働 |
 | `oracle/` | Rust 製の記録型 Wasmtime 48 LTS オラクル | — | 稼働 |
-| `decomposer/` | コンポーネント分解ツール（Rust）。`dist/` に wasm 版を同梱 | — | 稼働 |
+| `decomposer/` | コンポーネント分解とインメモリ WIT パースツール。`dist/` に分解済み成果物を同梱 | — | 稼働 |
+| `aot-compiler` | `:ast`・`:generator`・`Decomposer` 非依存のコア AOT コンパイラ層 | 21 | 稼働 |
 | `runtime-api` | `ComponentBackend` など共通の契約とバイナリ値境界 | 17 | 稼働 |
 | `runtime-canonical` | 共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
 | `runtime-aot` | 自作 Core Wasm コンパイラ向けの純 JVM と Android 実行時基盤 | 17 | 稼働 |

@@ -65,7 +65,7 @@ CI の [`.github/workflows/ci.yml`](.github/workflows/ci.yml) は次の 6 ジョ
 * `android`
 * `emulator`
 
-`decomposer` ジョブは同梱の `dist/wasm2kt-decompose.wasm` と `fixtures/decomposed/` が最新でない場合に失敗します。`oracle` ジョブは `oracle/` や `fixtures/` の変更時および定期実行時に Rust オラクルを再実行し、`oracle/golden/` に差分がないことを検証します。`native` ジョブは `wasm-tools` を導入して `:integration-tests:prTest` を実行します。
+`decomposer` ジョブは `decomposer/dist/` の `plan.json`、`wit.json`、`core0.wasm`、`THIRD_PARTY_LICENSES.txt` および `fixtures/decomposed/` が最新でない場合に失敗します。あわせて `plan.json` のインポートが空であることを検証します。`oracle` ジョブは `oracle/` や `fixtures/` の変更時および定期実行時に Rust オラクルを再実行し、`oracle/golden/` に差分がないことを検証します。`native` ジョブは `wasm-tools` を導入して `:integration-tests:prTest` を実行します。
 
 ## 3. 守ること
 

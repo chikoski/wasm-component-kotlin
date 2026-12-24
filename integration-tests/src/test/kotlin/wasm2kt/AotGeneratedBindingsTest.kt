@@ -303,9 +303,6 @@ class AotGeneratedBindingsTest {
 
     @Test
     fun `ADR-0014 mapped external library interfaces run seamlessly on Phase 2 AOT`(@TempDir tempDir: Path) {
-        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-            ?: "wasm-tools"
         val libPkg = "com.example.aot.mappedlib"
         val appPkg = "com.example.aot.mappedapp"
         val sameNameWit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wit")).toURI())
@@ -313,7 +310,7 @@ class AotGeneratedBindingsTest {
         val libSrc = tempDir.resolve("lib-src")
         val libClasses = tempDir.resolve("lib-classes")
         wasm2kt.cli.GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
+            listOf("--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
         )
         val libPkgDir = libSrc.resolve(libPkg.replace('.', '/'))
         Files.writeString(

@@ -9,7 +9,7 @@
 | ADR | タイトル | ステータス |
 | :--- | :--- | :--- |
 | [0001](0001-chicory-backend-for-android.md) | Android 向けに Chicory バックエンドをビルド時コンパイル方式で採用する | 置き換え済み（→ ADR-0027） |
-| [0002](0002-wasmtime-environ-decomposer.md) | コンポーネントの分解に wasmtime-environ を使い、分解ツールを wasm で同梱する | 承認、WIT コンポーネント化とセルフホスト方針は → ADR-0027 |
+| [0002](0002-wasmtime-environ-decomposer.md) | コンポーネントの分解に wasmtime-environ を使い、分解ツールを wasm で同梱する | 置き換え済み（→ ADR-0027） |
 | [0003](0003-json-value-boundary.md) | バックエンド間の値の受け渡しに JSON 境界を共有する（フェーズ A） | 置き換え済み（→ ADR-0015） |
 | [0004](0004-isolated-tooling-classloader.md) | ビルド時ツールを Gradle ワーカーの独立クラスローダーで実行する | 承認 |
 | [0005](0005-async-and-wasi03-chicory-only.md) | async と WASI 0.3 は Chicory バックエンドだけで進める | 置き換え済み（→ ADR-0027） |
