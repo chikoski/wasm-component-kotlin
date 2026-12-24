@@ -33,10 +33,9 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
-sourceSets.test {
-    resources {
-        setSrcDirs(listOf(rootDir))
-        include("fixtures/decomposed/**")
+tasks.processTestResources {
+    from(rootDir.resolve("fixtures/decomposed")) {
+        into("fixtures/decomposed")
     }
 }
 
