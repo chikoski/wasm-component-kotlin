@@ -1,28 +1,24 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-14。対象ブランチは `perf/236-wasm-opt-comparison`。主な変更点は、[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) に基づく Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較、8 つの比較フィクスチャ追加、および ART・Host JVM・R8 実測値の記録です。
+> 最終更新: 2026-12-24。対象ブランチは `refactor/adr-0027-phase3-remove-legacy-backends`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 による旧バックエンド `rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` の削除と、ビルド・CI・ドキュメントの AOT 専用化です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
 
 ## 1. 全体像
 
-`wasm2kt` は、WebAssembly コンポーネント（WIT）から型安全な Kotlin ホストバインディングを生成するプロジェクトです。
-生成されるワールド DSL は共通で、純 JVM 実行の `AOT`（既定）および `CHICORY`（オプトアウト）と、ネイティブ実行の `Wasmtime` を利用できます。
+`wasm2kt` は、WebAssembly コンポーネントから型安全な Kotlin ホストバインディングを生成する AOT 専用のプロジェクトです。
+[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 により、`rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` の実行時バックエンドを削除し、純 JVM および Android 対応の `AOT` バックエンドへ一本化しました。Wasmtime との整合性確認は、独立した Rust クレート `oracle/` が生成した記録型ゴールデン出力と `RecordedWasmtimeOracleTest` の比較で行います。
 
 | バックエンド | 実行方式 | 主な用途 | 入口 |
 | :--- | :--- | :--- | :--- |
-| `AOT`（既定） | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、ネイティブ不可の環境 | `withSession(XxxComponent)` |
-| `CHICORY`（オプトアウト） | Chicory のビルド時コンパイラで JVM バイトコードを生成し、純 JVM で実行 | 未対応機能・巨大メソッド分割の回避 | `withSession(XxxComponent)` |
-| Wasmtime | Rust 製ブリッジ（FFM / JNI）でネイティブ実行 | デスクトップ / サーバー JVM | `withSession(path)` |
+| `AOT` | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、デスクトップ JVM、サーバー JVM | `withSession(XxxComponent)` |
 
 ```text
-component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decomposer を Chicory で実行）
-                                        ├─▶ core モジュールの静的コンパイル（既定 AOT / CHICORY）
+component.wasm ── Gradle プラグイン ──▶ 分解: wasm 版 decomposer を Chicory で実行し、Phase 4 でセルフホスト化予定
+                                        ├─▶ core モジュールの AOT 静的コンパイル
                                         └─▶ Kotlin バインディング + XxxComponent 生成
-アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot（既定）
-                    └─▶ バイナリ形式（ADR-0015）──▶ runtime-chicory（CHICORY）
-                                                └─▶ Wasmtime ブリッジ（FFM / JNI）
+アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot
 ```
 
 詳細: [ドキュメント目次](index.md) / [アーキテクチャ](explanation/architecture.md) / [Gradle プラグイン](reference/gradle-plugin.md)
@@ -34,14 +30,12 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 | `ast` | WIT JSON のモデル | 21 | 稼働 |
 | `generator` | KotlinPoet によるバインディング生成 | 21 | 稼働 |
 | `cli` | `wasm2kt` コマンド | 21 | 稼働 |
-| `runtime-wasmtime` | Wasmtime ブリッジの Kotlin 側（FFM / JNI） | 21 | 稼働 |
-| `integration-tests` | CLI・生成・両ランタイムの E2E テストと差分テスト | 21 | 稼働 |
-| `rust-bridge/` | Wasmtime ブリッジ（Rust のワークスペース。共通部 `core/` と汎用ブリッジの cdylib） | — | 稼働 |
+| `integration-tests` | 生成・コンパイル・AOT 実行・記録型オラクル比較・公式適合テスト | 21 | 稼働 |
+| `oracle/` | Rust 製の記録型 Wasmtime 48 LTS オラクル | — | 稼働 |
 | `decomposer/` | コンポーネント分解ツール（Rust）。`dist/` に wasm 版を同梱 | — | 稼働 |
-| `runtime-api` | `ComponentBackend` などバックエンド共通の契約 | 17 | 稼働 |
-| `runtime-canonical` | Chicory 非依存の共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
-| `runtime-aot` | 既定の自作 Core Wasm コンパイラと直接結合・互換層・非同期ディスパッチの実行時基盤 | 17 | 稼働 |
-| `runtime-chicory` | Chicory バックエンド（オプトアウトおよび検証用の Canonical ABI 実装） | 17 | 稼働 |
+| `runtime-api` | `ComponentBackend` など共通の契約とバイナリ値境界 | 17 | 稼働 |
+| `runtime-canonical` | 共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
+| `runtime-aot` | 自作 Core Wasm コンパイラ向けの純 JVM と Android 実行時基盤 | 17 | 稼働 |
 | `runtime-wasi` | WASI 0.3 コアインターフェースのホスト実装 | 17 | 稼働 |
 | `tooling` | 分解・AOT コンパイル・コード生成のパイプライン | 21 | 稼働 |
 | `gradle-plugin` | `io.github.wasm2kt` プラグイン | 21 | 稼働 |
@@ -130,6 +124,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* ADR-0027 Phase 3 旧バックエンド削除とビルド・CI・ドキュメントの AOT 専用化
+* ADR-0027 Phase 1 記録型 Wasmtime オラクル導入と Phase 2 テスト・フィクスチャ移管
 * ADR-0027 承認と Phase 0 自己ホスト `decomposer` PoC 検証
 * Component Model の `map<K, V>` 型のエンドツーエンド対応と `plan.json` v6 化
 * Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較と ART・Host JVM・R8 計測の文書化

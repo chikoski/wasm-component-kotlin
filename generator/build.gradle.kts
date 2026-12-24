@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Generates Kotlin host bindings (KotlinPoet) from the WIT model. The generated code targets
-// runtime-api, plus runtime-wasmtime unless Wasmtime sessions are disabled.
+// runtime-api and (for async components) runtime-canonical / runtime-aot.
 plugins {
     id("org.jetbrains.kotlin.jvm")
     `maven-publish`

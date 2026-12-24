@@ -2,6 +2,9 @@
 
 > [日本語](../../tutorials/jvm-quickstart.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 This guide walks through using the `io.github.wasm2kt` Gradle plugin to compile and run a `.wasm` component at build time in a Kotlin/JVM project.
 Because it runs on the default pure-JVM `AOT` backend, no native libraries, `--enable-native-access`, Rust toolchain, or `wasm-tools` are needed. If a component uses unsupported Core Wasm features, you can switch to the `CHICORY` backend by setting `backend.set(Wasm2KtBackend.CHICORY)`.
 

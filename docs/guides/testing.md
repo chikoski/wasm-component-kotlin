@@ -2,6 +2,9 @@
 
 > [English](../en/guides/testing.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 このガイドでは、`wasm2kt` で生成したバインディングを使うコードをテストする 3 つの方法を説明します。
 
 ## 1. Gradle プラグインの生成物をそのまま単体テストで動かす（推奨）

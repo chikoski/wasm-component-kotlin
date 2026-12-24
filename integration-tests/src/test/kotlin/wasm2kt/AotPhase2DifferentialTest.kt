@@ -18,8 +18,8 @@ import java.nio.file.Paths
 import kotlin.test.assertEquals
 
 /**
- * End-to-end differential tests comparing the Phase 2 direct static AOT World DSL against both
- * Wasmtime and Phase 1 (`AotComponentCodegen.generateComponentOnly`) across all 8 synchronous
+ * End-to-end differential tests comparing the Phase 2 direct static AOT World DSL against
+ * Phase 1 (`AotComponentCodegen.generateComponentOnly`) across all 8 synchronous
  * component fixtures (`arithmetic`, `types`, `roundtrip`, `heavy`, `counter`, `host-res`,
  * `composed-str`, `composed-res`), including guest/host resources, compound values, and
  * multi-memory string transcoding.
@@ -29,7 +29,7 @@ class AotPhase2DifferentialTest {
         Paths.get(requireNotNull(javaClass.getResource("/fixtures/$name.wasm")).toURI())
 
     @Test
-    fun `Phase 2 Direct World DSL matches Wasmtime and Phase 1 across all synchronous fixtures`(@TempDir tempDir: Path) {
+    fun `Phase 2 Direct World DSL matches Phase 1 across all synchronous fixtures`(@TempDir tempDir: Path) {
         val arith = AotComponentBuild.run(fixture("arithmetic"), "arithmetic", "diff.p2.arithmetic", tempDir.resolve("p2-arith"))
         val types = AotComponentBuild.run(fixture("types"), "types", "diff.p2.types", tempDir.resolve("p2-types"))
         val rt = AotComponentBuild.run(fixture("roundtrip"), "roundtrip", "diff.p2.roundtrip", tempDir.resolve("p2-rt"))
@@ -40,7 +40,7 @@ class AotPhase2DifferentialTest {
         val hv = AotComponentBuild.run(fixture("heavy"), "heavy", "diff.p2.heavy", tempDir.resolve("p2-hv"))
         val mp = AotComponentBuild.run(fixture("map-type"), "map-type", "diff.p2.map_type", tempDir.resolve("p2-mp"))
 
-        // Reference Wasmtime + Phase 1 bindings for all 9 synchronous fixtures
+        // Reference Phase 1 bindings for all 9 synchronous fixtures
         val refWork = tempDir.resolve("ref")
         val refKt = refWork.resolve("kotlin")
         val refCls = refWork.resolve("classes")
@@ -51,7 +51,7 @@ class AotPhase2DifferentialTest {
             Decomposer.decompose(fixture(n), dec)
             val pkg = "diff.ref." + n.replace('-', '_')
             val internalPkg = "$pkg.wasm2kt.p1"
-            WitToKotlinPoetConverter(WitResolve.parse(Files.readString(Decomposer.witJson(dec))), pkg, emitWasmtimeSessions = true)
+            WitToKotlinPoetConverter(WitResolve.parse(Files.readString(Decomposer.witJson(dec))), pkg)
                 .generate().forEach { it.writeTo(refKt) }
             val compiled = AotComponentCompiler.compile(dec, refCls, refRes, internalPkg)
             AotComponentCodegen.generateComponentOnly(refKt, "$n-p1", pkg, compiled, internalPkg)
@@ -63,14 +63,13 @@ class AotPhase2DifferentialTest {
             """
             package diff.harness
 
-            import java.nio.file.Path
             import diff.p2.roundtrip.example.roundtrip.env_provider.EnvProvider as P2Env
             import diff.ref.roundtrip.example.roundtrip.env_provider.EnvProvider as RefEnv
             import diff.p2.host_res.example.host_res.store.*
             import diff.p2.composed_res.*
             import diff.p2.composed_str.*
 
-            fun runAll(fixturesDir: Path) {
+            fun runAll() {
                 // 1. arithmetic: P2 vs Phase 1 vs Wasmtime
                 val p2Arith = diff.p2.arithmetic.withSession(diff.p2.arithmetic.ArithmeticComponent) {
                     listOf(
@@ -88,15 +87,7 @@ class AotPhase2DifferentialTest {
                         diff.ref.arithmetic.div(100, -4),
                     )
                 }
-                val wtArith = diff.ref.arithmetic.withSession(fixturesDir.resolve("arithmetic.wasm")) {
-                    listOf(
-                        diff.ref.arithmetic.add(Int.MIN_VALUE, 1),
-                        diff.ref.arithmetic.sub(10, -5),
-                        diff.ref.arithmetic.mul(7, -8),
-                        diff.ref.arithmetic.div(100, -4),
-                    )
-                }
-                check(p2Arith == p1Arith && p2Arith == wtArith) { "arithmetic mismatch: ${'$'}p2Arith vs ${'$'}p1Arith vs ${'$'}wtArith" }
+                check(p2Arith == p1Arith) { "arithmetic mismatch: ${'$'}p2Arith vs ${'$'}p1Arith" }
 
                 // 2. types: strings, empty & 64KiB byte arrays, char (astral), record, variant, nested WitOption, option<record>
                 val bytes64k = ByteArray(65536) { (it * 31).toByte() }
@@ -152,8 +143,7 @@ class AotPhase2DifferentialTest {
                 }
                 val tP2 = runTypesP2()
                 val tP1 = runTypesRef { diff.ref.types.openSession(diff.ref.types.TypesP1Component) }
-                val tWt = runTypesRef { diff.ref.types.openSession(fixturesDir.resolve("types.wasm")) }
-                check(tP2 == tP1 && tP2 == tWt) { "types mismatch:\nP2=${'$'}tP2\nP1=${'$'}tP1\nWT=${'$'}tWt" }
+                check(tP2 == tP1) { "types mismatch:\nP2=${'$'}tP2\nP1=${'$'}tP1" }
 
                 // 3. roundtrip: P2 vs Phase 1 vs Wasmtime
                 val p2Rt = diff.p2.roundtrip.withSession(
@@ -193,8 +183,7 @@ class AotPhase2DifferentialTest {
                     }
                 })
                 val p1Rt = runRoundtripRef { diff.ref.roundtrip.openSession(diff.ref.roundtrip.RoundtripP1Component, rtImports) }
-                val wtRt = runRoundtripRef { diff.ref.roundtrip.openSession(fixturesDir.resolve("roundtrip.wasm"), rtImports) }
-                check(p2Rt == p1Rt && p2Rt == wtRt) { "roundtrip mismatch: ${'$'}p2Rt vs ${'$'}p1Rt vs ${'$'}wtRt" }
+                check(p2Rt == p1Rt) { "roundtrip mismatch: ${'$'}p2Rt vs ${'$'}p1Rt" }
 
                 // 4. heavy: P2 vs Phase 1 vs Wasmtime
                 val text = "running walked running "
@@ -219,8 +208,7 @@ class AotPhase2DifferentialTest {
                     }
                 }
                 val p1Hv = runHeavyRef { diff.ref.heavy.openSession(diff.ref.heavy.HeavyP1Component) }
-                val wtHv = runHeavyRef { diff.ref.heavy.openSession(fixturesDir.resolve("heavy.wasm")) }
-                check(p2Hv == p1Hv && p2Hv == wtHv) { "heavy mismatch: ${'$'}p2Hv vs ${'$'}p1Hv vs ${'$'}wtHv" }
+                check(p2Hv == p1Hv) { "heavy mismatch: ${'$'}p2Hv vs ${'$'}p1Hv" }
 
                 // 5. counter (guest resources): P2 vs Phase 1 vs Wasmtime
                 val p2Ct = diff.p2.counter.withSession(diff.p2.counter.CounterComponent) {
@@ -246,8 +234,7 @@ class AotPhase2DifferentialTest {
                     }
                 }
                 val p1Ct = runCounterRef { diff.ref.counter.openSession(diff.ref.counter.CounterP1Component) }
-                val wtCt = runCounterRef { diff.ref.counter.openSession(fixturesDir.resolve("counter.wasm")) }
-                check(p2Ct == p1Ct && p2Ct == wtCt) { "counter mismatch: ${'$'}p2Ct vs ${'$'}p1Ct vs ${'$'}wtCt" }
+                check(p2Ct == p1Ct) { "counter mismatch: ${'$'}p2Ct vs ${'$'}p1Ct" }
 
                 // 6. host-res (host & guest resources): P2 vs Phase 1 vs Wasmtime
                 val p2HrLog = mutableListOf<String>()
@@ -333,14 +320,12 @@ class AotPhase2DifferentialTest {
                     }
                 }
                 val p1HrOut = runHostResRef { diff.ref.host_res.openSession(diff.ref.host_res.HostResP1Component, it) }
-                val wtHrOut = runHostResRef { diff.ref.host_res.openSession(fixturesDir.resolve("host-res.wasm"), it) }
-                check(p2HrOut == p1HrOut && p2HrOut == wtHrOut) { "host-res mismatch: ${'$'}p2HrOut vs ${'$'}p1HrOut vs ${'$'}wtHrOut" }
+                check(p2HrOut == p1HrOut) { "host-res mismatch: ${'$'}p2HrOut vs ${'$'}p1HrOut" }
 
                 // 7. composed-res: P2 vs Phase 1 vs Wasmtime
                 val p2Cr = diff.p2.composed_res.withSession(diff.p2.composed_res.ComposedResComponent) { diff.p2.composed_res.g() }
                 val p1Cr = diff.ref.composed_res.withSession(diff.ref.composed_res.ComposedResP1Component) { diff.ref.composed_res.g() }
-                val wtCr = diff.ref.composed_res.withSession(fixturesDir.resolve("composed-res.wasm")) { diff.ref.composed_res.g() }
-                check(p2Cr == p1Cr && p2Cr == wtCr) { "composed-res mismatch: ${'$'}p2Cr vs ${'$'}p1Cr vs ${'$'}wtCr" }
+                check(p2Cr == p1Cr) { "composed-res mismatch: ${'$'}p2Cr vs ${'$'}p1Cr" }
 
                 // 8. composed-str (all 9 encoding combinations + list): P2 vs Phase 1 vs Wasmtime
                 val sample = "aé日\uD83D\uDE00"
@@ -378,8 +363,7 @@ class AotPhase2DifferentialTest {
                     }
                 }
                 val p1Cs = runCsRef { diff.ref.composed_str.openSession(diff.ref.composed_str.ComposedStrP1Component) }
-                val wtCs = runCsRef { diff.ref.composed_str.openSession(fixturesDir.resolve("composed-str.wasm")) }
-                check(p2Cs == p1Cs && p2Cs == wtCs) { "composed-str mismatch: ${'$'}p2Cs vs ${'$'}p1Cs vs ${'$'}wtCs" }
+                check(p2Cs == p1Cs) { "composed-str mismatch: ${'$'}p2Cs vs ${'$'}p1Cs" }
 
                 // 9. map-type: P2 vs Phase 1 vs Wasmtime (including duplicate-key LinkedHashMap ordering)
                 fun normalizeNested(m: Map<String, Map<String, ByteArray>>): Map<String, Map<String, List<Byte>>> =
@@ -415,8 +399,7 @@ class AotPhase2DifferentialTest {
                     }
                 }
                 val p1Mp = runMpRef { diff.ref.map_type.openSession(diff.ref.map_type.MapTypeP1Component) }
-                val wtMp = runMpRef { diff.ref.map_type.openSession(fixturesDir.resolve("map-type.wasm")) }
-                check(p2Mp == p1Mp && p2Mp == wtMp) { "map-type mismatch: ${'$'}p2Mp vs ${'$'}p1Mp vs ${'$'}wtMp" }
+                check(p2Mp == p1Mp) { "map-type mismatch: ${'$'}p2Mp vs ${'$'}p1Mp" }
                 check(p2Mp.last() == listOf("a" to 99u, "b" to 2u, "c" to 3u)) { "dupKeys expected first-position last-key-wins, got ${'$'}{p2Mp.last()}" }
             }
             """.trimIndent(),
@@ -440,9 +423,8 @@ class AotPhase2DifferentialTest {
         val urls = (listOf(compiledOut, refCls, refRes) + p2Outputs.flatMap { listOf(it.classesDir, it.resourcesDir) })
             .map { it.toUri().toURL() }
             .toTypedArray()
-        val fixturesDir = fixture("arithmetic").parent
         URLClassLoader(urls, javaClass.classLoader).use { loader ->
-            loader.loadClass("diff.harness.DiffHarnessKt").getDeclaredMethod("runAll", Path::class.java).invoke(null, fixturesDir)
+            loader.loadClass("diff.harness.DiffHarnessKt").getDeclaredMethod("runAll").invoke(null)
         }
     }
 }

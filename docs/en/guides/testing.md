@@ -2,6 +2,9 @@
 
 > [日本語](../../guides/testing.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 This guide covers 3 ways to test code that uses `wasm2kt`-generated bindings.
 
 ## 1. Run Gradle Plugin Outputs Directly in Unit Tests (Recommended)

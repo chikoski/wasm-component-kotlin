@@ -1,5 +1,7 @@
 package wasm2kt
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import wasm2kt.runtime.ComponentBackend
@@ -8,7 +10,6 @@ import wasm2kt.runtime.WitHostImportDispatcher
 import wasm2kt.testing.JsonBackend
 import wasm2kt.testing.JsonHostImports
 import wasm2kt.testing.PlanTypes
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
 import java.io.File
@@ -23,6 +24,8 @@ import kotlin.test.assertEquals
  * Shared test helper that compiles pre-decomposed fixtures under `fixtures/decomposed/<name>`
  * into cached AOT [ComponentBackendFactory] instances (with zero Chicory or Wasmtime dependency).
  */
+internal typealias JsonImports = (key: String, args: JsonArray) -> JsonElement
+
 internal object AotTestComponents {
     private val workRoot: Path = Paths.get("integration-tests/build/aot-test-components").toAbsolutePath()
     private val factoryCache = ConcurrentHashMap<String, ComponentBackendFactory>()
@@ -75,7 +78,7 @@ internal object AotTestComponents {
             resourcesDir.toUri().toURL(),
         )
         val loader = URLClassLoader(urls, AotTestComponents::class.java.classLoader)
-        val factoryClassName = "$pkg.${ComponentCodegen.componentObjectName(name)}"
+        val factoryClassName = "$pkg.${AotComponentCodegen.componentObjectName(name)}"
         return loader.loadClass(factoryClassName).getField("INSTANCE").get(null) as ComponentBackendFactory
     }
 }

@@ -10,7 +10,7 @@ fun main(@Suppress("UNUSED_PARAMETER") args: Array<String>) {
     val java = ProcessHandle.current().info().command().orElse("java")
     val cp = System.getProperty("java.class.path")
     val props = listOf("wasm2kt.bench.gen", "wasm2kt.bench.out").map { "-D$it=${System.getProperty(it)}" }
-    val cases = listOf("async-pipeline", "wasi-03").flatMap { c -> listOf("aot", "chicory-aot").map { c to it } }
+    val cases = listOf("async-pipeline", "wasi-03").map { it to "aot" }
     val tsv = StringBuilder("component\tbackend\tphase\tmedian_ms\tmin_ms\tmax_ms\truns\n")
     for ((component, backend) in cases) {
         val phases = linkedMapOf<String, MutableList<Double>>()

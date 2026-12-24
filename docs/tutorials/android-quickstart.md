@@ -2,6 +2,9 @@
 
 > [English](../en/tutorials/android-quickstart.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 このガイドでは、Gradle プラグイン `io.github.wasm2kt` を使って `.wasm` コンポーネントをビルド時に JVM バイトコードへコンパイルし、Android アプリから呼び出す手順を説明します。
 実行には純 JVM で動作する既定の `AOT` バックエンドを使うため、JNI やネイティブライブラリは不要です。未対応の Core Wasm 機能を含むコンポーネントでは、`Wasm2KtBackend.CHICORY` を選択して `Chicory` ランタイムへ切り替えられます。
 

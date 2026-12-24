@@ -50,7 +50,6 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.Transcoder
 import wasm2kt.runtime.canonical.WitType
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.ir.IrValType
 
 /**
@@ -70,7 +69,7 @@ internal class DirectAotComponentEmitter(
     private val plan: BuildPlan = compiled.plan
     private val hasEnterSyncCall: Boolean =
         plan.trampolines.values.any { it is BuildTrampoline.Async && it.kind == "enter-sync-call" }
-    private val objectName: String = ComponentCodegen.componentObjectName(componentName)
+    private val objectName: String = AotComponentCodegen.componentObjectName(componentName)
     private val codePointClass: ClassName = ClassName(packageName, "CodePoint")
 
     private val postReturnDefs: Map<Int, BuildCoreDef> = plan.initializers

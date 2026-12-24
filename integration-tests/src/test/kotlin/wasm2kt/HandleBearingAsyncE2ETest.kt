@@ -11,10 +11,6 @@ import wasm2kt.runtime.ComponentBackend
 import wasm2kt.runtime.ComponentBackendFactory
 import wasm2kt.runtime.WitWriter
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
-import wasm2kt.runtime.chicory.ChicoryComponent
-import wasm2kt.tooling.BuildBackend
-import wasm2kt.tooling.ComponentBuild
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentBuild
 import wasm2kt.tooling.aot.AotComponentCodegen
@@ -30,7 +26,7 @@ import kotlin.test.assertNull
 
 /**
  * End-to-end tests for handle-bearing streams and futures across the host boundary and
- * cross-table/cross-instance passthrough on both Chicory and AOT backends (#309).
+ * cross-table/cross-instance passthrough on the AOT backend (#309).
  */
 class HandleBearingAsyncE2ETest {
     private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")
@@ -981,34 +977,18 @@ class HandleBearingAsyncE2ETest {
         )
     """.trimIndent()
 
-    private fun runGeneratedBindingsHarness(tempDir: Path, wasmPath: Path, useAot: Boolean): String {
-        val pkg = if (useAot) "com.example.handles.aot" else "com.example.handles.chicory"
-        val buildDir = tempDir.resolve(if (useAot) "aot-build" else "chicory-build")
-        val kotlinDir: Path
-        val classesDir: Path
-        val resourcesDir: Path
-        if (useAot) {
-            val out = AotComponentBuild.run(
-                component = wasmPath,
-                componentName = "handle-world",
-                packageName = pkg,
-                workDir = buildDir,
-            )
-            kotlinDir = out.kotlinDir
-            classesDir = out.classesDir
-            resourcesDir = out.resourcesDir
-        } else {
-            val out = ComponentBuild.run(
-                component = wasmPath,
-                componentName = "handle-world",
-                packageName = pkg,
-                workDir = buildDir,
-                backend = BuildBackend.CHICORY,
-            )
-            kotlinDir = out.kotlinDir
-            classesDir = out.classesDir
-            resourcesDir = out.resourcesDir
-        }
+    private fun runGeneratedBindingsHarness(tempDir: Path, wasmPath: Path): String {
+        val pkg = "com.example.handles.aot"
+        val buildDir = tempDir.resolve("aot-build")
+        val out = AotComponentBuild.run(
+            component = wasmPath,
+            componentName = "handle-world",
+            packageName = pkg,
+            workDir = buildDir,
+        )
+        val kotlinDir = out.kotlinDir
+        val classesDir = out.classesDir
+        val resourcesDir = out.resourcesDir
 
         val harness = """
             package $pkg
@@ -1115,9 +1095,9 @@ class HandleBearingAsyncE2ETest {
             }
         """.trimIndent()
 
-        val harnessPath = tempDir.resolve(if (useAot) "HarnessAot.kt" else "HarnessChicory.kt")
+        val harnessPath = tempDir.resolve("HarnessAot.kt")
         Files.writeString(harnessPath, harness)
-        val compiledDir = tempDir.resolve(if (useAot) "compiled-aot" else "compiled-chicory")
+        val compiledDir = tempDir.resolve("compiled-aot")
         Files.createDirectories(compiledDir)
         val sources = generatedSources(kotlinDir) + listOf(harnessPath.toString())
         val classpath = listOf(System.getProperty("java.class.path"), classesDir.toString()).joinToString(File.pathSeparator)
@@ -1128,16 +1108,15 @@ class HandleBearingAsyncE2ETest {
             "-d", compiledDir.toString(),
             *sources.toTypedArray(),
         )
-        assertEquals(ExitCode.OK, exit, "Generated bindings + harness must compile (useAot=$useAot)")
+        assertEquals(ExitCode.OK, exit, "Generated bindings + harness must compile")
         val urls = arrayOf(compiledDir.toUri().toURL(), classesDir.toUri().toURL(), resourcesDir.toUri().toURL())
         return URLClassLoader(urls, javaClass.classLoader).use { loader ->
-            val clsName = if (useAot) "$pkg.HarnessAotKt" else "$pkg.HarnessChicoryKt"
-            loader.loadClass(clsName).getDeclaredMethod("run").invoke(null) as String
+            loader.loadClass("$pkg.HarnessAotKt").getDeclaredMethod("run").invoke(null) as String
         }
     }
 
     @Test
-    fun `handle-bearing streams and futures work end-to-end with generated bindings on both Chicory and AOT`(@TempDir tempDir: Path) {
+    fun `handle-bearing streams and futures work end-to-end with generated bindings on AOT`(@TempDir tempDir: Path) {
         val wasmPath = parseWat(tempDir, "handle-world", handleWorldWat)
         val expected =
             "rec=[10, 20, 30],sent=50,moved=true,pt=30," +
@@ -1147,8 +1126,7 @@ class HandleBearingAsyncE2ETest {
                 "ss=[hi, ok]/${"abcd".sumOf { it.code }}/${"hiok".sumOf { it.code }}," +
                 "fs=go/${"xy".sumOf { it.code }},sf=[7, 8]/33,ff=123/321"
 
-        assertEquals(expected, runGeneratedBindingsHarness(tempDir, wasmPath, useAot = false), "Chicory E2E")
-        assertEquals(expected, runGeneratedBindingsHarness(tempDir, wasmPath, useAot = true), "AOT E2E")
+        assertEquals(expected, runGeneratedBindingsHarness(tempDir, wasmPath), "AOT E2E")
     }
 
     private fun verifyCrossInstanceBackend(backend: ComponentBackend, label: String) = runBlocking {
@@ -1184,15 +1162,11 @@ class HandleBearingAsyncE2ETest {
     }
 
     @Test
-    fun `cross-instance passthrough and error-context streams and futures work on both Chicory and AOT`(@TempDir tempDir: Path) {
+    fun `cross-instance passthrough and error-context streams and futures work on AOT`(@TempDir tempDir: Path) {
         val wasmPath = parseWat(tempDir, "cross-instance", crossInstanceWat)
-
-        // 1. Chicory backend (decomposed on the fly)
         val decomposedDir = tempDir.resolve("decomposed")
         Decomposer.decompose(wasmPath, decomposedDir)
-        verifyCrossInstanceBackend(ChicoryComponent.fromDirectory(decomposedDir).instantiate(null), "Chicory")
 
-        // 2. AOT backend (compiled statically without WIT generation so raw error-context exports work directly)
         val pkg = "com.example.crossinst.aot"
         val internalPkg = "$pkg.wasm2kt"
         val classesDir = Files.createDirectories(tempDir.resolve("aot-cross/classes"))
@@ -1213,7 +1187,7 @@ class HandleBearingAsyncE2ETest {
         assertEquals(ExitCode.OK, exit, "AOT cross-instance component must compile")
         val urls = arrayOf(compiledDir.toUri().toURL(), classesDir.toUri().toURL(), resourcesDir.toUri().toURL())
         URLClassLoader(urls, javaClass.classLoader).use { loader ->
-            val factory = loader.loadClass("$pkg.${ComponentCodegen.componentObjectName("cross-inst")}").getField("INSTANCE").get(null) as ComponentBackendFactory
+            val factory = loader.loadClass("$pkg.${AotComponentCodegen.componentObjectName("cross-inst")}").getField("INSTANCE").get(null) as ComponentBackendFactory
             verifyCrossInstanceBackend(factory.instantiate(null), "AOT")
         }
     }

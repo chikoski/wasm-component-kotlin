@@ -1,8 +1,7 @@
 package wasm2kt.runtime.canonical
 
 /**
- * Shared `plan.json` schema constants used across `:runtime-canonical`, `:tooling`, and legacy
- * `:runtime-chicory`.
+ * Shared `plan.json` schema constants used across `:runtime-canonical` and `:tooling`.
  */
 @InternalWasm2KtApi
 object PlanSchema {

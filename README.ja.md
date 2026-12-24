@@ -4,16 +4,12 @@
 
 > [English](README.md)
 
-WebAssembly コンポーネントから Kotlin のホストバインディングを生成するツールとランタイムです。
-生成される呼び出しコードのワールド DSL は共通で、用途に応じて純 JVM 実行バックエンドの `AOT` と `CHICORY`、およびネイティブ実行の `Wasmtime` を利用できます。
+WebAssembly コンポーネントから Kotlin のホストバインディングを生成する AOT 専用のツールとランタイムです。
+[ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づき、実行バックエンドは純 JVM および Android 向けの `AOT` へ一本化しました。旧 `Wasmtime` バックエンドと `CHICORY` 実行時バックエンドは廃止しました。
 
 | バックエンド | 実行方式 | 主な対象環境 | 入口 |
 | :--- | :--- | :--- | :--- |
-| AOT | Gradle プラグインでビルド時に core モジュールを静的 JVM バイトコードへ直接コンパイルする既定バックエンド | Android minSdk 26 以上、純 JVM | `withSession(XxxComponent)` |
-| CHICORY | Gradle プラグインで Chicory バイトコードコンパイルを実行するオプトアウト用バックエンド | 未対応 Core Wasm 機能や大規模関数のフォールバック対象 | `withSession(XxxComponent)` |
-| Wasmtime | CLI でバインディングを生成し、Rust 製ブリッジでネイティブ実行 | デスクトップ JVM およびサーバー JVM | `withSession(wasmPath)` |
-
-選択の目安は [バックエンドの選び方](docs/guides/choosing-a-backend.md) を参照してください。
+| AOT | Gradle プラグインがビルド時に core モジュールを静的 JVM バイトコードへ直接コンパイルする方式 | Android minSdk 26 以上、純 JVM | `withSession(XxxComponent)` |
 
 ## 利用前提と受付方針
 
@@ -51,11 +47,6 @@ import com.example.arithmetic.*
 withSession(ArithmeticComponent) {
     val sum = add(20, 7)   // 27
     val diff = sub(50, 8)  // 42
-}
-
-// Wasmtime バックエンド（.wasm のパスを渡す）
-withSession(Paths.get("arithmetic.wasm")) {
-    val sum = add(20, 7)
 }
 ```
 
@@ -105,13 +96,13 @@ withSession(CounterComponent) {
 
 要件は使う経路によって異なります。詳細は [互換性とバージョン要件](docs/reference/compatibility.md) にまとめています。
 
-| 項目 | AOT と CHICORY の Gradle プラグイン | Wasmtime + CLI |
-| :--- | :--- | :--- |
-| ビルド時の JDK | JDK 21 以上（Gradle デーモン） | JDK 21 以上 |
-| 実行時の環境 | JVM 17 以上 / Android `minSdk 26` 以上 | JVM 21 以上（FFM は `--enable-preview --enable-native-access=ALL-UNNAMED`） |
-| Kotlin | 2.5.0 で検証 | 2.5.0 で検証 |
-| Rust / `cargo` | 不要 | 必要（`rust-bridge` または型付きブリッジのビルド） |
-| `wasm-tools` | 不要（分解ツールを wasm として同梱） | 必要（`.wit` / `.wasm` から JSON AST を抽出） |
+| 項目 | AOT Gradle プラグイン |
+| :--- | :--- |
+| ビルド時の JDK | JDK 21 以上 |
+| 実行時の環境 | JVM 17 以上 / Android `minSdk 26` 以上 |
+| Kotlin | 2.5.0 で検証 |
+| Rust / `cargo` | 利用時は不要 |
+| `wasm-tools` | Gradle プラグイン利用時は不要 |
 
 ---
 

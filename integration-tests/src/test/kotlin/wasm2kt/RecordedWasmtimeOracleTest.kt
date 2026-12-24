@@ -26,7 +26,6 @@ import wasm2kt.testing.JsonFuncType
 import wasm2kt.testing.JsonWire
 import wasm2kt.testing.JsonWitType
 import wasm2kt.testing.PlanTypes
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -1178,7 +1177,7 @@ class RecordedWasmtimeOracleTest {
                 resourcesDir.toUri().toURL(),
             )
             val loader = URLClassLoader(urls, RecordedWasmtimeOracleTest::class.java.classLoader)
-            val factoryClassName = "$pkg.${ComponentCodegen.componentObjectName(name)}"
+            val factoryClassName = "$pkg.${AotComponentCodegen.componentObjectName(name)}"
             val factory = loader.loadClass(factoryClassName).getField("INSTANCE").get(null) as ComponentBackendFactory
             CompiledFixture(factory, types)
         }

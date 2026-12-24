@@ -2,6 +2,9 @@
 
 > [English](../en/reference/cli.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 `wasm2kt` CLI は、ビルドのステップごとに 2 つのサブコマンドを提供します。
 
 * `wasm2kt generate`（サブコマンドを省略した場合の既定）: `.wit` / `.wasm` / JSON AST から Kotlin のバインディングを生成する

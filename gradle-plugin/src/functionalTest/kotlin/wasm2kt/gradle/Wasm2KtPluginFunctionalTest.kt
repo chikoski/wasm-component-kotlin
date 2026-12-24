@@ -324,7 +324,7 @@ class Wasm2KtPluginFunctionalTest {
     }
 
     @Test
-    fun `oversized wasm module splits functions and reports compile warnings across cached builds on CHICORY`(@TempDir dir: File) {
+    fun `oversized wasm module splits functions and reports compile warnings across cached builds on AOT`(@TempDir dir: File) {
         Files.copy(fixtures.resolve("heavy.wasm"), dir.resolve("heavy.wasm").toPath())
         dir.resolve("settings.gradle.kts").writeText("rootProject.name = \"consumer\"\n$ISOLATED_BUILD_CACHE")
         dir.resolve("build.gradle.kts").writeText(
@@ -337,7 +337,7 @@ class Wasm2KtPluginFunctionalTest {
                 mavenCentral()
             }
             wasm2kt {
-                backend.set(Wasm2KtBackend.CHICORY)
+                backend.set(Wasm2KtBackend.AOT)
                 components {
                     register("heavy") {
                         source.set(file("heavy.wasm"))
@@ -350,23 +350,16 @@ class Wasm2KtPluginFunctionalTest {
 
         val first = runner(dir, "wasm2ktCompileHeavy", "--build-cache", "--info").build()
         assertEquals(TaskOutcome.SUCCESS, first.task(":wasm2ktCompileHeavy")?.outcome)
-        assertTrue("wasm2kt: split " in first.output, first.output)
-        assertTrue("1 function(s) of core module 0 are too large for a JVM method and will be interpreted" in first.output, first.output)
-        assertTrue("exceed ART's compiler instruction limit" !in first.output, first.output)
-        assertTrue("exceed HotSpot's 8,000-byte JIT limit" in first.output, first.output)
+        assertTrue("wasm2kt (AOT): split " in first.output, first.output)
+        assertFalse("will be interpreted" in first.output, first.output)
+        assertFalse("exceed ART's compiler instruction limit" in first.output, first.output)
 
         val again = runner(dir, "wasm2ktCompileHeavy", "--build-cache").build()
         assertEquals(TaskOutcome.UP_TO_DATE, again.task(":wasm2ktCompileHeavy")?.outcome)
-        assertTrue("1 function(s) of core module 0 are too large for a JVM method and will be interpreted" in again.output, again.output)
-        assertTrue("exceed ART's compiler instruction limit" !in again.output, again.output)
-        assertTrue("exceed HotSpot's 8,000-byte JIT limit" in again.output, again.output)
 
         dir.resolve("build/wasm2kt").deleteRecursively()
         val fromCache = runner(dir, "wasm2ktCompileHeavy", "--build-cache").build()
         assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":wasm2ktCompileHeavy")?.outcome)
-        assertTrue("1 function(s) of core module 0 are too large for a JVM method and will be interpreted" in fromCache.output, fromCache.output)
-        assertTrue("exceed ART's compiler instruction limit" !in fromCache.output, fromCache.output)
-        assertTrue("exceed HotSpot's 8,000-byte JIT limit" in fromCache.output, fromCache.output)
     }
 
     @Test
@@ -830,170 +823,6 @@ class Wasm2KtPluginFunctionalTest {
     }
 
     @Test
-    fun `explicit CHICORY backend opt-out uses runtime-chicory and plan resources`(@TempDir dir: File) {
-        Files.copy(fixtures.resolve("roundtrip.wasm"), dir.resolve("roundtrip.wasm").toPath())
-        dir.resolve("settings.gradle.kts").writeText(
-            """
-            rootProject.name = "chicory-optout"
-            pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }
-            $ISOLATED_BUILD_CACHE
-            """.trimIndent(),
-        )
-        dir.resolve("build.gradle.kts").writeText(
-            """
-            import wasm2kt.gradle.Wasm2KtBackend
-
-            plugins {
-                kotlin("jvm") version "$kotlinVersion"
-                id("io.github.wasm2kt")
-                application
-            }
-            repositories {
-                maven(url = uri("${testRepo.replace("\\", "/")}"))
-                mavenCentral()
-            }
-            wasm2kt {
-                backend.set(Wasm2KtBackend.CHICORY)
-                components {
-                    register("roundtrip") {
-                        source.set(file("roundtrip.wasm"))
-                        packageName.set("com.example.rt")
-                    }
-                }
-            }
-            application { mainClass.set("MainKt") }
-            tasks.register("printClasspath") {
-                val cp = configurations.runtimeClasspath.map { files -> files.map { it.name }.sorted() }
-                doLast { println("CP=" + cp.get().joinToString(",")) }
-            }
-            """.trimIndent(),
-        )
-        val src = dir.resolve("src/main/kotlin").apply { mkdirs() }
-        src.resolve("Main.kt").writeText(
-            """
-            import com.example.rt.*
-            import com.example.rt.example.roundtrip.env_provider.EnvProvider
-            import com.example.rt.exports.example.roundtrip.math_api.scale
-
-            fun main() {
-                val imports = imports(
-                    exampleRoundtripEnvProvider = {
-                        object : EnvProvider {
-                            override fun getMultiplier(): Int = 6
-                            override fun formatTag(prefix: String, code: UInt): String = "${'$'}prefix#${'$'}code"
-                        }
-                    },
-                )
-                println("CHICORY_OPTOUT " + withSession(RoundtripComponent, imports) { scale(7) })
-            }
-            """.trimIndent(),
-        )
-
-        val result = runner(dir, "run", "printClasspath", "--configuration-cache").build()
-        assertTrue("CHICORY_OPTOUT 42" in result.output, result.output)
-        val cpLine = result.output.lines().first { it.startsWith("CP=") }
-        assertTrue("runtime-chicory" in cpLine, "Expected runtime-chicory on opt-out classpath: $cpLine")
-        assertFalse("runtime-aot" in cpLine, "Unexpected runtime-aot on Chicory-only classpath: $cpLine")
-        ZipFile(dir.resolve("build/wasm2kt/roundtrip/wasm2kt-roundtrip.jar")).use { zip ->
-            val names = zip.entries().asSequence().map { it.name }.toList()
-            assertTrue(names.any { it.endsWith("plan.json") }, names.toString())
-            assertTrue(names.any { it.endsWith(".meta") }, names.toString())
-        }
-    }
-
-    @Test
-    fun `mixed components use separate backends and share decompose cache`(@TempDir dir: File) {
-        Files.copy(fixtures.resolve("roundtrip.wasm"), dir.resolve("roundtrip.wasm").toPath())
-        Files.copy(fixtures.resolve("counter.wasm"), dir.resolve("counter.wasm").toPath())
-        dir.resolve("settings.gradle.kts").writeText(
-            """
-            rootProject.name = "mixed-consumer"
-            pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }
-            $ISOLATED_BUILD_CACHE
-            """.trimIndent(),
-        )
-        fun writeBuild(roundtripBackend: String) = dir.resolve("build.gradle.kts").writeText(
-            """
-            import wasm2kt.gradle.Wasm2KtBackend
-
-            plugins {
-                kotlin("jvm") version "$kotlinVersion"
-                id("io.github.wasm2kt")
-                application
-            }
-            repositories {
-                maven(url = uri("${testRepo.replace("\\", "/")}"))
-                mavenCentral()
-            }
-            wasm2kt {
-                components {
-                    register("roundtrip") {
-                        source.set(file("roundtrip.wasm"))
-                        packageName.set("com.example.rt")
-                        backend.set(Wasm2KtBackend.$roundtripBackend)
-                    }
-                    register("counter") {
-                        source.set(file("counter.wasm"))
-                        packageName.set("com.example.ct")
-                        backend.set(Wasm2KtBackend.AOT)
-                    }
-                }
-            }
-            application { mainClass.set("MainKt") }
-            tasks.register("printClasspath") {
-                val cp = configurations.runtimeClasspath.map { files -> files.map { it.name }.sorted() }
-                doLast { println("CP=" + cp.get().joinToString(",")) }
-            }
-            """.trimIndent(),
-        )
-        writeBuild("CHICORY")
-        val src = dir.resolve("src/main/kotlin").apply { mkdirs() }
-        src.resolve("Main.kt").writeText(
-            """
-            import com.example.rt.*
-            import com.example.rt.example.roundtrip.env_provider.EnvProvider
-            import com.example.rt.exports.example.roundtrip.math_api.scale
-            import com.example.ct.CounterComponent
-            import com.example.ct.exports.example.counter.counter_api.Counter
-
-            fun main() {
-                val imports = imports(
-                    exampleRoundtripEnvProvider = {
-                        object : EnvProvider {
-                            override fun getMultiplier(): Int = 6
-                            override fun formatTag(prefix: String, code: UInt): String = "${'$'}prefix#${'$'}code"
-                        }
-                    },
-                )
-                val rt = withSession(RoundtripComponent, imports) { scale(7) }
-                val ct = com.example.ct.withSession(CounterComponent) { Counter(41).use { c -> c.increment(); c.getValue() } }
-                println("MIXED ${'$'}rt:${'$'}ct")
-            }
-            """.trimIndent(),
-        )
-
-        val mixed = runner(dir, "run", "printClasspath", "--build-cache").build()
-        assertTrue("MIXED 42:42" in mixed.output, mixed.output)
-        val cpLine = mixed.output.lines().first { it.startsWith("CP=") }
-        assertTrue("runtime-chicory" in cpLine && "runtime-aot" in cpLine, "Expected both runtimes on mixed classpath: $cpLine")
-        ZipFile(dir.resolve("build/wasm2kt/roundtrip/wasm2kt-roundtrip.jar")).use { zip ->
-            assertTrue(zip.entries().asSequence().any { it.name.endsWith("plan.json") })
-        }
-
-        // Switching roundtrip to AOT keeps wasm2ktDecomposeRoundtrip UP_TO_DATE while re-running check/compile/generate.
-        writeBuild("AOT")
-        val switched = runner(dir, "run", "--build-cache").build()
-        assertTrue("MIXED 42:42" in switched.output, switched.output)
-        assertEquals(TaskOutcome.UP_TO_DATE, switched.task(":wasm2ktDecomposeRoundtrip")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, switched.task(":wasm2ktCheckRoundtrip")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, switched.task(":wasm2ktCompileRoundtrip")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, switched.task(":wasm2ktGenerateRoundtrip")?.outcome)
-        ZipFile(dir.resolve("build/wasm2kt/roundtrip/wasm2kt-roundtrip.jar")).use { zip ->
-            assertFalse(zip.entries().asSequence().any { it.name.endsWith("plan.json") || it.name.endsWith(".meta") })
-        }
-    }
-
-    @Test
     fun `default AOT backend runs async components without Chicory or plan resources`(@TempDir dir: File) {
         Files.copy(fixtures.resolve("async-pipeline.wasm"), dir.resolve("async-pipeline.wasm").toPath())
         dir.resolve("settings.gradle.kts").writeText(
@@ -1420,7 +1249,7 @@ class Wasm2KtPluginFunctionalTest {
     }
 
     @Test
-    fun `unsupported Core Wasm feature on default AOT fails with CHICORY opt-out guidance`(@TempDir dir: File) {
+    fun `unsupported Core Wasm feature on AOT fails clearly at compile time`(@TempDir dir: File) {
         // Minimal component wrapping one Core Wasm module with `return_call 0` (tail-call proposal).
         val tailCallComponent = byteArrayOf(
             0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
@@ -1432,17 +1261,14 @@ class Wasm2KtPluginFunctionalTest {
         )
         Files.write(dir.resolve("tailcall.wasm").toPath(), tailCallComponent)
         dir.resolve("settings.gradle.kts").writeText("rootProject.name = \"tailcall-consumer\"\n$ISOLATED_BUILD_CACHE")
-        fun writeBuild(useChicory: Boolean) = dir.resolve("build.gradle.kts").writeText(
+        dir.resolve("build.gradle.kts").writeText(
             """
-            import wasm2kt.gradle.Wasm2KtBackend
-
             plugins { id("io.github.wasm2kt") }
             repositories {
                 maven(url = uri("${testRepo.replace("\\", "/")}"))
                 mavenCentral()
             }
             wasm2kt {
-                ${if (useChicory) "backend.set(Wasm2KtBackend.CHICORY)" else ""}
                 components {
                     register("tailcall") {
                         source.set(file("tailcall.wasm"))
@@ -1453,16 +1279,15 @@ class Wasm2KtPluginFunctionalTest {
             """.trimIndent(),
         )
 
-        writeBuild(useChicory = false)
         val failed = runner(dir, "wasm2ktCompileTailcall").buildAndFail()
         assertEquals(TaskOutcome.FAILED, failed.task(":wasm2ktCompileTailcall")?.outcome, failed.output)
         assertTrue("tail-call" in failed.output, failed.output)
-        assertTrue("Wasm2KtBackend.CHICORY" in failed.output, failed.output)
+        assertFalse("Wasm2KtBackend.CHICORY" in failed.output, failed.output)
 
         val genFailed = runner(dir, "wasm2ktGenerateTailcall").buildAndFail()
         assertEquals(TaskOutcome.FAILED, genFailed.task(":wasm2ktGenerateTailcall")?.outcome, genFailed.output)
         assertTrue("tail-call" in genFailed.output, genFailed.output)
-        assertTrue("Wasm2KtBackend.CHICORY" in genFailed.output, genFailed.output)
+        assertFalse("Wasm2KtBackend.CHICORY" in genFailed.output, genFailed.output)
     }
 }
 

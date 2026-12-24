@@ -39,7 +39,7 @@ class BuildPlan internal constructor(
     internal val futureTables: Map<Int, BuildTransmitTableInfo> = emptyMap(),
     internal val errorContextTables: Map<Int, Int> = emptyMap(),
 ) {
-    /** Single source of truth shared with `:runtime-chicory` via [PlanAsyncRules]. */
+    /** Single source of truth defined in [PlanAsyncRules]. */
     val usesAsync: Boolean by lazy {
         PlanAsyncRules.usesAsync(
             trampolineKinds = trampolines.values.asSequence().filterIsInstance<BuildTrampoline.Async>().map { it.kind }.asIterable(),

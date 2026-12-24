@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.cli.GenerateCommand
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -110,28 +109,11 @@ class HostResourceE2ETest {
             }
         }
 
-        fun runWasmtime(wasm: Path): String {
-            val h = Harness()
-            withSession(wasm, h.imports) { h.exercise() }
-            return h.log.joinToString(",")
-        }
-
-        fun runWasmtimeJni(wasm: Path): String {
-            WasmtimeSession.useJniBackend()
-            try {
-                return runWasmtime(wasm)
-            } finally {
-                WasmtimeSession.useFfmBackend()
-            }
-        }
-
-        fun runChicory(component: ComponentBackendFactory): String {
+        fun runAot(component: ComponentBackendFactory): String {
             val h = Harness()
             withSession(component, h.imports) { h.exercise() }
             return h.log.joinToString(",")
         }
-
-        fun runAot(component: ComponentBackendFactory): String = runChicory(component)
 
         /**
          * One session used by several threads at once (#75): every call lends a host blob, which the
@@ -158,11 +140,7 @@ class HostResourceE2ETest {
             return if (errors.isEmpty()) "ok" else "${'$'}{errors.size} errors, e.g. ${'$'}{errors.first()}"
         }
 
-        fun runConcurrentWasmtime(wasm: Path): String = openSession(wasm, Harness().imports).use { concurrent(it) }
-
-        fun runConcurrentChicory(component: ComponentBackendFactory): String = openSession(component, Harness().imports).use { concurrent(it) }
-
-        fun runConcurrentAot(component: ComponentBackendFactory): String = runConcurrentChicory(component)
+        fun runConcurrentAot(component: ComponentBackendFactory): String = openSession(component, Harness().imports).use { concurrent(it) }
     """.trimIndent()
 
     private fun compile(tempDir: Path): ClassLoader {
@@ -190,46 +168,6 @@ class HostResourceE2ETest {
         "new-ticket:7", "close-ticket:7", "ok:ticketId",
         "log:poke", "drop-in-call:failed",
     ).joinToString(",")
-
-    @Test
-    fun `host resources behave the same on Wasmtime`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/host-res.wasm")).toURI())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runWasmtime", Path::class.java).invoke(null, wasm)
-        assertEquals(expected, result)
-    }
-
-    @Test
-    fun `host resources behave the same on Wasmtime via JNI`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/host-res.wasm")).toURI())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runWasmtimeJni", Path::class.java).invoke(null, wasm)
-        assertEquals(expected, result)
-    }
-
-    @Test
-    fun `one session used by several threads keeps each call's lends apart on Wasmtime`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/host-res.wasm")).toURI())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runConcurrentWasmtime", Path::class.java).invoke(null, wasm)
-        assertEquals("ok", result)
-    }
-
-    @Test
-    fun `one session used by several threads keeps each call's lends apart on Chicory`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/host-res").toAbsolutePath())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runConcurrentChicory", ComponentBackendFactory::class.java).invoke(null, component)
-        assertEquals("ok", result)
-    }
-
-    @Test
-    fun `host resources behave the same on Chicory`(@TempDir tempDir: Path) {
-        val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/host-res").toAbsolutePath())
-        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
-        assertEquals(expected, result)
-    }
 
     @Test
     fun `host resources behave the same on AOT`(@TempDir tempDir: Path) {

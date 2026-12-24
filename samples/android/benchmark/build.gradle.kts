@@ -4,7 +4,6 @@
 //   ./gradlew -p samples/android :benchmark:assembleReleaseAndroidTest
 // then install and `am instrument` it (see bench.yml).
 import wasm2kt.gradle.Wasm2KtBackend
-import wasm2kt.gradle.Wasm2KtDecomposeTask
 
 plugins {
     id("com.android.library")
@@ -48,11 +47,6 @@ val benchComponents = listOf("arithmetic", "types", "heavy")
 wasm2kt {
     components {
         for (name in benchComponents) {
-            register(name) {
-                source.set(rootProject.file("../../fixtures/$name.wasm"))
-                packageName.set("com.example.wasm2kt.bench.$name")
-                backend.set(Wasm2KtBackend.CHICORY)
-            }
             register("$name-aot") {
                 source.set(rootProject.file("../../fixtures/$name.wasm"))
                 packageName.set("com.example.wasm2kt.bench.${name}_aot")
@@ -129,60 +123,6 @@ wasm2kt {
             packageName.set("com.example.wasm2kt.bench.overhead_rust_bump_wasmopt")
             backend.set(Wasm2KtBackend.AOT)
         }
-    }
-}
-
-interface BenchComponentInput {
-    @get:Input
-    val componentName: Property<String>
-
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    val decomposedDir: DirectoryProperty
-}
-
-abstract class CollectBenchAssetsTask : DefaultTask() {
-    @get:Nested
-    abstract val entries: ListProperty<BenchComponentInput>
-
-    @get:OutputDirectory
-    abstract val outputDir: DirectoryProperty
-
-    @TaskAction
-    fun collect() {
-        val out = outputDir.get().asFile
-        out.deleteRecursively()
-        for (entry in entries.get()) {
-            val dest = out.resolve("decomposed/${entry.componentName.get()}")
-            dest.mkdirs()
-            entry.decomposedDir.get().asFile.copyRecursively(dest, overwrite = true)
-        }
-    }
-}
-
-// The decomposed core modules as assets, to compare against Chicory's interpreter on ART.
-androidComponents.onVariants { variant ->
-    variant.deviceTests.forEach { (deviceTestName, deviceTest) ->
-        val variantCap = variant.name.replaceFirstChar(Char::uppercaseChar)
-        val testCap = deviceTestName.replaceFirstChar(Char::uppercaseChar)
-        val taskName = "collectBenchAssets$variantCap$testCap"
-        val benchAssets = tasks.register(taskName, CollectBenchAssetsTask::class.java) {
-            for (name in benchComponents) {
-                val cap = name.replaceFirstChar(Char::uppercaseChar)
-                val decomposeDir = tasks.named("wasm2ktDecompose$cap", Wasm2KtDecomposeTask::class.java)
-                    .flatMap { task -> task.outputDir }
-                entries.add(
-                    objects.newInstance(BenchComponentInput::class.java).apply {
-                        componentName.set(name)
-                        decomposedDir.set(decomposeDir)
-                    },
-                )
-            }
-        }
-        val assets = checkNotNull(deviceTest.sources.assets) {
-            "Device test $deviceTestName of variant ${variant.name} has no assets source directories"
-        }
-        assets.addGeneratedSourceDirectory(benchAssets, CollectBenchAssetsTask::outputDir)
     }
 }
 

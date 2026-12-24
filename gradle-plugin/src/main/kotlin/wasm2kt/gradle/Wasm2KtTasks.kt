@@ -22,14 +22,10 @@ import org.gradle.work.DisableCachingByDefault
 import org.gradle.workers.WorkAction
 import org.gradle.workers.WorkParameters
 import org.gradle.workers.WorkerExecutor
-import wasm2kt.tooling.ComponentBuild
-import wasm2kt.tooling.ComponentCodegen
-import wasm2kt.tooling.CoreModuleCompiler
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.PlanCheck
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
-import wasm2kt.tooling.ir.UnsupportedWasmFeatureException
 import java.io.File
 import java.nio.file.Files
 import java.util.jar.JarEntry
@@ -150,8 +146,8 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
 
 /**
  * Compiles the core modules to JVM bytecode and packages them into one jar that is added to the
- * project's dependencies (dexed like any library on Android). For `CHICORY`, includes `.meta`
- * modules and `plan.json`; for `AOT`, emits only `.class` files and `.data` segment resources.
+ * project's dependencies (dexed like any library on Android), emitting only `.class` files and
+ * `.data` segment resources.
  */
 @CacheableTask
 abstract class Wasm2KtCompileTask : Wasm2KtToolingTask() {
@@ -202,37 +198,19 @@ abstract class Wasm2KtCompileTask : Wasm2KtToolingTask() {
             val resources = work.resolve("resources")
             val decomposed = parameters.decomposedDir.get().asFile.toPath()
             val pkg = parameters.internalPackage.get()
-            val warnings = if (parameters.backend.get() == "AOT") {
-                val compiled = runAotWithChicoryHint {
-                    AotComponentCompiler.compile(decomposed, classes, resources, pkg)
+            val compiled = AotComponentCompiler.compile(decomposed, classes, resources, pkg)
+            for ((index, mod) in compiled.modules) {
+                val s = mod.stats
+                if (s.splitFunctions > 0) {
+                    logger.info(
+                        "wasm2kt (AOT): split {} large method(s) in core module {} (max {} bytes after splitting)",
+                        s.splitFunctions,
+                        index,
+                        s.maxMethodCodeBytes,
+                    )
                 }
-                for ((index, mod) in compiled.modules) {
-                    val s = mod.stats
-                    if (s.splitFunctions > 0) {
-                        logger.info(
-                            "wasm2kt (AOT): split {} large method(s) in core module {} (max {} bytes after splitting)",
-                            s.splitFunctions,
-                            index,
-                            s.maxMethodCodeBytes,
-                        )
-                    }
-                }
-                AotComponentCompiler.warningsFor(compiled).joinToString(separator = "") { "$it\n" }
-            } else {
-                val compiled = CoreModuleCompiler.compile(decomposed, classes, resources, pkg)
-                ComponentBuild.copyPlan(decomposed, resources, pkg)
-                for (module in compiled) {
-                    if (module.splitMethods > 0) {
-                        logger.info(
-                            "wasm2kt: split {} large method(s) in core module {} (max {} bytes after splitting)",
-                            module.splitMethods,
-                            module.index,
-                            module.maxMethodCodeBytes,
-                        )
-                    }
-                }
-                CoreModuleCompiler.warningsFor(compiled).joinToString(separator = "") { "$it\n" }
             }
+            val warnings = AotComponentCompiler.warningsFor(compiled).joinToString(separator = "") { "$it\n" }
             parameters.warnings.get().asFile.apply { parentFile.mkdirs() }.writeText(warnings)
             writeJar(parameters.jar.get().asFile, listOf(classes, resources).map { it.toFile() })
         }
@@ -322,34 +300,18 @@ abstract class Wasm2KtGenerateTask : Wasm2KtToolingTask() {
             val out = p.outputDir.get().asFile
             out.deleteRecursively()
             val decomposed = p.decomposedDir.get().asFile.toPath()
-            if (p.backend.get() == "AOT") {
-                val compiled = runAotWithChicoryHint {
-                    AotComponentCompiler.compileInMemory(decomposed, p.internalPackage.get())
-                }
-                AotComponentCodegen.generate(
-                    decomposedDir = decomposed,
-                    outputDir = out.toPath(),
-                    componentName = p.componentName.get(),
-                    packageName = p.packageName.get(),
-                    compiled = compiled,
-                    internalPackage = p.internalPackage.get(),
-                    worldName = p.world.orNull,
-                    interfaceMappings = p.interfaceMappings.get(),
-                    libraryClasspath = p.libraryClasspath.files.map { it.toPath() },
-                )
-            } else {
-                ComponentCodegen.generate(
-                    decomposedDir = decomposed,
-                    outputDir = out.toPath(),
-                    componentName = p.componentName.get(),
-                    packageName = p.packageName.get(),
-                    compiled = CoreModuleCompiler.layout(decomposed, p.internalPackage.get()),
-                    planResource = "/" + p.internalPackage.get().replace('.', '/') + "/plan.json",
-                    worldName = p.world.orNull,
-                    interfaceMappings = p.interfaceMappings.get(),
-                    libraryClasspath = p.libraryClasspath.files.map { it.toPath() },
-                )
-            }
+            val compiled = AotComponentCompiler.compileInMemory(decomposed, p.internalPackage.get())
+            AotComponentCodegen.generate(
+                decomposedDir = decomposed,
+                outputDir = out.toPath(),
+                componentName = p.componentName.get(),
+                packageName = p.packageName.get(),
+                compiled = compiled,
+                internalPackage = p.internalPackage.get(),
+                worldName = p.world.orNull,
+                interfaceMappings = p.interfaceMappings.get(),
+                libraryClasspath = p.libraryClasspath.files.map { it.toPath() },
+            )
         }
     }
 }
@@ -375,14 +337,3 @@ abstract class Wasm2KtWarningsTask : DefaultTask() {
         }
     }
 }
-
-private inline fun <T> runAotWithChicoryHint(block: () -> T): T =
-    try {
-        block()
-    } catch (e: UnsupportedWasmFeatureException) {
-        throw IllegalStateException(
-            "${e.message}\nTo build this component with the Chicory fallback backend instead, " +
-                "set backend.set(Wasm2KtBackend.CHICORY) in wasm2kt { ... }.",
-            e,
-        )
-    }
