@@ -49,12 +49,12 @@ class WitToKotlinPoetConverterTest {
             assertTrue(!file.toString().contains("kotlin.reflect"), "${file.name} must not depend on kotlin.reflect")
         }
 
-        // Verify WitSupport contains sealed interfaces WitOption, WitResult, Tuple2, and WasmtimeSession
+        // Verify WitSupport contains sealed interfaces WitOption, WitResult, Tuple2, and ComponentSession
         assertTrue(supportFile.contains("sealed interface WitOption<out T>"))
         assertTrue(supportFile.contains("sealed interface WitResult<out T, out E> : WitResultValue<T, E>"))
         assertTrue(supportFile.contains("data class Tuple2<out T0, out T1>"))
-        assertTrue(supportFile.contains("interface WasmtimeSession : AutoCloseable"))
-        assertTrue(supportFile.contains("class BackendWasmtimeSession"))
+        assertTrue(supportFile.contains("interface ComponentSession : AutoCloseable"))
+        assertTrue(supportFile.contains("class BackendComponentSession"))
         assertTrue(supportFile.contains("abstract class WitSession internal constructor("))
 
         // The world object; the types of the `types` interface live in its own package
@@ -130,7 +130,7 @@ class WitToKotlinPoetConverterTest {
     }
 
     @Test
-    fun `end-to-end execution of generated bindings with InMemoryWasmtimeSession`(@TempDir tempDir: Path) {
+    fun `end-to-end execution of generated bindings with InMemoryComponentSession`(@TempDir tempDir: Path) {
         val jsonFixtureUrl = requireNotNull(javaClass.getResource("/fixtures/calculator.json"))
         val jsonPath = Paths.get(jsonFixtureUrl.toURI())
 
@@ -162,11 +162,11 @@ class WitToKotlinPoetConverterTest {
 
             fun runEndToEndScenario(): String {
                 val logs = mutableListOf<String>()
-                var activeSession: InMemoryWasmtimeSession? = null
+                var activeSession: InMemoryComponentSession? = null
 
-                WasmtimeSession.factory = { _, imports ->
+                ComponentSession.factory = { _, imports ->
                     val hostImports = imports as Linker
-                    InMemoryWasmtimeSession(imports).apply {
+                    InMemoryComponentSession(imports).apply {
                         activeSession = this
                         registerFunction("add") { args ->
                             val a = args[0] as Int
@@ -351,7 +351,7 @@ class WitToKotlinPoetConverterTest {
             )
 
             // Examples 01..03 open a session by .wasm path (legacy Wasmtime CLI examples); compile-check
-            // them here and execute 04-algebraic-types-and-mock which uses InMemoryWasmtimeSession.
+            // them here and execute 04-algebraic-types-and-mock which uses InMemoryComponentSession.
             if (ex.dirName == "04-algebraic-types-and-mock") {
                 val classLoader = java.net.URLClassLoader(
                     arrayOf(classesDir.toUri().toURL()),

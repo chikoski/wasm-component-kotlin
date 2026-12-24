@@ -7,7 +7,7 @@
 ## プロジェクト
 
 WebAssembly コンポーネントから Kotlin ホストバインディングを生成する AOT 専用ツールとランタイムです。
-[ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) の Phase 3 に基づき、実行バックエンドは純 JVM および Android 対応の AOT バックエンドへ一本化しました。`rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` は削除済みです。外部実装である Wasmtime との整合性は、独立した Rust クレート `oracle/` が生成した記録型ゴールデン出力と `RecordedWasmtimeOracleTest` の比較で確認します。
+[ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) の Phase 3 から Phase 5 に基づき、実行バックエンドは純 JVM および Android 対応の AOT バックエンドへ一本化しました。`rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` は削除済みです。外部実装である Wasmtime との整合性は、独立した Rust クレート `oracle/` が生成した記録型ゴールデン出力と `RecordedWasmtimeOracleTest` の比較で確認します。バイナリ境界用の生成セッション契約は `ComponentSession`、`BackendComponentSession`、および `InMemoryComponentSession` を使用します。
 
 ## モジュール
 

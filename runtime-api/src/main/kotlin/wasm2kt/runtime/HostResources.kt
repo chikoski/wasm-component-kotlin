@@ -199,7 +199,7 @@ class HostResourceTable : AutoCloseable {
 
         /**
          * The table bound on this thread, or null. For a backend that runs guest code on threads of
-         * its own (the Chicory backend's async ABI, ADR-0018), to carry the binding over with [setCurrent].
+         * its own (the async ABI, ADR-0018 and ADR-0027), to carry the binding over with [setCurrent].
          */
         @JvmStatic
         fun currentOrNull(): HostResourceTable? = CURRENT.get()

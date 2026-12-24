@@ -1,8 +1,8 @@
-# Example 04: 代数的データ型 (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) と `InMemoryWasmtimeSession` による単体テスト
+# Example 04: 代数的データ型 (`Record`, `Variant`, `Flags`, `option` → `T?`, `WitResult`) と `InMemoryComponentSession` による単体テスト
 
 > [English](README.md)
 
-WIT の豊富な型システム（`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`）の操作方法と、`.wasm` バイナリがなくても `InMemoryWasmtimeSession` を使ってホストアプリのロジックやリソース解放漏れを単体テストする方法を示すサンプルです。
+WIT の豊富な型システム（`record`, `enum`, `flags`, `variant`, `tuple`, `typealias`, `option`, `result`, `resource`）の操作方法と、`.wasm` バイナリがなくても `InMemoryComponentSession` を使ってホストアプリのロジックやリソース解放漏れを単体テストする方法を示すサンプルです。
 
 ---
 
@@ -54,9 +54,9 @@ world calculator {
 
 ---
 
-## 3. `InMemoryWasmtimeSession` を使った実行・テストコード ([Main.kt](Main.kt))
+## 3. `InMemoryComponentSession` を使った実行・テストコード ([Main.kt](Main.kt))
 
-`WasmtimeSession.factory` に `InMemoryWasmtimeSession` を設定することで、ネイティブライブラリや `.wasm` バイナリを使わずにすべての型とリソースライフサイクルをテストできます。
+`ComponentSession.factory` に `InMemoryComponentSession` を設定することで、ネイティブライブラリや `.wasm` バイナリを使わずにすべての型とリソースライフサイクルをテストできます。
 
 ```kotlin
 package com.example.wasm
@@ -69,11 +69,11 @@ import wasm2kt.runtime.Linker
 import java.nio.file.Paths
 
 fun main() {
-    var activeSession: InMemoryWasmtimeSession? = null
+    var activeSession: InMemoryComponentSession? = null
 
-    WasmtimeSession.factory = { _, imports ->
+    ComponentSession.factory = { _, imports ->
         val hostImports = imports as Linker
-        InMemoryWasmtimeSession(imports).apply {
+        InMemoryComponentSession(imports).apply {
             activeSession = this
             registerFunction("add") { args ->
                 val a = args[0] as Int

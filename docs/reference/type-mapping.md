@@ -55,7 +55,7 @@ interface Imports {
 fun imports(world: () -> Imports): ImportsFactory = ...
 
 /** export した interface のマーカー（CountersExports など）も実装する */
-class Session internal constructor(runtimeSession: WasmtimeSession) : WitSession(runtimeSession), CountersExports
+class Session internal constructor(runtimeSession: ComponentSession) : WitSession(runtimeSession), CountersExports
 
 fun openSession(wasmPath: Path, imports: ImportsFactory): Session = ...
 

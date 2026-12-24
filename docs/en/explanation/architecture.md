@@ -2,32 +2,34 @@
 
 > [日本語](../../explanation/architecture.md)
 
-This document describes the module layout of `wasm2kt`, code generation, the pure-JVM `AOT` and `CHICORY` backends, and the `Wasmtime` bridge.
+This document describes the module layout, build-time pipeline, and `AOT` runtime architecture of `wasm2kt`.
 For build ordering see [Build Pipeline](build-pipeline.md), for per-call flow see [Call Path](call-path.md), and for individual design decisions see [ADRs (Japanese)](../../adr/README.md).
 
 ## 1. Overview
 
-`wasm2kt` is split into a build-time pipeline and execution runtimes. In the Gradle plugin, the default `AOT` backend runs synchronous components over a direct binding path and asynchronous components over the shared `AsyncAbi` path. Opt-out `CHICORY` and CLI `Wasmtime` connect to their backends through the shared binary wire boundary (`WitWriter` and `WitReader`).
+`wasm2kt` is an AOT-only toolchain under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) (Japanese). The legacy `rust-bridge`, `:runtime-wasmtime`, and `:runtime-chicory` backends have been removed. Components are decomposed at build time and compiled into static JVM bytecode for pure-JVM and Android execution.
 
 ```mermaid
 flowchart TD
     subgraph Build["Build Time"]
-        WASM[".wasm / .wit"] -->|"decomposer (wasm) or wasm-tools"| WIT["wit.json + plan.json + coreN.wasm"]
+        WASM[".wasm / .wit"] -->|"tooling (self-hosted Decomposer)"| WIT["wit.json + plan.json + coreN.wasm"]
         WIT -->|"ast + generator / tooling"| KT["Generated Kotlin (World DSL)"]
-        WIT -->|"tooling (AotComponentCompiler)"| AOTJAR["Static JVM classes + .data (default AOT)"]
-        WIT -->|"tooling (CoreModuleCompiler)"| JAR["Chicory AOT jar + .meta + plan.json (CHICORY)"]
-        WIT -->|"tooling (TypedBridge) + cargo"| TB["Typed bridge cdylib (optional)"]
+        WIT -->|"aot-compiler (AotComponentCompiler)"| AOTJAR["Static JVM classes + .data"]
     end
 
     subgraph Runtime["Runtime"]
-        KT -->|"DirectCanonicalAbi (AOT sync)"| AOTRT["runtime-aot (default)"]
+        KT -->|"DirectCanonicalAbi (AOT sync)"| AOTRT["runtime-aot"]
         AOTRT --> AOTJAR
         KT -->|"WitWriter / WitReader (binary wire)"| API["runtime-api"]
-        API -->|"ComponentBackend (AOT async)"| AOTRT
-        API -->|"ComponentBackend"| CH["runtime-chicory (Chicory JVM / Android)"]
-        CH --> JAR
-        API -->|"FFM / JNI"| WT["runtime-wasmtime"]
-        WT -->|"C ABI / JNI"| RB["rust-bridge (generic) / typed bridge"]
+        API -->|"ComponentBackend (AOT async / WASI 0.3)"| AOTRT
+        API -->|"AotMappedImportBridge (ADR-0014 with)"| AOTRT
+        CANON["runtime-canonical (DirectCanonicalAbi / AsyncAbi)"] --> AOTRT
+        WASI["runtime-wasi"] --> API
+    end
+
+    subgraph Verify["Verification"]
+        ORACLE["oracle/ (recorded Wasmtime 48 LTS)"] -->|"oracle/golden/"| TESTS["integration-tests (RecordedWasmtimeOracleTest)"]
+        AOTRT --> TESTS
     end
 ```
 
@@ -35,56 +37,54 @@ flowchart TD
 
 | Module | Role | JVM |
 | :--- | :--- | :--- |
-| `ast` | Deserialization model (`WitResolve`) for `wit.json` (`wasm-tools component wit --json` format) | 21 |
+| `ast` | Deserialization model (`WitResolve`) for `wit.json` | 21 |
 | `generator` | KotlinPoet host binding generator (`WitToKotlinPoetConverter`) and interface manifests (`InterfaceManifest`) | 21 |
-| `cli` | `wasm2kt` CLI (`generate` and `bridge` subcommands) | 21 |
-| `tooling` | Decomposition (`Decomposer`), AOT compilation (`CoreModuleCompiler`, `AotComponentCompiler`), `<Name>Component` generation (`ComponentCodegen`, `DirectAotComponentEmitter`), unsupported-feature checking (`PlanCheck`), and typed bridge generation (`TypedBridge`) | 21 |
+| `cli` | `wasm2kt` CLI (`generate` subcommand) | 21 |
+| `aot-compiler` | Core AOT compiler module independent of `:ast`, `:generator`, and `Decomposer` (`AotCoreCompiler`, `AotComponentCompiler`, typed IR, `BuildPlan`) | 21 |
+| `tooling` | Build-time self-hosted `Decomposer` generation and execution, `AotComponentCodegen`, `DirectAotComponentEmitter`, and `PlanCheck` | 21 |
 | `gradle-plugin` | `io.github.wasm2kt` plugin; runs `tooling` inside an isolated Gradle Worker classloader ([ADR-0004](../../adr/0004-isolated-tooling-classloader.md), Japanese) | 21 |
-| `runtime-api` | Contract between generated code and backends (`ComponentBackend`, `Linker`, `HostResourceTable`, binary `WitWriter` / `WitReader`) | 17 (Android API 26 compatible) |
-| `runtime-canonical` | Shared Canonical ABI and Async ABI layer (`DirectCanonicalAbi`, `CanonicalAbi`, `AsyncAbi`, `ComponentGuard`, `HandleTable`) | 17 (Android API 26 compatible) |
-| `runtime-aot` | Runtime foundation for the default `AOT` backend (`AotComponentFactory`, `AotComponentRuntime`, `AotMappedImportBridge`, `LinearMemory`, `AotComponentBackend`) | 17 (Android API 26 compatible) |
-| `runtime-chicory` | `plan.json` playback backend for `CHICORY` opt-out and tests (`ChicoryComponent`) | 17 (Android API 26 compatible) |
-| `runtime-wasmtime` | Kotlin side of the Wasmtime bridge (`FfmWasmtimeBridge`, `JniWasmtimeBridge`, `BridgeLibrary`) | 21 (`--enable-preview`) |
-| `decomposer/` | Rust tool using `wasmtime-environ` to decompose `.wasm` into core modules, `plan.json`, and `wit.json`. Built to `wasm32-wasip1` and bundled in `tooling` ([ADR-0002](../../adr/0002-wasmtime-environ-decomposer.md), Japanese) | — |
-| `rust-bridge/` | Rust workspace for the Wasmtime bridge: shared `core/` (`wasm2kt-bridge-core`) and generic bridge `cdylib` | — |
-| `test-support` / `integration-tests` | Test-only JSON ⇄ binary conversion (`JsonWire`), cross-backend differential tests, and official conformance suites | 21 |
+| `runtime-api` | Contract between generated code and the runtime (`ComponentBackend`, `Linker`, `HostResourceTable`, binary `WitWriter` / `WitReader`) | 17 (Android API 26 compatible) |
+| `runtime-canonical` | Shared Canonical ABI and Async ABI layer (`DirectCanonicalAbi`, `CanonicalAbi`, `AsyncAbi`, `Concurrency`, `ComponentGuard`, `HandleTable`) | 17 (Android API 26 compatible) |
+| `runtime-aot` | Static AOT runtime foundation (`AotComponentFactory`, `AotComponentRuntime`, `AotMappedImportBridge`, `LinearMemory`, `AotComponentBackend`) | 17 (Android API 26 compatible) |
+| `runtime-wasi` | Pure-JVM and Android host implementations for WASI 0.3 (`random`, `clocks`, `cli`, `filesystem`) | 17 (Android API 26 compatible) |
+| `decomposer/` | Rust workspace built on `wasmtime-environ` 48 LTS: shared library, native CLI, and zero-import `wasm32-unknown-unknown` WIT component | — |
+| `oracle/` | Recorded Wasmtime 48 LTS oracle generating `oracle/golden/` from `oracle/scenarios/` | — |
+| `test-support` / `integration-tests` | Test helpers, `RecordedWasmtimeOracleTest`, AOT differential/strictness/E2E tests, and official conformance suites | 21 |
+
+`decomposer/dist/` stores reproducible `plan.json`, `wit.json`, `core0.wasm`, and `THIRD_PARTY_LICENSES.txt` artifacts. The only remaining Chicory artifact anywhere in the repository is the binary parser `chicory-wasm`, isolated inside `aot-compiler`'s `ChicoryWasmAdapter.kt` and tracked for replacement in Issue #328.
 
 ## 3. Code Generation and Value Boundary
 
-* **WIT JSON AST**: Parses JSON emitted by `wasm-tools component wit --json` (CLI) or `decomposer` (Gradle plugin) into `WitResolve`.
-* **Package and world layout**: World functions, `Session`, `withSession`, and `imports(...)` live at the top level of the configured package ([ADR-0012](../../adr/0012-world-at-package-top-level.md), Japanese). Imported/exported interfaces live under `<base>.<ns>.<pkg>.<iface>` and `<base>.exports.<ns>.<pkg>.<iface>` ([ADR-0011](../../adr/0011-qualified-interface-keys.md), Japanese).
-* **Typed binary boundary ([ADR-0015](../../adr/0015-binary-value-boundary.md), Japanese)**: On the wire path, generated code exchanges bytes with backends using statically generated `WitWriter` / `WitReader` code with no reflection or JSON. Generated code compiles against `runtime-api` alone, and `ByteArray` / `String` values are copied in bulk without per-element conversion.
+`wit.json` emitted by `Decomposer` is parsed into `WitResolve`. World functions, `Session`, `withSession`, and `imports(...)` are emitted at the top level of the configured package ([ADR-0012](../../adr/0012-world-at-package-top-level.md), Japanese). Imported and exported interfaces live under `<base>.<ns>.<pkg>.<iface>` and `<base>.exports.<ns>.<pkg>.<iface>` ([ADR-0011](../../adr/0011-qualified-interface-keys.md), Japanese).
 
-## 4. CHICORY Backend (`decomposer` + `tooling` + `runtime-chicory`)
+The value boundary depends on component kind. Local boundaries of synchronous components use statically generated `DirectCanonicalAbi` code with no binary serialization. Asynchronous components, WASI 0.3 components, and external interfaces mapped with `with` ([ADR-0014](../../adr/0014-interface-mappings.md), Japanese) use statically generated `WitWriter` / `WitReader` binary serialization with no reflection or JSON ([ADR-0015](../../adr/0015-binary-value-boundary.md), Japanese).
 
-Opt-out pure-JVM backend used when `Wasm2KtBackend.CHICORY` is explicitly selected or via `ChicoryComponent.fromDirectory` ([ADR-0001](../../adr/0001-chicory-backend-for-android.md), [ADR-0024](../../adr/0024-default-backend-and-chicory-role.md), Japanese). Choose it for components requiring Core Wasm extensions not yet supported by `AOT` or relying on method splitting for very large functions.
+## 4. Self-Hosted `decomposer` and Build-Time AOT Compilation
 
-1. **Decomposition (`decomposer`)**: Flattens the component with `wasmtime-environ` (Wasmtime 48 LTS), emitting core modules (`core0.wasm`, …), instantiation plan (`plan.json`), and WIT definitions (`wit.json`). The decomposer itself is compiled to `wasm32-wasip1`, bundled in `tooling`, and executed on Chicory at build time so consumers need neither Rust nor `wasm-tools`.
-2. **AOT compilation (`CoreModuleCompiler` + `JvmMethodSplitter`)**: Uses Chicory's build-time compiler and method splitting to emit JVM bytecode `Machine` classes and `.meta` files into a jar.
-3. **Execution (`ChicoryComponent`)**: Wires core instances, memories, tables, and trampolines (host imports, resource operations, multi-memory string/list transcoders) from `plan.json`, and lifts/lowers via Canonical ABI following spec `trap_if` rules ([ADR-0007](../../adr/0007-canonical-abi-validation.md), [ADR-0013](../../adr/0013-multi-memory-adapters.md), Japanese).
+`decomposer/` flattens `.wasm` components into core modules, `plan.json`, and `wit.json` using `wasmtime-environ` 48 LTS, and also embeds in-memory `.wit` parsing via `wit-parser`. It compiles to a zero-import `wasm32-unknown-unknown` target and is componentized with pure-Rust `ComponentEncoder`.
 
-Chicory runs with `InterpreterFallback.SILENT`, excluding wasm functions exceeding the 64 KB JVM method limit from AOT bytecode generation so they run in the Chicory interpreter.
+During the `:tooling` build, `decomposer/dist/` is AOT-compiled with `:aot-compiler` using `AotCompileOptions(emitLineNumbers = false)` so both core and component compilation and `verifyAll` complete within the default 512 MB heap. The emitted `.class` files, `.data` segments, and direct-bound Kotlin bindings are bundled directly into the `:tooling` JAR, eliminating runtime dependencies on Rust, Chicory, and external `wasm-tools` CLI for consumers.
 
-Methods under 64 KB still face runtime compiler limits. HotSpot enables `-XX:+DontCompileHugeMethods` by default and skips JIT-compiling methods larger than 8,000 bytes. Android ART's `dex2oat` skips methods exceeding 16,383 DEX code units and falls back to the interpreter.
+For user components, `ChicoryWasmAdapter` converts Core Wasm modules to typed IR, and `AotCoreCompiler` / `IrMethodSplitter` emit `CoreNInstance` JVM bytecode and static `.data` segment files directly. Runtime execution requires no `plan.json`, `.meta`, Chicory, or reflection.
 
-To mitigate this, `CoreModuleCompiler` invokes `JvmMethodSplitter` ([ADR-0021](../../adr/0021-split-large-chicory-methods.md), Japanese), which splits `func_<N>` methods larger than 7,500 JVM bytes into static helper methods. Functions already dropped to the interpreter at 64 KB cannot be split, nor can `call_dispatch_0` generated as a single method by Chicory's `com.dylibso.chicory.compiler.internal.CompilerUtil`. If `call_dispatch_0` exceeds 8,000 bytes, passing `-XX:-DontCompileHugeMethods` on desktop JVMs enables JIT compilation.
+## 5. Runtime Execution Paths
 
-Any remaining oversized functions are reported by `wasm2ktCompileWarnings<Cap>` in 3 warnings: interpreter-fallback function count (64 KB Chicory limit), methods ≥21,000 JVM bytes (conservative threshold for ART's 16,383 DEX code units), and methods >8,000 bytes (HotSpot limit).
+### Synchronous Components
 
-## 4.5 Custom AOT Backend Wiring and Execution Paths
+`DirectAotComponentEmitter` expands `plan.json` instantiation steps and host call boundaries into static Kotlin code. The generated `<Name>Component` implements `AotComponentFactory` and connects directly to the direct-bound `Session`. Exports and world-local host imports access `LinearMemory` directly through `DirectCanonicalAbi` and `AotComponentRuntime`.
 
-In the `AOT` backend ([ADR-0023](../../adr/0023-custom-wasm-compiler-and-static-jvm-backend.md), Japanese), `ChicoryWasmAdapter` converts Core Wasm modules to typed IR, and `AotCoreCompiler` emits `CoreNInstance` JVM bytecode and static `.data` segment files directly. This removes runtime dependencies on `plan.json`, `.meta`, Chicory, and reflection.
+Only external library interfaces mapped via `with` bridge into `Linker` through `AotMappedImportBridge`. In release builds of purely synchronous components without mapped libraries, R8 strips `WitWriter`, `WitReader`, `Linker`, `CanonicalAbi`, and `AsyncAbi`.
 
-For synchronous components, `DirectAotComponentEmitter` expands `plan.json` instantiation steps and host call boundaries into static Kotlin code wired directly to the `Session` generated by `WitToKotlinPoetConverter` in direct-binding mode. `<Name>Component` implements `AotComponentFactory`; exports and world-local host imports access `LinearMemory` directly through `DirectCanonicalAbi` and `AotComponentRuntime`. Only external interfaces mapped with `with` bridge into `Linker` through `AotMappedImportBridge`, allowing R8 to strip the wire layer and `AsyncAbi` classes in release builds of purely synchronous components.
+### Asynchronous and WASI 0.3 Components
 
-For asynchronous and WASI 0.3 components, `AotComponentCodegen` selects `ComponentBackendFactory` wiring backed by `AotComponentBackend` and the standard `WitToKotlinPoetConverter` path. `AotComponentBackend` implements `AsyncBackendHost`, sharing `AsyncAbi` and `Concurrency` in `:runtime-canonical` to run callback and stackful tasks, `stream`s, `future`s, and cooperative threads. `FuncRef` values passed by core modules to `prepare-call` or `start-call` through fused adapters are dispatched by `RawCallableCoreModule` and `AotComponentBackend.packFuncRef`.
+`AotComponentCodegen` emits `ComponentBackendFactory` wiring backed by `AotComponentBackend`. Generated code exchanges values through `BackendComponentSession` (implementing `ComponentSession`) using `WitWriter` and `WitReader`.
 
-## 5. Wasmtime Backend (`runtime-wasmtime` + `rust-bridge`)
+`AotComponentBackend` implements `AsyncBackendHost` via its private `AotAsyncHost` inner class and delegates to `AsyncAbi` and `Concurrency` in `:runtime-canonical` to execute callback and stackful tasks, `stream`s, `future`s, cooperative threads, and WASI 0.3 hosts. `FuncRef` values passed through fused adapters are dispatched by `RawCallableCoreModule` and `AotComponentBackend.packFuncRef`.
 
-Native execution backend for desktop / server JVMs (JDK 21+):
+`AsyncBackendHost` is intentionally retained as the test seam allowing `:runtime-canonical` unit tests to exercise `AsyncAbi` without depending on `:runtime-aot`, and without exposing internal host methods on `AotComponentBackend`. Following the Phase 5 re-evaluation of [ADR-0025](../../adr/0025-async-aot-wire-layer-r8-stripping.md) (Japanese), wire-layer R8 stripping remains declined for async and WASI 0.3 components; see [adr-0027-phase5-evaluation.md](../../notes/adr-0027-phase5-evaluation.md) (Japanese) for current DEX measurements.
 
-* **FFM and JNI**: `FfmWasmtimeBridge` calls C ABI functions via Java 21 `java.lang.foreign` (downcall / upcall stubs); `JniWasmtimeBridge` calls JNI entry points in the same shared library.
-* **Shared crate (`rust-bridge/core`)**: Provides session management, resource tables (mapping `ResourceAny` to host integer handles), the binary wire format (`wire`), and C ABI / JNI export macros (`export_bridge!`).
-* **Generic bridge and typed bridge ([ADR-0016](../../adr/0016-typed-bridge-from-wit-json.md), Japanese)**:
-  * **Generic bridge (`rust-bridge/src`)**: Works with any component by converting between the binary format and `wasmtime::component::Val` around `Func::call`.
-  * **Typed bridge (`TypedBridge`)**: Generates Rust structs/enums (deriving `ComponentType` / `Lift` / `Lower`) from `wit.json` and calls `TypedFunc::call` and `LinkerInstance::func_wrap` without going through `Val`.
+## 6. Verification with the Recorded Wasmtime Oracle
+
+Replacing the removed `rust-bridge` live differential tests, the standalone Rust crate `oracle/` invokes Wasmtime 48 LTS's `Val` API directly against declarative scenarios in `oracle/scenarios/` and writes committed golden outputs to `oracle/golden/`.
+
+`RecordedWasmtimeOracleTest` runs the same scenarios on the `AOT` backend and compares against the golden files. Regular PR test runs need no native shared library, FFM preview flags, or Rust builds; the CI `oracle` job regenerates and checks `git diff` whenever oracle sources, scenarios, or fixtures change.

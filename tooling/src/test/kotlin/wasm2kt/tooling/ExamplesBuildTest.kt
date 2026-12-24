@@ -79,7 +79,7 @@ class ExamplesBuildTest {
             )
         }
 
-        // 04: InMemoryWasmtimeSession example — generate bindings from calculator.json, compile, and execute Main.kt
+        // 04: InMemoryComponentSession example — generate bindings from calculator.json, compile, and execute Main.kt
         run {
             val dirName = "04-algebraic-types-and-mock"
             val pkg = "com.example.wasm"

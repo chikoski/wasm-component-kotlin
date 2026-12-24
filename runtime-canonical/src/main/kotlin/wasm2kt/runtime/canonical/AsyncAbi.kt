@@ -30,9 +30,9 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resumeWithException
 
 /**
- * The Component Model async ABI (#16, ADR-0018, ADR-0023 Phase 3): host calls into a component
- * that uses it run as tasks on [store], and the async built-ins and fused adapters' async
- * intrinsics are implemented here symmetrically for Chicory and AOT via [AsyncBackendHost].
+ * The Component Model async ABI (#16, ADR-0018, ADR-0023 Phase 3, ADR-0027): host calls into a
+ * component that uses it run as tasks on [store], and the async built-ins and fused adapters'
+ * async intrinsics are implemented here against [AsyncBackendHost].
  */
 @InternalWasm2KtApi
 class AsyncAbi(private val host: AsyncBackendHost) {
