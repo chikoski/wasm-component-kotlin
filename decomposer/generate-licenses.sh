@@ -3,7 +3,7 @@
 #
 # Uses pinned cargo-about (0.9.3) with `--frozen --fail` to collect authentic license texts
 # and copyright notices, filters out non-linked proc-macro crates via `cargo tree`, and appends
-# the fixed Rust toolchain / compiler-builtins / wasi-libc section from decomposer/about.hbs.
+# the fixed Rust toolchain / compiler-builtins section from decomposer/about.hbs.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -26,7 +26,7 @@ if [ "${actual_version}" != "${EXPECTED_CARGO_ABOUT_VERSION}" ]; then
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "error: python3 is required to filter linked wasm32-wasip1 crates deterministically." >&2
+  echo "error: python3 is required to filter linked wasm32-unknown-unknown crates deterministically." >&2
   exit 1
 fi
 
@@ -37,6 +37,7 @@ mkdir -p target dist
 readonly JSON_FILE="target/cargo-about.json"
 
 cargo-about generate \
+  --workspace \
   --config "${CONFIG_FILE}" \
   --frozen \
   --fail \
@@ -45,6 +46,7 @@ cargo-about generate \
 
 # Verify about.hbs stays syntactically valid for direct cargo-about rendering too.
 cargo-about generate \
+  --workspace \
   --config "${CONFIG_FILE}" \
   --frozen \
   --fail \
@@ -60,15 +62,17 @@ import sys
 
 json_path, template_path, output_path = sys.argv[1:4]
 
-# Determine the exact set of third-party crates linked into the wasm32-wasip1 binary.
+# Determine the exact set of third-party crates linked into the wasm32-unknown-unknown component.
 tree_out = subprocess.check_output(
     [
         "cargo",
         "tree",
+        "-p",
+        "wasm2kt-decomposer-component",
         "--locked",
         "--offline",
         "--target",
-        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
         "-e",
         "normal,no-proc-macro",
         "--prefix",
@@ -78,10 +82,11 @@ tree_out = subprocess.check_output(
     ],
     text=True,
 )
+workspace_crates = {"wasm2kt-decomposer", "wasm2kt-decomposer-component"}
 linked = set()
 for line in tree_out.splitlines():
     match = re.match(r"^(\S+)\s+v(\S+)", line.strip())
-    if match and match.group(1) != "wasm2kt-decomposer":
+    if match and match.group(1) not in workspace_crates:
         linked.add((match.group(1), match.group(2)))
 
 if not linked:
@@ -135,11 +140,11 @@ end = template_text.index(end_marker)
 fixed_section = template_text[start:end].strip("\n")
 
 lines = []
-lines.append("Third-Party Licenses for wasm2kt-decompose.wasm")
-lines.append("===============================================")
+lines.append("Third-Party Licenses for Self-Hosted wasm2kt Decomposer")
+lines.append("=======================================================")
 lines.append("")
 lines.append("This file lists the third-party Rust crates and target toolchain components")
-lines.append("statically linked into decomposer/dist/wasm2kt-decompose.wasm (target: wasm32-wasip1).")
+lines.append("statically linked into decomposer/dist/core0.wasm (target: wasm32-unknown-unknown).")
 lines.append("Build-time dependencies, dev-dependencies, proc-macro crates, and non-target")
 lines.append("platform crates are excluded because they are not linked into the binary.")
 lines.append("")
