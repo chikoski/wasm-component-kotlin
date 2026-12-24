@@ -68,7 +68,7 @@ jobs:
       # wit_component::ComponentEncoder so no external wasm-tools CLI is needed here.
       - run: decomposer/build-wasm.sh
       - name: Verify zero imports in decomposer/dist/plan.json
-        run: python3 -c 'import json; p = json.load(open("decomposer/dist/plan.json")); assert p["imports"] == [], f"expected zero imports, got {p[\"imports\"]}"'
+        run: python3 -c 'import json; p = json.load(open("decomposer/dist/plan.json")); bad_m = [m["imports"] for m in p["modules"] if m["imports"]]; assert not p["imports"] and not bad_m, (p["imports"], bad_m)'
       - run: decomposer/regenerate-fixtures.sh
       - name: Check for stale generated files
         run: |
