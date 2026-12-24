@@ -1,6 +1,6 @@
 # 0027. AOT 専用アーキテクチャへの一本化、記録型 Wasmtime オラクル、および decomposer のセルフホスト化
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-24
 * 関連: [ADR-0001](0001-chicory-backend-for-android.md)、[ADR-0002](0002-wasmtime-environ-decomposer.md)、[ADR-0004](0004-isolated-tooling-classloader.md)、[ADR-0005](0005-async-and-wasi03-chicory-only.md)、[ADR-0007](0007-canonical-abi-validation.md)、[ADR-0008](0008-host-defined-resources.md)、[ADR-0010](0010-wasmtime-lts.md)、[ADR-0011](0011-qualified-interface-keys.md)、[ADR-0014](0014-interface-mappings.md)、[ADR-0015](0015-binary-value-boundary.md)、[ADR-0016](0016-typed-bridge-from-wit-json.md)、[ADR-0017](0017-component-model-conformance-suite.md)、[ADR-0018](0018-async-abi-on-chicory.md)、[ADR-0019](0019-suspending-async-boundary.md)、[ADR-0021](0021-split-large-chicory-methods.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0024](0024-default-backend-and-chicory-role.md)、[ADR-0025](0025-async-aot-wire-layer-r8-stripping.md)、[ADR-0026](0026-map-type-support.md)、Issue #325、Issue #326、Issue #327、Issue #328
 
