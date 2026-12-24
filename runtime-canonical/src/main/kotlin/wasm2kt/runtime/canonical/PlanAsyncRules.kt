@@ -2,7 +2,7 @@ package wasm2kt.runtime.canonical
 
 /**
  * Pure, `kotlinx.serialization`-free classification rules for determining whether a decomposed
- * `plan.json` uses the Component Model async ABI. Shared between `:runtime-chicory` and `:tooling`.
+ * `plan.json` uses the Component Model async ABI. Used by `:tooling`.
  */
 @InternalWasm2KtApi
 object PlanAsyncRules {

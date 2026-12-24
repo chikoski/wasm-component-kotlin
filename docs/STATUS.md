@@ -15,8 +15,8 @@
 | `AOT` | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、デスクトップ JVM、サーバー JVM | `withSession(XxxComponent)` |
 
 ```text
-component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decomposer を Chicory で実行。Phase 4 でセルフホスト化予定）
-                                        ├─▶ core モジュールの静的コンパイル（AOT）
+component.wasm ── Gradle プラグイン ──▶ 分解: wasm 版 decomposer を Chicory で実行し、Phase 4 でセルフホスト化予定
+                                        ├─▶ core モジュールの AOT 静的コンパイル
                                         └─▶ Kotlin バインディング + XxxComponent 生成
 アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot
 ```
@@ -31,7 +31,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 | `generator` | KotlinPoet によるバインディング生成 | 21 | 稼働 |
 | `cli` | `wasm2kt` コマンド | 21 | 稼働 |
 | `integration-tests` | 生成・コンパイル・AOT 実行・記録型オラクル比較・公式適合テスト | 21 | 稼働 |
-| `oracle/` | 記録型 Wasmtime 48 LTS オラクル（Rust） | — | 稼働 |
+| `oracle/` | Rust 製の記録型 Wasmtime 48 LTS オラクル | — | 稼働 |
 | `decomposer/` | コンポーネント分解ツール（Rust）。`dist/` に wasm 版を同梱 | — | 稼働 |
 | `runtime-api` | `ComponentBackend` など共通の契約とバイナリ値境界 | 17 | 稼働 |
 | `runtime-canonical` | 共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |

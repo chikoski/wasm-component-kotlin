@@ -24,6 +24,6 @@ Closes #
 - [ ] `./gradlew check`
 - [ ] `animalsnifferMain`
 - [ ] `decomposer / PLAN_VERSION` の整合確認
-- [ ] `ChicoryDifferentialTest`
-- [ ] `typedBridgeTest`
-- [ ] `ConformanceTest`
+- [ ] `:integration-tests:prTest`
+- [ ] `RecordedWasmtimeOracleTest`
+- [ ] `AotConformanceTest`
