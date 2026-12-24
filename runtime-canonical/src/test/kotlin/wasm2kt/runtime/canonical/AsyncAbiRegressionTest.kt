@@ -247,25 +247,34 @@ class AsyncAbiRegressionTest {
         )
         val abi = AsyncAbi(host)
         val entered = CompletableDeferred<Unit>()
-        var sawTaskCancelledOnWait = false
+        val waitCode = CompletableDeferred<Int>()
+        val guestDone = CompletableDeferred<Unit>()
         val exportType = FuncType(emptyList(), emptyList(), async = true)
         val impType = FuncType(emptyList(), emptyList(), async = true)
         val spec = AsyncExportSpec("wait-cancel", exportType, 0) {
-            val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
-            // Start a pending async import so hostWork > 0 and waitable-set.wait actually suspends instead of deadlocking.
-            val started = abi.callHostAsync(0, impType, 0, LongArray(0))
-            val subtaskIdx = (started[0] ushr 4).toInt()
-            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(subtaskIdx.toLong(), wset.toLong()))
-            entered.complete(Unit)
-            // Trampoline spec has cancellable = false, relying on AsyncCanonOptions.cancellable = true
-            val code = abi.invokeTrampoline(
-                AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0, cancellable = false),
-                null,
-                longArrayOf(wset.toLong(), 128L),
-            )!![0].toInt()
-            sawTaskCancelledOnWait = code == EventCode.TASK_CANCELLED
-            abi.invokeTrampoline(AsyncTrampolineSpec("task-cancel", instance = 0), null, LongArray(0))
-            LongArray(0)
+            try {
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                // Start a pending async import so hostWork > 0 and waitable-set.wait actually suspends instead of deadlocking.
+                val started = abi.callHostAsync(0, impType, 0, LongArray(0))
+                val subtaskIdx = (started[0] ushr 4).toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(subtaskIdx.toLong(), wset.toLong()))
+                entered.complete(Unit)
+                // Trampoline spec has cancellable = false, relying on AsyncCanonOptions.cancellable = true
+                val code = abi.invokeTrampoline(
+                    AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0, cancellable = false),
+                    null,
+                    longArrayOf(wset.toLong(), 128L),
+                )!![0].toInt()
+                waitCode.complete(code)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-cancel", instance = 0), null, LongArray(0))
+                guestDone.complete(Unit)
+                LongArray(0)
+            } catch (t: Throwable) {
+                entered.completeExceptionally(t)
+                waitCode.completeExceptionally(t)
+                guestDone.completeExceptionally(t)
+                throw t
+            }
         }
         val job = launch {
             val ignored = runCatching { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
@@ -273,12 +282,21 @@ class AsyncAbiRegressionTest {
         }
         withTimeout(5_000) {
             entered.await()
-            while (abi.state(0).handles.values().isEmpty()) yield()
         }
+        // Wait for the current SessionLoop step to finish so the guest thread is suspended in waitable-set.wait.
+        abi.onSession { }
         job.cancel()
         withTimeout(5_000) { job.join() }
+        // Drain the queued cancellation runnable (requestCancellation + drain) before releasing the host import.
+        abi.onSession { }
         gate.complete(Unit)
-        assertTrue(sawTaskCancelledOnWait, "waitable-set.wait with options.cancellable=true must deliver TASK_CANCELLED")
+        assertTrue(waitCode.isCompleted, "waitable-set.wait with options.cancellable=true must resume on cancellation")
+        assertEquals(
+            EventCode.TASK_CANCELLED,
+            withTimeout(5_000) { waitCode.await() },
+            "waitable-set.wait with options.cancellable=true must deliver TASK_CANCELLED",
+        )
+        withTimeout(5_000) { guestDone.await() }
         abi.close()
 
         // Also test waitable-set-poll with cancellable from options on a fresh instance
