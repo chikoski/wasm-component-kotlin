@@ -86,6 +86,8 @@ open class TypeMappingE2ETest {
         fun runWasmtime(wasm: Path): String = withSession(wasm) { exercise() }
 
         fun runChicory(component: ComponentBackendFactory): String = withSession(component) { exercise() }
+
+        fun runAot(component: ComponentBackendFactory): String = withSession(component) { exercise() }
     """.trimIndent()
 
     private fun compile(tempDir: Path): ClassLoader {
@@ -128,8 +130,16 @@ open class TypeMappingE2ETest {
     @Test
     fun `new type mappings round-trip on Chicory`(@TempDir tempDir: Path) {
         val loader = compile(tempDir)
-        val component = ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/types").toAbsolutePath())
+        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/types").toAbsolutePath())
         val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
+        assertEquals(expected, result)
+    }
+
+    @Test
+    fun `new type mappings round-trip on AOT`(@TempDir tempDir: Path) {
+        val loader = compile(tempDir)
+        val component = AotTestComponents.factory("types")
+        val result = loader.loadClass("$pkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java).invoke(null, component)
         assertEquals(expected, result)
     }
 }

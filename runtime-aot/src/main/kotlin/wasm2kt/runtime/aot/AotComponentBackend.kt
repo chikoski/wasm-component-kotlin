@@ -151,7 +151,7 @@ class AotComponentBackend(
     private val asyncCanonOptionsCache = HashMap<Int, AsyncCanonOptions>()
     private val asyncTablesCache = HashMap<Int, AsyncTable>()
 
-    internal val async: AsyncAbi? = if (usesAsync) AsyncAbi(AotAsyncHost()) else null
+    val async: AsyncAbi? = if (usesAsync) AsyncAbi(AotAsyncHost()) else null
 
     private var exports: Array<AotExportDesc> = emptyArray()
     private val resolved = ArrayList<AotExportDesc>()

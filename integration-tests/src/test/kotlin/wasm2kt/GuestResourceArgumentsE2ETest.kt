@@ -66,6 +66,8 @@ class GuestResourceArgumentsE2ETest {
         fun runWasmtime(wasm: Path): String = exercise { openSession(wasm) }
 
         fun runChicory(component: ComponentBackendFactory): String = exercise { openSession(component) }
+
+        fun runAot(component: ComponentBackendFactory): String = exercise { openSession(component) }
     """.trimIndent()
 
     private val expected = listOf(
@@ -101,8 +103,15 @@ class GuestResourceArgumentsE2ETest {
 
     @Test
     fun `guest resource arguments are checked on Chicory`(@TempDir tempDir: Path) {
-        val component = ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/counter").toAbsolutePath())
+        val component = ChicoryComponent.fromDirectory(Paths.get("fixtures/decomposed/counter").toAbsolutePath())
         val result = compile(tempDir).loadClass("$pkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java).invoke(null, component)
+        assertEquals(expected, result)
+    }
+
+    @Test
+    fun `guest resource arguments are checked on AOT`(@TempDir tempDir: Path) {
+        val component = AotTestComponents.factory("counter")
+        val result = compile(tempDir).loadClass("$pkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java).invoke(null, component)
         assertEquals(expected, result)
     }
 }

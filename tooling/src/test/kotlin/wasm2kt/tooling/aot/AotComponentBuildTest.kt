@@ -12,6 +12,7 @@ import wasm2kt.runtime.WitHostImportDispatcher
 import wasm2kt.runtime.WitReader
 import wasm2kt.runtime.WitWriter
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
+import wasm2kt.runtime.canonical.PlanSchema
 import wasm2kt.runtime.chicory.ComponentPlan
 import wasm2kt.tooling.PlanCheck
 import java.io.ByteArrayInputStream
@@ -29,11 +30,12 @@ import kotlin.test.assertTrue
 
 class AotComponentBuildTest {
     private val fixtures: Path = Paths.get(System.getProperty("wasm2kt.fixtures"))
-    private val componentsDir: Path = fixtures.parent.resolve("runtime-chicory/src/test/resources/components")
+    private val componentsDir: Path = fixtures.resolve("decomposed")
 
     @Test
     fun `BuildPlan version and usesAsync match ComponentPlan and PlanCheck for all decomposed fixtures`() {
-        assertEquals(ComponentPlan.SUPPORTED_VERSION, BuildPlan.SUPPORTED_VERSION)
+        assertEquals(PlanSchema.SUPPORTED_VERSION, BuildPlan.SUPPORTED_VERSION)
+        assertEquals(PlanSchema.SUPPORTED_VERSION, ComponentPlan.SUPPORTED_VERSION)
         val dirs = componentsDir.listDirectoryEntries().filter { Files.isDirectory(it) }.sortedBy { it.name }
         assertTrue(dirs.isNotEmpty())
         for (dir in dirs) {

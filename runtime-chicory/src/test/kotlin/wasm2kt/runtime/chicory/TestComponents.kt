@@ -8,10 +8,10 @@ import wasm2kt.testing.PlanTypes
 import java.nio.file.Path
 import java.nio.file.Paths
 
-/** A decomposed test component under `src/test/resources/components`, driven with JSON-written values. */
+/** A decomposed test component under `fixtures/decomposed`, driven with JSON-written values. */
 internal class TestComponent(name: String) {
     val dir: Path = Paths.get(
-        requireNotNull(TestComponent::class.java.getResource("/components/$name/plan.json")) { "missing test component $name" }.toURI(),
+        requireNotNull(TestComponent::class.java.getResource("/fixtures/decomposed/$name/plan.json")) { "missing test component $name" }.toURI(),
     ).parent
     val types = PlanTypes.fromDirectory(dir)
 

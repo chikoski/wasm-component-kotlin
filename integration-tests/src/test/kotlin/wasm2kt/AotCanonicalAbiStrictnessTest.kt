@@ -53,7 +53,7 @@ class AotCanonicalAbiStrictnessTest {
     private fun j(text: String): JsonElement = Json.parseToJsonElement(text)
 
     private fun openBackend(name: String, imports: JsonImports? = null): JsonBackend {
-        val decomposed = Paths.get("runtime-chicory/src/test/resources/components/$name").toAbsolutePath()
+        val decomposed = Paths.get("fixtures/decomposed/$name").toAbsolutePath()
         val types = PlanTypes.fromDirectory(decomposed)
         val factory = compiledFactory(name, decomposed)
         return JsonBackend(factory.instantiate(imports?.let { JsonHostImports(types, it) }), types)

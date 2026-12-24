@@ -50,7 +50,7 @@ class AotDifferentialTest : ChicoryDifferentialTest() {
     }
 
     private fun decomposedDirFor(name: String): Path =
-        Paths.get("runtime-chicory/src/test/resources/components/$name").toAbsolutePath()
+        Paths.get("fixtures/decomposed/$name").toAbsolutePath()
 
     private companion object {
         val workRoot: Path = Paths.get("integration-tests/build/aot-differential").toAbsolutePath()

@@ -795,10 +795,10 @@ class Wasi03E2ETest {
         val wasmFile = Paths.get("fixtures/wasi-03.wasm")
         assertTrue(Files.isRegularFile(wasmFile), "fixtures/wasi-03.wasm must exist")
 
-        val committedDecomposed = Paths.get("runtime-chicory/src/test/resources/components/wasi-03")
+        val committedDecomposed = Paths.get("fixtures/decomposed/wasi-03")
         assertTrue(
             Files.isRegularFile(committedDecomposed.resolve("plan.json")),
-            "runtime-chicory/src/test/resources/components/wasi-03/plan.json must be committed (run decomposer/regenerate-fixtures.sh)",
+            "fixtures/decomposed/wasi-03/plan.json must be committed (run decomposer/regenerate-fixtures.sh)",
         )
 
         val decomposedDir = tempDir.resolve("decomposed")

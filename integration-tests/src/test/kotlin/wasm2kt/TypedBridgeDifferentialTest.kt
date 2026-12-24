@@ -59,7 +59,7 @@ class TypedTypeMappingE2ETest : TypeMappingE2ETest() {
 
 /** A typed bridge with every decomposed fixture, each with its directory's name as ID. */
 object TypedBridgeFixtures {
-    private val components: Path = Paths.get("runtime-chicory/src/test/resources/components").toAbsolutePath()
+    private val components: Path = Paths.get("fixtures/decomposed").toAbsolutePath()
     val crate: Path = Paths.get("integration-tests/build/typed-bridge").toAbsolutePath()
 
     /**

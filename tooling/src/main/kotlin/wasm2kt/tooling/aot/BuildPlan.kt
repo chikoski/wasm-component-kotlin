@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import wasm2kt.runtime.canonical.FuncType
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.PlanAsyncRules
+import wasm2kt.runtime.canonical.PlanSchema
 import wasm2kt.runtime.canonical.StringEncoding
 import wasm2kt.runtime.canonical.TranscodeOp
 import wasm2kt.runtime.canonical.WitType
@@ -52,7 +53,7 @@ class BuildPlan internal constructor(
     }
 
     companion object {
-        const val SUPPORTED_VERSION = 6
+        const val SUPPORTED_VERSION = PlanSchema.SUPPORTED_VERSION
 
         fun fromDirectory(decomposedDir: Path): BuildPlan =
             parse(Files.readString(decomposedDir.resolve("plan.json")))

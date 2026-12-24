@@ -52,7 +52,7 @@ conformance/update.sh <commit>                 # 公式テストスイートを�
 # ART での確認（ヘッドレスエミュレーター、Android CLI）は samples/android/README.ja.md を参照
 cargo build --release --manifest-path rust-bridge/Cargo.toml  # integration-tests に必要
 decomposer/build-wasm.sh                        # decomposer を変更したら必ず実行（dist を更新。再現可能ビルド）
-decomposer/regenerate-fixtures.sh               # 同上（runtime-chicory のテスト用分解結果を更新）
+decomposer/regenerate-fixtures.sh               # 同上（fixtures/decomposed/ のテスト用分解結果を更新）
 ./gradlew -Pwasm2kt.bench :benchmarks:bench     # 性能の計測（JVM）。ART は samples/android/benchmark。docs/performance.md
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped  # 型付きブリッジの計測（cargo で作る）
 ```
@@ -70,8 +70,8 @@ JDK 21 がインストールされていれば、Gradle が自動で見つけま
 ## 守ること
 
 * `runtime-api`、`runtime-canonical`、`runtime-aot`、`runtime-chicory`、および `runtime-wasi` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android の API 26 にない API も使わない。`check` の `animalsnifferMain` が検査する。関連する課題は `#80`
-* `plan.json` の形式を変えるときは、`decomposer/src/main.rs` の `PLAN_VERSION`、`ComponentPlan.SUPPORTED_VERSION`、および `BuildPlan.SUPPORTED_VERSION` を同時に上げる。
-  `decomposer/regenerate-fixtures.sh` で `runtime-chicory/src/test/resources/components/` の分解結果も再生成する
+* `plan.json` の形式を変えるときは、`decomposer/src/main.rs` の `PLAN_VERSION` と `PlanSchema.SUPPORTED_VERSION` を同時に上げる。`ComponentPlan.SUPPORTED_VERSION` と `BuildPlan.SUPPORTED_VERSION` は `PlanSchema.SUPPORTED_VERSION` を参照する。
+  `decomposer/regenerate-fixtures.sh` で `fixtures/decomposed/` の分解結果も再生成する
 * gradle-plugin では、設定時（configuration time）に tooling のクラスを参照しない（ADR-0004）。Kotlin プラグインの型も直接使わない
 * 値のバイナリ形式、関数名の解決、ホスト import のキーは `AOT`、`CHICORY`、および `Wasmtime` で揃える（ADR-0015、ADR-0011）。Chicory 側の挙動を変えたら `chicorySyncTest` と `prTest` を通す。[ADR-0023](docs/adr/0023-custom-wasm-compiler-and-static-jvm-backend.md) と [ADR-0024](docs/adr/0024-default-backend-and-chicory-role.md) に基づく既定 `AOT` バックエンドの同期コンポーネント（`usesAsync` が false）では、エクスポートとワールドローカルなホスト import に `WitWriter` と `WitReader` を通さず `DirectCanonicalAbi` と静的直接結合を使う。外部ライブラリと共有する `with` 指定済み interface と非同期コンポーネントは `ComponentBackend` 互換層および共有 `AsyncAbi` 経由で動作し、ADR-0011 のキー規則、ADR-0007 のトラップ・poison、ADR-0008 の資源契約、および `#75` の直列化契約は共通に保つ
 * 汎用ブリッジと型付きブリッジは同じ C ABI / JNI の関数を公開する（`rust-bridge/core` の `export_bridge!`）。resource の規則は `core` の関数を両方から使う。`core` か `TypedBridge.kt` を変えたら `typedBridgeTest` も通す（ADR-0016）

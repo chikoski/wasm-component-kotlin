@@ -33,6 +33,12 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
+tasks.processTestResources {
+    from(rootDir.resolve("fixtures/decomposed")) {
+        into("fixtures/decomposed")
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
 }
