@@ -1,27 +1,40 @@
+[workspace]
+members = [".", "component"]
+resolver = "2"
+
 [package]
 name = "wasm2kt-decomposer"
 version = "0.1.0"
 edition = "2021"
-description = "Decomposes a WebAssembly component into core modules plus an instantiation plan for wasm2kt's pure-JVM backends (AOT and Chicory)"
+description = "Decomposes a WebAssembly component into core modules plus an instantiation plan and parses WIT for wasm2kt's AOT backend"
 license = "Apache-2.0"
+
+[lib]
+name = "wasm2kt_decomposer"
+path = "src/lib.rs"
 
 [[bin]]
 name = "wasm2kt-decompose"
 path = "src/main.rs"
 
+[[bin]]
+name = "wasm2kt-componentize"
+path = "src/bin/componentize.rs"
+
 [dependencies]
 anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Same wasm-tools family as wasmtime-environ 48 (wasmparser 0.254).
+wat = { version = "=1.254.2", default-features = false, features = ["component-model"] }
 wit-component = "=0.254.2"
-wit-parser = { version = "=0.254.2", features = ["serde"] }
+wit-parser = { version = "=0.254.2", features = ["serde", "wat"] }
 # Pinned: we read wasmtime-environ's internal component representation (the same
 # approach jco's js-component-bindgen takes), which is not a stable public API.
-# Kept on the same Wasmtime LTS as rust-bridge (see docs/adr/0010-wasmtime-lts.md).
+# Kept on the same Wasmtime LTS as oracle (see docs/adr/0010-wasmtime-lts.md).
 wasmtime-environ = { version = "=48.0.12", features = ["component-model", "compile", "anyhow"] }
 
 [profile.release]
-# The wasm build ships inside the Gradle plugin; keep it small.
+# The self-hosted decomposer ships inside the tooling JAR; keep it small.
 opt-level = "s"
 lto = true
 codegen-units = 1

@@ -12,6 +12,7 @@ include(":runtime-aot")
 include(":runtime-wasi")
 
 // Pure-JVM build pipeline (AOT) and Gradle plugin
+include(":aot-compiler")
 include(":tooling")
 include(":gradle-plugin")
 

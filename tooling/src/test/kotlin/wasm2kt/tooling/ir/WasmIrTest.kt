@@ -818,7 +818,7 @@ class WasmIrTest {
 
     @Test
     fun `chicory parser dependency is isolated to ChicoryWasmAdapter`() {
-        val irSourceDir = rootDir.resolve("tooling/src/main/kotlin/wasm2kt/tooling/ir")
+        val irSourceDir = rootDir.resolve("aot-compiler/src/main/kotlin/wasm2kt/tooling/ir")
         val ktFiles = irSourceDir.listDirectoryEntries("*.kt").sortedBy { it.name }
         assertTrue(ktFiles.isNotEmpty())
         for (file in ktFiles) {

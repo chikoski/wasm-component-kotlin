@@ -82,7 +82,7 @@ Where `<Cap>` is the PascalCase form of `<name>`:
 
 | Task Name | Type | Description |
 | :--- | :--- | :--- |
-| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | Decomposes `.wasm` into `core*.wasm`, `plan.json`, and `wit.json` using the bundled `wasm2kt-decompose.wasm` |
+| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | Decomposes `.wasm` into `core*.wasm`, `plan.json`, and `wit.json` using the self-hosted `Decomposer` |
 | `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | Validates the decomposed plan against the selected backend and checks for unsupported features |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | Emits JVM bytecode and packages the jar using Chicory AOT or the custom AOT compiler |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Generates Kotlin bindings and static `<Name>Component` wiring for the selected backend |

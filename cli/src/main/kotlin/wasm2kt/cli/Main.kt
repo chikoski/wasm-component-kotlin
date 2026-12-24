@@ -7,7 +7,6 @@ import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.convert
-import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
@@ -16,6 +15,7 @@ import com.github.ajalt.clikt.parameters.types.path
 import wasm2kt.ast.WitResolve
 import wasm2kt.generator.InterfaceManifest
 import wasm2kt.generator.WitToKotlinPoetConverter
+import wasm2kt.tooling.Decomposer
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -71,7 +71,7 @@ class GenerateCommand : CliktCommand(name = "generate") {
 
     private val fromJson: Boolean by option(
         "--from-json",
-        help = "Indicate input is already a wasm-tools JSON AST",
+        help = "Indicate input is already a WIT JSON AST (matching wasm-tools component wit --json)",
     ).flag(default = false)
 
     private val mappings: List<Pair<String, String>> by option(
@@ -107,11 +107,6 @@ class GenerateCommand : CliktCommand(name = "generate") {
         help = "Directory for the --interfaces-only manifest (META-INF/wasm2kt/interfaces/<package>.json); defaults to --output",
     ).path()
 
-    private val wasmToolsPath: String by option(
-        "--wasm-tools-path",
-        help = "Override for the wasm-tools binary path",
-    ).default("wasm-tools")
-
     override fun run() {
         val jsonAst = if (fromJson) {
             val path = inputPath
@@ -123,7 +118,7 @@ class GenerateCommand : CliktCommand(name = "generate") {
         } else {
             val path = inputPath
                 ?: throw IllegalArgumentException("<input-path> is required when --from-json is not set.")
-            extractWitJsonViaWasmTools(wasmToolsPath, path)
+            Decomposer.witJsonFromPath(path)
         }
 
         val resolve = WitResolve.parse(jsonAst)
@@ -148,34 +143,9 @@ class GenerateCommand : CliktCommand(name = "generate") {
     }
 
     companion object {
-        /** The WIT JSON of [path]: a `.json` file as is, otherwise from `wasm-tools component wit --json`. */
-        fun witJson(wasmToolsExecutable: String, path: Path): String =
-            if (path.toString().endsWith(".json")) Files.readString(path) else extractWitJsonViaWasmTools(wasmToolsExecutable, path)
-
-        fun extractWitJsonViaWasmTools(wasmToolsExecutable: String, targetPath: Path): String {
-            val process = ProcessBuilder(
-                wasmToolsExecutable,
-                "component",
-                "wit",
-                "--json",
-                targetPath.toAbsolutePath().toString(),
-            )
-                .redirectErrorStream(false)
-                .start()
-
-            val stderrFuture = java.util.concurrent.CompletableFuture.supplyAsync {
-                process.errorStream.bufferedReader().use { it.readText() }
-            }
-            val stdout = process.inputStream.bufferedReader().use { it.readText() }
-            val stderr = stderrFuture.join()
-            val exitCode = process.waitFor()
-            if (exitCode != 0) {
-                throw IllegalStateException(
-                    "wasm-tools exited with code $exitCode:\n$stderr",
-                )
-            }
-            return stdout
-        }
+        /** The WIT JSON of [path]: a `.json` file as is, otherwise parsed by the self-hosted [Decomposer]. */
+        fun witJson(path: Path): String =
+            if (path.toString().endsWith(".json")) Files.readString(path) else Decomposer.witJsonFromPath(path)
     }
 }
 

@@ -131,6 +131,6 @@ The full index is in **[docs/en/index.md](docs/en/index.md)**.
 
 Code and documentation original to this repository are licensed under the Apache License 2.0 (Copyright 2026 N. Shimizu). See [LICENSE](LICENSE) for the full text.
 
-Third-party licenses for the bundled `decomposer/dist/wasm2kt-decompose.wasm` are listed in `decomposer/dist/THIRD_PARTY_LICENSES.txt`. Files under `conformance/` are copies of external test suites and remain under their respective upstream licenses in each subdirectory.
+Third-party licenses for the self-hosted `decomposer` bundled into `:tooling` are listed in `decomposer/dist/THIRD_PARTY_LICENSES.txt`. Files under `conformance/` are copies of external test suites and remain under their respective upstream licenses in each subdirectory.
 
 `conformance/component-model/` retains the Apache License 2.0 `LICENSE` and `LICENSE-APACHE`. `conformance/core-wasm/spec/` contains only the test files from upstream `test/` (excluding `document/` and `papers/`) and is licensed under Apache License 2.0 per its `LICENSE` file.

@@ -1,3 +1,5 @@
+@file:OptIn(wasm2kt.runtime.canonical.InternalWasm2KtApi::class)
+
 package wasm2kt.tooling.aot
 
 import wasm2kt.tooling.ir.BinaryOp

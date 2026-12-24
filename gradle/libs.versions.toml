@@ -5,9 +5,6 @@ kotlinx-serialization = "1.13.0"
 clikt = "5.2.1"
 junit = "6.1.3"
 chicory = "1.7.5"
-# ASM 9.11+ hardcodes ComputeLimits(10MB, 100M ops) in ClassWriter, throwing LimitExceededException:
-# Too many operations in Chicory 1.7.5's Compiler.compileExtraClass on png-glitch-component.wasm.
-# AGP 9.5.1 also ships ASM 9.9.
 asm = "9.9.1"
 kotlinx-coroutines = "1.11.0"
 android-gradle-api = "9.5.1"
@@ -20,9 +17,7 @@ android-api-signature = "net.sf.androidscents.signature:android-api-level-26:8.0
 kotlinpoet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinpoet" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 clikt = { module = "com.github.ajalt.clikt:clikt", version.ref = "clikt" }
-chicory-wasi = { module = "com.dylibso.chicory:wasi", version.ref = "chicory" }
-chicory-compiler = { module = "com.dylibso.chicory:compiler", version.ref = "chicory" }
-chicory-build-time-compiler = { module = "com.dylibso.chicory:build-time-compiler", version.ref = "chicory" }
+# Binary-only Wasm parser used by ChicoryWasmAdapter (replacement tracked in Issue #328).
 chicory-wasm = { module = "com.dylibso.chicory:wasm", version.ref = "chicory" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }

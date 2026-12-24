@@ -1,0 +1,13 @@
+[package]
+name = "wasm2kt-decomposer-component"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-import wasm32-unknown-unknown WIT component wrapper for wasm2kt-decomposer"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm2kt-decomposer = { path = ".." }
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc", "std"] }

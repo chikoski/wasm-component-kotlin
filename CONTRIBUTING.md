@@ -33,7 +33,7 @@ For current project status and priorities see [docs/STATUS.md](docs/STATUS.md) (
 # See samples/android/README.md for running connectedAndroidTest on an emulator (ART)
 
 # After modifying decomposer (run both and commit the outputs)
-decomposer/build-wasm.sh                        # Rebuilds dist/wasm2kt-decompose.wasm (reproducible build)
+decomposer/build-wasm.sh                        # Rebuilds self-hosted dist/ artifacts (reproducible build)
 decomposer/regenerate-fixtures.sh               # Regenerates decomposed test fixtures under fixtures/decomposed/
 
 # Rust checks
@@ -54,7 +54,7 @@ cargo run --locked --manifest-path oracle/Cargo.toml  # Regenerate oracle/golden
 
 On the Kotlin side, Pitest is piloted on the pure synchronous classes in `:runtime-api`. Running `./gradlew :runtime-api:pitest` writes HTML and XML reports to `runtime-api/build/reports/pitest/`. It is not wired into `:runtime-api:check` and has no score threshold gate. Measurements and equivalent-mutant analysis are recorded in [docs/notes/kotlin-pitest-phase1-evaluation.md](docs/notes/kotlin-pitest-phase1-evaluation.md) (Japanese).
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) consists of 6 jobs: `jvm`, `decomposer`, `oracle`, `native`, `android`, and `emulator`. The `decomposer` job fails if the bundled `dist/wasm2kt-decompose.wasm` or decomposed test fixtures are stale. The `oracle` job re-runs the Rust oracle on PRs touching `oracle/` or `fixtures/` (and on scheduled runs) and verifies zero diff on `oracle/golden/`.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) consists of 6 jobs: `jvm`, `decomposer`, `oracle`, `native`, `android`, and `emulator`. The `decomposer` job fails if `decomposer/dist/` (`plan.json`, `wit.json`, `core0.wasm`, `THIRD_PARTY_LICENSES.txt`) or decomposed test fixtures are stale, and checks that `decomposer/dist/plan.json` has zero imports. The `oracle` job re-runs the Rust oracle on PRs touching `oracle/` or `fixtures/` (and on scheduled runs) and verifies zero diff on `oracle/golden/`.
 
 ## 3. Invariants (Design and Implementation Rules)
 

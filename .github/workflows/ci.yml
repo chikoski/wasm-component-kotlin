@@ -60,11 +60,15 @@ jobs:
       - name: Lint and test the decomposer
         working-directory: decomposer
         run: |
-          cargo clippy --locked --release --all-targets -- -D warnings
-          cargo test --locked --release
-      # The bundled wasm and shared decomposed test components are generated and committed;
-      # rebuild both and require that nothing changes. The wasm build is reproducible (see build-wasm.sh).
+          cargo clippy --locked --workspace --release --all-targets -- -D warnings
+          cargo test --locked --workspace --release
+      # The self-hosted decomposer artifacts (dist/plan.json, dist/wit.json, dist/core0.wasm,
+      # dist/THIRD_PARTY_LICENSES.txt) and shared decomposed test components are generated and
+      # committed; rebuild both and require that nothing changes. Componentization uses pure-Rust
+      # wit_component::ComponentEncoder so no external wasm-tools CLI is needed here.
       - run: decomposer/build-wasm.sh
+      - name: Verify zero imports in decomposer/dist/plan.json
+        run: python3 -c 'import json; p = json.load(open("decomposer/dist/plan.json")); bad_m = [m["imports"] for m in p["modules"] if m["imports"]]; assert not p["imports"] and not bad_m, (p["imports"], bad_m)'
       - run: decomposer/regenerate-fixtures.sh
       - name: Check for stale generated files
         run: |

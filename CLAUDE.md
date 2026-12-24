@@ -19,6 +19,7 @@ WebAssembly コンポーネントから Kotlin ホストバインディングを
 * `runtime-canonical`
 * `runtime-aot`
 * `runtime-wasi`
+* `aot-compiler`
 * `tooling`
 * `gradle-plugin`
 * `decomposer/`
@@ -34,9 +35,9 @@ WebAssembly コンポーネントから Kotlin ホストバインディングを
 
 ランタイム層である `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` は JVM 17 と Android API 26 互換を維持します。`runtime-api` は `ComponentBackend`、`WitHostImportDispatcher`、およびバイナリ値境界 `WitWriter` / `WitReader` を持ちます。`runtime-canonical` は共通 Canonical ABI と Async ABI 層です。`runtime-aot` は静的 AOT 実行時基盤、`runtime-wasi` は WASI 0.3 の純 JVM および Android 向けホスト実装です。
 
-ビルド時ツールである `tooling` はコンポーネント分解の `Decomposer`、自作 AOT コンパイラの `AotCoreCompiler` および `AotComponentCompiler`、配線生成の `AotComponentCodegen`、および一括実行の `AotComponentBuild` を提供します。`tooling` は Phase 4 完了まで `Decomposer.kt` と `ChicoryWasmAdapter.kt` のための Chicory ビルド時依存を保持します。`gradle-plugin` は `io.github.wasm2kt` プラグインです。
+ビルド時ツールである `aot-compiler` は `:ast`、`:generator`、および `Decomposer` に依存しないコア AOT コンパイラ層であり、`AotCoreCompiler`、`AotComponentCompiler`、IR、および `BuildPlan` を提供します。バイナリパーサー `chicory-wasm` のみ `ChicoryWasmAdapter.kt` に保持しており、置き換えは Issue #328 で追跡します。`tooling` はビルド時に `decomposer/dist/` を `:aot-compiler` の `emitLineNumbers = false` 設定で JVM バイトコードと直接結合 Kotlin バインディングへコンパイルして同梱します。`Decomposer` はこのセルフホスト版を実行し、外部 `wasm-tools` なしでコンポーネント分解とインメモリ `.wit` パースを行います。`gradle-plugin` は `io.github.wasm2kt` プラグインです。
 
-Rust 側の `decomposer/` は `rust-toolchain.toml` でツールチェーンを固定し、`dist/wasm2kt-decompose.wasm` を `tooling` のリソースとして同梱します。`oracle/` は Wasmtime 48 LTS に固定した独立の記録型オラクルです。`oracle/scenarios/` を入力として `oracle/golden/` を生成し、`RecordedWasmtimeOracleTest` から AOT の出力と比較します。
+Rust 側の `decomposer/` は `rust-toolchain.toml` でツールチェーンを固定し、共通ライブラリ、ネイティブ CLI、およびインポートを持たない `wasm32-unknown-unknown` 向け WIT コンポーネントのワークスペース構成です。`decomposer/build-wasm.sh` が純正 Rust の `ComponentEncoder` でコンポーネント化し、`dist/` 配下の `plan.json`、`wit.json`、`core0.wasm`、および `THIRD_PARTY_LICENSES.txt` を再現可能に出力します。`oracle/` は Wasmtime 48 LTS に固定した独立の記録型オラクルです。`oracle/scenarios/` を入力として `oracle/golden/` を生成し、`RecordedWasmtimeOracleTest` から AOT の出力と比較します。
 
 テスト補助の `test-support` は `plan.json` の型情報に沿って JSON とバイナリ形式を変換します。`integration-tests` は生成、コンパイル、AOT 実行、記録型オラクル比較、および適合テストを実行します。テストの作業ディレクトリはリポジトリルートです。`conformance/` は Component Model 公式テストスイート `component-model/`、Core Wasm 2.0 適合テスト `core-wasm/`、および既知の失敗一覧 `skip-aot.txt` を持ちます。`fixtures/` はテスト用の `.wasm` と `.wit` および `fixtures/decomposed/` の事前分解フィクスチャを共有します。`samples/android` と `samples/android-wasi-fs` はルートのラッパーでビルドする composite build です。
 
@@ -76,7 +77,7 @@ Gradle デーモンは `gradle/gradle-daemon-jvm.properties` の指定により 
 ## 守ること
 
 * `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android API 26 にない API も使わない。検査は `animalsnifferMain` で行う
-* `plan.json` の形式を変えるときは `decomposer/src/main.rs` の `PLAN_VERSION` と `PlanSchema.SUPPORTED_VERSION` を同時に上げ、`decomposer/build-wasm.sh` と `decomposer/regenerate-fixtures.sh` を実行する
+* `plan.json` の形式を変えるときは `decomposer/src/lib.rs` の `PLAN_VERSION` と `PlanSchema.SUPPORTED_VERSION` を同時に上げ、`decomposer/build-wasm.sh` と `decomposer/regenerate-fixtures.sh` を実行する
 * `gradle-plugin` では設定時に `tooling` のクラスや Kotlin Gradle Plugin の型を直接参照しない
 * `oracle/golden/**` の手編集は禁止する。更新は必ず Rust オラクルの再実行のみで行う
 * 同期コンポーネントの既定経路では `DirectCanonicalAbi` と静的直接結合を使用し、外部ライブラリと共有する `with` 指定済み interface および非同期コンポーネントでは `AotComponentBackend` と共有 `AsyncAbi` を使用する

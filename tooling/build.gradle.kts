@@ -1,40 +1,109 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-// Build-time tooling shared by the Gradle plugin: decompose components (running the bundled
-// wasm decomposer on Chicory), compile core modules to JVM bytecode, and generate Kotlin sources.
+// Build-time tooling shared by the Gradle plugin and CLI: decompose components and parse WIT
+// using the self-hosted AOT decomposer, compile core modules to JVM bytecode, and generate
+// Kotlin bindings.
 plugins {
     id("org.jetbrains.kotlin.jvm")
     `maven-publish`
 }
 
+val codegen = sourceSets.create("codegen")
+
+val selfHostedDecomposerDir = layout.buildDirectory.dir("generated/self-hosted-decomposer")
+val selfHostedKotlinDir = selfHostedDecomposerDir.map { it.dir("kotlin") }
+val selfHostedClassesDir = selfHostedDecomposerDir.map { it.dir("classes") }
+val selfHostedResourcesDir = selfHostedDecomposerDir.map { it.dir("resources") }
+
 dependencies {
+    val codegenApi = "codegenApi"
+    val codegenImplementation = "codegenImplementation"
+
+    codegenApi(project(":aot-compiler"))
+    codegenApi(project(":generator"))
+    codegenImplementation(project(":runtime-canonical"))
+    codegenImplementation(project(":runtime-aot"))
+    codegenImplementation(libs.kotlinpoet)
+
+    api(project(":aot-compiler"))
     api(project(":generator"))
     implementation(project(":runtime-canonical"))
     implementation(project(":runtime-aot"))
     implementation(libs.kotlinpoet)
-    implementation(libs.chicory.wasm)
-    implementation(libs.chicory.wasi)
-    implementation(libs.chicory.compiler)
-    implementation(libs.chicory.build.time.compiler)
-    implementation(libs.asm)
-    implementation(libs.asm.tree)
-    implementation(libs.asm.analysis)
-    implementation(libs.asm.util)
-    constraints {
-        val asmVersion = libs.versions.asm.get()
-        for (module in listOf(libs.asm, libs.asm.tree, libs.asm.analysis, libs.asm.util)) {
-            implementation(module) {
-                version { strictly(asmVersion) }
-                because("ASM 9.11+ hardcodes ComputeLimits in ClassWriter, which fails in Chicory 1.7.5 on large modules")
-            }
-        }
-    }
+    implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(project(":runtime-wasi"))
+    testImplementation(libs.asm)
+    testImplementation(libs.asm.tree)
     testImplementation(kotlin("test"))
     testImplementation(kotlin("compiler-embeddable"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+// Compile decomposer/dist/ (plan.json, wit.json, core0.wasm) into JVM bytecode + direct-wired
+// Kotlin bindings at build time using :aot-compiler with emitLineNumbers = false.
+val generateSelfHostedDecomposer = tasks.register<JavaExec>("generateSelfHostedDecomposer") {
+    description = "Compiles decomposer/dist/ into self-hosted JVM classes, resources, and Kotlin bindings."
+    group = "build"
+    val distDir = rootProject.layout.projectDirectory.dir("decomposer/dist")
+    inputs.files(
+        distDir.file("plan.json"),
+        distDir.file("wit.json"),
+        distDir.file("core0.wasm"),
+    )
+    outputs.dir(selfHostedKotlinDir)
+    outputs.dir(selfHostedClassesDir)
+    outputs.dir(selfHostedResourcesDir)
+
+    classpath = codegen.runtimeClasspath
+    mainClass.set("wasm2kt.tooling.selfhost.SelfHostDecomposerDriver")
+    args(
+        distDir.asFile.absolutePath,
+        selfHostedKotlinDir.get().asFile.absolutePath,
+        selfHostedClassesDir.get().asFile.absolutePath,
+        selfHostedResourcesDir.get().asFile.absolutePath,
+    )
+}
+
+sourceSets.main {
+    compileClasspath += codegen.output + files(selfHostedClassesDir)
+    runtimeClasspath += codegen.output + files(selfHostedClassesDir)
+    kotlin.srcDir(selfHostedKotlinDir)
+    resources.srcDir(selfHostedResourcesDir)
+}
+
+sourceSets.test {
+    compileClasspath += codegen.output + files(selfHostedClassesDir)
+    runtimeClasspath += codegen.output + files(selfHostedClassesDir)
+}
+
+tasks.named("compileKotlin") {
+    dependsOn(generateSelfHostedDecomposer)
+}
+
+tasks.processResources {
+    dependsOn(generateSelfHostedDecomposer)
+    from(rootProject.file("decomposer/dist/THIRD_PARTY_LICENSES.txt")) {
+        into("wasm2kt/tooling")
+    }
+}
+
+tasks.named<Jar>("jar") {
+    dependsOn(generateSelfHostedDecomposer)
+    from(codegen.output) {
+        exclude("wasm2kt/tooling/selfhost/**")
+    }
+    from(selfHostedClassesDir)
+}
+
+tasks.matching { it.name == "sourcesJar" }.configureEach {
+    dependsOn(generateSelfHostedDecomposer)
+    if (this is Jar) {
+        from(codegen.allSource) {
+            exclude("wasm2kt/tooling/selfhost/**")
+        }
+    }
 }
 
 kotlin {
@@ -47,17 +116,6 @@ kotlin {
 java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
-}
-
-// The decomposer ships as WebAssembly (built by decomposer/build-wasm.sh) alongside its
-// third-party license notices for redistribution inside the tooling JAR.
-tasks.processResources {
-    from(rootProject.file("decomposer/dist/wasm2kt-decompose.wasm")) {
-        into("wasm2kt/tooling")
-    }
-    from(rootProject.file("decomposer/dist/THIRD_PARTY_LICENSES.txt")) {
-        into("wasm2kt/tooling")
-    }
 }
 
 tasks.test {

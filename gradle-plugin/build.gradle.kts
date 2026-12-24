@@ -86,6 +86,7 @@ val functionalTestTask = tasks.register<Test>("functionalTest") {
         ":runtime-canonical:publishAllPublicationsToTestRepository",
         ":runtime-aot:publishAllPublicationsToTestRepository",
         ":runtime-wasi:publishAllPublicationsToTestRepository",
+        ":aot-compiler:publishAllPublicationsToTestRepository",
         ":tooling:publishAllPublicationsToTestRepository",
         ":gradle-plugin:publishAllPublicationsToTestRepository",
     )

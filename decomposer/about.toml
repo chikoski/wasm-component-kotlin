@@ -1,14 +1,16 @@
-# Offline license gathering configuration for decomposer/dist/wasm2kt-decompose.wasm.
+# Offline license gathering configuration for decomposer/dist/core0.wasm.
 #
 # Run via decomposer/generate-licenses.sh (invoked by decomposer/build-wasm.sh), which passes
 # `--frozen --fail` to `cargo-about` so no network calls (including remote git fetches) are made.
 #
 # NOTE: cargo-about's `ignore-build-dependencies` ignores `build.rs` dependencies, while Cargo
 # classifies proc-macro crates as normal dependencies. decomposer/generate-licenses.sh filters
-# cargo-about's JSON output against `cargo tree --locked --target wasm32-wasip1 -e normal,no-proc-macro`
-# so only third-party crates linked into the wasm32-wasip1 binary appear in THIRD_PARTY_LICENSES.txt.
+# cargo-about's JSON output against
+# `cargo tree -p wasm2kt-decomposer-component --locked --target wasm32-unknown-unknown -e normal,no-proc-macro`
+# so only third-party crates linked into the wasm32-unknown-unknown component appear in
+# THIRD_PARTY_LICENSES.txt.
 
-targets = ["wasm32-wasip1"]
+targets = ["wasm32-unknown-unknown"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 

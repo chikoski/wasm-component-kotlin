@@ -1,0 +1,188 @@
+{
+  "worlds": [
+    {
+      "name": "root",
+      "imports": {
+        "core-module": {
+          "type": 1
+        },
+        "decomposed": {
+          "type": 4
+        },
+        "wit-file": {
+          "type": 5
+        }
+      },
+      "exports": {
+        "decompose": {
+          "function": {
+            "name": "decompose",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "component",
+                "type": 0
+              }
+            ],
+            "result": 6
+          }
+        },
+        "parse-wit-file": {
+          "function": {
+            "name": "parse-wit-file",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "file",
+                "type": 5
+              }
+            ],
+            "result": 7
+          }
+        },
+        "parse-wit-dir": {
+          "function": {
+            "name": "parse-wit-dir",
+            "kind": "freestanding",
+            "params": [
+              {
+                "name": "files",
+                "type": 8
+              }
+            ],
+            "result": 7
+          }
+        }
+      },
+      "package": 0
+    }
+  ],
+  "interfaces": [],
+  "types": [
+    {
+      "name": null,
+      "kind": {
+        "list": "u8"
+      },
+      "owner": null
+    },
+    {
+      "name": "core-module",
+      "kind": {
+        "record": {
+          "fields": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "bytes",
+              "type": 0
+            }
+          ]
+        }
+      },
+      "owner": {
+        "world": 0
+      }
+    },
+    {
+      "name": null,
+      "kind": {
+        "option": "string"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "list": 1
+      },
+      "owner": null
+    },
+    {
+      "name": "decomposed",
+      "kind": {
+        "record": {
+          "fields": [
+            {
+              "name": "plan-json",
+              "type": "string"
+            },
+            {
+              "name": "wit-json",
+              "type": 2
+            },
+            {
+              "name": "wit-error",
+              "type": 2
+            },
+            {
+              "name": "modules",
+              "type": 3
+            }
+          ]
+        }
+      },
+      "owner": {
+        "world": 0
+      }
+    },
+    {
+      "name": "wit-file",
+      "kind": {
+        "record": {
+          "fields": [
+            {
+              "name": "path",
+              "type": "string"
+            },
+            {
+              "name": "contents",
+              "type": 0
+            }
+          ]
+        }
+      },
+      "owner": {
+        "world": 0
+      }
+    },
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": 4,
+          "err": "string"
+        }
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": "string",
+          "err": "string"
+        }
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "list": 5
+      },
+      "owner": null
+    }
+  ],
+  "packages": [
+    {
+      "name": "root:component",
+      "interfaces": {},
+      "worlds": {
+        "root": 0
+      }
+    }
+  ]
+}

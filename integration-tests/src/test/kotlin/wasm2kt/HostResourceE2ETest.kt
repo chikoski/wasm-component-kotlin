@@ -17,10 +17,6 @@ import kotlin.test.assertEquals
  * The fixture is built from fixtures/src/host-res.
  */
 class HostResourceE2ETest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val pkg = "com.example.hostres"
 
     private val harness = """
@@ -145,7 +141,7 @@ class HostResourceE2ETest {
 
     private fun compile(tempDir: Path): ClassLoader {
         val wit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/host-res.wit")).toURI())
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", pkg, wit.toString()))
+        GenerateCommand().parse(listOf("-o", tempDir.toString(), "-p", pkg, wit.toString()))
         val pkgDir = tempDir.resolve(pkg.replace('.', '/'))
         Files.writeString(pkgDir.resolve("Harness.kt"), harness)
         val classes = tempDir.resolve("classes")

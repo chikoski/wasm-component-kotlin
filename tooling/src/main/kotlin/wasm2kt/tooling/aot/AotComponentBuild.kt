@@ -17,7 +17,7 @@ object AotComponentBuild {
 
     /** Package holding a component's compiled core modules, kept apart per component. */
     fun internalPackage(packageName: String, componentName: String): String =
-        "$packageName.wasm2kt." + componentName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        AotComponentCodegen.internalPackage(packageName, componentName)
 
     fun run(
         component: Path,

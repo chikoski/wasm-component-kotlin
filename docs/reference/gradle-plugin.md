@@ -82,7 +82,7 @@ wasm2kt {
 
 | タスク名 | 型 | 内容 |
 | :--- | :--- | :--- |
-| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | 同梱の `wasm2kt-decompose.wasm` で `.wasm` を `core*.wasm`・`plan.json`・`wit.json` に分解します |
+| `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | セルフホスト版 `Decomposer` で `.wasm` を `core*.wasm`・`plan.json`・`wit.json` に分解します |
 | `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | 分解結果を選択バックエンドに対して検証し、未対応機能を検査します |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | 選択バックエンドに応じて Chicory AOT または自前 AOT コンパイラで JVM バイトコードを生成し、jar を出力します |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Kotlin バインディングとバックエンドに応じた `<Name>Component` 静的配線を生成します |

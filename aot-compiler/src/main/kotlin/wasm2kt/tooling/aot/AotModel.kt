@@ -130,7 +130,8 @@ class CompiledAotModule(
     val instanceBinaryName: String get() = instanceInternalName.replace('/', '.')
 }
 
-internal object AotNames {
+@InternalWasm2KtApi
+object AotNames {
     const val RUNTIME_PACKAGE = "wasm2kt/runtime/aot"
     const val LINEAR_MEMORY_INTERNAL = "$RUNTIME_PACKAGE/LinearMemory"
     const val LINEAR_MEMORY_DESC = "L$LINEAR_MEMORY_INTERNAL;"

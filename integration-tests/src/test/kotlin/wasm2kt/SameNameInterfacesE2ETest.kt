@@ -22,10 +22,6 @@ import kotlin.test.assertTrue
  * The fixture is built from fixtures/src/same-name.
  */
 class SameNameInterfacesE2ETest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val pkg = "com.example.samename"
 
     private val harness = """
@@ -87,7 +83,7 @@ import wasm2kt.runtime.WitWriter
 
     private fun compile(tempDir: Path): ClassLoader {
         val wit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wit")).toURI())
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", pkg, wit.toString()))
+        GenerateCommand().parse(listOf("-o", tempDir.toString(), "-p", pkg, wit.toString()))
         val pkgDir = tempDir.resolve(pkg.replace('.', '/'))
         // One package per interface and direction (ADR-0011).
         for (file in listOf("example/http/types/Types.kt", "example/fs/types/Types.kt", "exports/example/http/types/Types.kt", "exports/example/fs/types/Types.kt")) {

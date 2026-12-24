@@ -624,18 +624,19 @@ internal class DirectAotComponentEmitter(
             body.endControlFlow()
         }
 
+        val postReturn = opt.postReturn
         if (resultVar != null) {
             val liftedExpr = emitLiftExportResults(body, exp, binding, coreRetVar, liftCtx)
-            if (opt.postReturn != null) {
+            if (postReturn != null) {
                 val liftedVar = fresh("lifted")
                 body.add("val %L = ", liftedVar).add(liftedExpr).add("\n")
-                emitPostReturnCall(body, opt.postReturn, coreRetVar)
+                emitPostReturnCall(body, postReturn, coreRetVar)
                 body.addStatement("%L", liftedVar)
             } else {
                 body.add(liftedExpr).add("\n")
             }
-        } else if (opt.postReturn != null) {
-            emitPostReturnCall(body, opt.postReturn, coreRetVar)
+        } else if (postReturn != null) {
+            emitPostReturnCall(body, postReturn, coreRetVar)
         }
 
         body.endControlFlow()

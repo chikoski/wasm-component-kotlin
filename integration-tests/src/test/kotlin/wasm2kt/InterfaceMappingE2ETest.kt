@@ -9,6 +9,7 @@ import wasm2kt.cli.GenerateCommand
 import wasm2kt.generator.InterfaceManifest
 import wasm2kt.generator.WitToKotlinPoetConverter
 import wasm2kt.runtime.ComponentBackendFactory
+import wasm2kt.tooling.Decomposer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -22,10 +23,6 @@ import kotlin.test.assertTrue
  * implementation compiled with the library is passed to `imports(...)` as is. Runs on both backends.
  */
 class InterfaceMappingE2ETest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val libPkg = "com.example.hostlib"
     private val appPkg = "com.example.app"
 
@@ -64,6 +61,7 @@ class InterfaceMappingE2ETest {
 
         import java.nio.file.Path
         import wasm2kt.runtime.ComponentBackendFactory
+import wasm2kt.tooling.Decomposer
         import $libPkg.LibraryFsTypes
         import $libPkg.LibraryHttpTypes
         import $appPkg.exports.example.fs.types.ErrorCode as GuestFsErrorCode
@@ -104,7 +102,7 @@ class InterfaceMappingE2ETest {
         val src = tempDir.resolve("lib-src")
         val classes = tempDir.resolve("lib-classes")
         GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "--interfaces-only", "-o", src.toString(), "--resources-output", classes.toString(), "-p", libPkg, sameNameWit.toString()),
+            listOf("--interfaces-only", "-o", src.toString(), "--resources-output", classes.toString(), "-p", libPkg, sameNameWit.toString()),
         )
         val libDir = src.resolve(libPkg.replace('.', '/'))
         assertTrue(Files.exists(libDir.resolve("example/http/types/Types.kt")))
@@ -119,7 +117,7 @@ class InterfaceMappingE2ETest {
 
     private fun buildApp(tempDir: Path, library: Path, extraArgs: List<String>): ClassLoader {
         val src = tempDir.resolve("app-src")
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", src.toString(), "-p", appPkg) + extraArgs + sameNameWit.toString())
+        GenerateCommand().parse(listOf("-o", src.toString(), "-p", appPkg) + extraArgs + sameNameWit.toString())
         val appDir = src.resolve(appPkg.replace('.', '/'))
         assertFalse(Files.exists(appDir.resolve("example")), "mapped interfaces must not be generated again")
         assertTrue(Files.exists(appDir.resolve("exports/example/http/types/Types.kt")), "exports are always generated")
@@ -171,7 +169,7 @@ class InterfaceMappingE2ETest {
     private fun resolve(tempDir: Path, wit: String): WitResolve {
         val witFile = tempDir.resolve("input-${wit.hashCode()}.wit")
         Files.writeString(witFile, wit.trimIndent())
-        return WitResolve.parse(GenerateCommand.extractWitJsonViaWasmTools(wasmToolsBin, witFile))
+        return WitResolve.parse(Decomposer.parseWitFile(witFile))
     }
 
     /** `b` uses a type of `a`, and has an alias that names the generation's own `WitResult`. */

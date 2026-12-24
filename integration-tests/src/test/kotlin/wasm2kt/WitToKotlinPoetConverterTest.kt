@@ -13,21 +13,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class WitToKotlinPoetConverterTest {
-    private val wasmToolsBin: String = resolveWasmToolsBinary()
-
-    private fun resolveWasmToolsBinary(): String {
-        System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }?.let { return it }
-        val homeCargo = Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools")
-        if (Files.isExecutable(homeCargo)) return homeCargo.toString()
-        val pathEnv = System.getenv("PATH").orEmpty()
-        for (dir in pathEnv.split(java.io.File.pathSeparator)) {
-            if (dir.isBlank()) continue
-            val candidate = Paths.get(dir, "wasm-tools")
-            if (Files.isExecutable(candidate)) return candidate.toString()
-        }
-        return "wasm-tools"
-    }
-
     private fun loadFixture(name: String): String =
         requireNotNull(javaClass.getResourceAsStream("/fixtures/$name")) {
             "Fixture not found: $name"
@@ -333,8 +318,6 @@ class WitToKotlinPoetConverterTest {
 
             GenerateCommand().parse(
                 listOf(
-                    "--wasm-tools-path",
-                    wasmToolsBin,
                     "-o",
                     exOutDir.toString(),
                     "-p",
@@ -514,8 +497,6 @@ class WitToKotlinPoetConverterTest {
 
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
                 "-o",
                 tempDir.toString(),
                 "-p",
@@ -567,8 +548,6 @@ class WitToKotlinPoetConverterTest {
         val selectedOutDir = tempDir.resolve("selected")
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
                 "--world",
                 "alpha",
                 "-o",
@@ -584,7 +563,7 @@ class WitToKotlinPoetConverterTest {
         // Without --world, several worlds cannot share the package's top level (ADR-0012).
         val noWorld = runCatching {
             GenerateCommand().parse(
-                listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.resolve("all").toString(), "-p", "com.example.multi", multiWitFile.toString()),
+                listOf("-o", tempDir.resolve("all").toString(), "-p", "com.example.multi", multiWitFile.toString()),
             )
         }.exceptionOrNull()
         assertTrue(noWorld?.message.orEmpty().contains("--world"), "several worlds need --world, got: $noWorld")
@@ -603,8 +582,6 @@ class WitToKotlinPoetConverterTest {
         val standaloneOutDir = tempDir.resolve("standalone")
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
                 "-o",
                 standaloneOutDir.toString(),
                 "-p",
@@ -651,8 +628,6 @@ class WitToKotlinPoetConverterTest {
 
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
                 "-o",
                 tempDir.toString(),
                 "-p",
@@ -715,8 +690,6 @@ class WitToKotlinPoetConverterTest {
 
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path",
-                wasmToolsBin,
                 "-o",
                 tempDir.toString(),
                 "-p",
@@ -788,7 +761,7 @@ class WitToKotlinPoetConverterTest {
     fun `generated WitSupport does not import java lang foreign and serializes session access`(@TempDir tempDir: Path) {
         val witPath = Paths.get(requireNotNull(javaClass.getResource("/fixtures/counter.wit")).toURI())
         GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", "com.example.android", witPath.toString()),
+            listOf("-o", tempDir.toString(), "-p", "com.example.android", witPath.toString()),
         )
         val support = Files.readString(tempDir.resolve("com/example/android/WitSupport.kt"))
 
@@ -829,7 +802,7 @@ class WitToKotlinPoetConverterTest {
         val witFile = tempDir.resolve("host_res.wit")
         Files.writeString(witFile, witText)
         GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", "com.example.hostres", witFile.toString()),
+            listOf("-o", tempDir.toString(), "-p", "com.example.hostres", witFile.toString()),
         )
         val pkgDir = tempDir.resolve("com/example/hostres")
         val worldFile = pkgDir.resolve("HostResWorld.kt")
@@ -937,7 +910,7 @@ class WitToKotlinPoetConverterTest {
         val witFile = tempDir.resolve("collision2.wit")
         Files.writeString(witFile, witText)
         GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "-o", tempDir.toString(), "-p", "com.example.collision2", witFile.toString()),
+            listOf("-o", tempDir.toString(), "-p", "com.example.collision2", witFile.toString()),
         )
         // Names no longer depend on other interfaces: alpha's config stays Config, gamma's alpha-config is AlphaConfig.
         val exportsDir = tempDir.resolve("com/example/collision2/exports/example/collision2")
@@ -1014,7 +987,6 @@ class WitToKotlinPoetConverterTest {
         Files.writeString(witFile, witText)
         GenerateCommand().parse(
             listOf(
-                "--wasm-tools-path", wasmToolsBin,
                 "-o", tempDir.toString(),
                 "-p", "com.example.edgecase",
                 witFile.toString(),
