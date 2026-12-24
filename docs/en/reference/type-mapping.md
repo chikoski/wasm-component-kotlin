@@ -10,7 +10,7 @@ Design rationale is recorded in [ADR-0006](../../adr/0006-type-mapping.md), [ADR
 | WIT | Kotlin |
 | :--- | :--- |
 | `world foo` / `world foo-world` | Top-level `Session`, `withSession`, `openSession`, `imports(...)`, and world functions/types in the configured package. File name is `FooWorld.kt` (`World` is not duplicated if already present). One world per generation ([ADR-0012](../../adr/0012-world-at-package-top-level.md), Japanese) |
-| Imported `interface ns:pkg/iface` | Types in `<base>.<ns>.<pkg>.<iface>`, host-implemented `interface Iface`, and `fun Linker.add(impl: Iface)` ([ADR-0011](../../adr/0011-qualified-interface-keys.md), Japanese) |
+| Imported `interface ns:pkg/iface` | Types in `<base>.<ns>.<pkg>.<iface>` and host-implemented `interface Iface`. Async components, standalone CLI generation, and `--interfaces-only` libraries also generate `fun Linker.add(impl: Iface)` ([ADR-0011](../../adr/0011-qualified-interface-keys.md), Japanese) |
 | Exported `interface ns:pkg/iface` | Types in `<base>.exports.<ns>.<pkg>.<iface>` and top-level functions taking context parameter `IfaceExports` |
 | Package name segments | Lowercase with `-` converted to `_` (`outgoing-handler` → `outgoing_handler`). Kotlin keywords get a trailing `_` (`object` → `object_`) |
 | `bool` / `s8`–`s64` / `u8`–`u64` / `f32` / `f64` | `Boolean` / `Byte`–`Long` / `UByte`–`ULong` / `Float` / `Double` |
@@ -26,7 +26,7 @@ Design rationale is recorded in [ADR-0006](../../adr/0006-type-mapping.md), [ADR
 | `record` / `variant` / `enum` / `flags` | `data class` / `sealed interface` / `enum class` / `@JvmInline value class` |
 | `resource` (component-exported) | `AutoCloseable` class (host holds a handle) |
 | `resource` (component-imported; world-level or imported interface) | Host-implemented `interface` (`WitHostResource`). Constructors and statics are members of the enclosing interface (or `Imports`) |
-| `async func` (export) | `suspend fun` (pure JVM backends). Suspends until the component returns without tying up the caller thread. Concurrent calls to the same session proceed in parallel; cancelling the coroutine cancels the component task ([ADR-0019](../../adr/0019-suspending-async-boundary.md), Japanese) |
+| `async func` (export) | `suspend fun` (AOT runtime). Suspends until the component returns without tying up the caller thread. Concurrent calls to the same session proceed in parallel; cancelling the coroutine cancels the component task ([ADR-0019](../../adr/0019-suspending-async-boundary.md), Japanese) |
 | `async func` (import) | Host-implemented `suspend fun`. Other component tasks keep running while suspended; subtask cancellation cancels the coroutine. Wrap blocking APIs in `withContext(Dispatchers.IO)`. Throwing becomes a trap |
 | `future<T>` | `kotlinx.coroutines.Deferred<T>`. Returned futures read when `await()`ed; passed futures are `await()`ed when read by the component |
 | `stream<T>` | `kotlinx.coroutines.flow.Flow<T>` (`stream<u8>` is `Flow<ByteArray>`). Returned streams can be collected once, suspend while waiting for data, and propagate drop if stopped early. Passed streams are collected at the guest's reading pace |
@@ -43,6 +43,8 @@ A WIT `world` is generated at the **top level** of the target package (`-p` / `p
 The file is named `<WorldName>World.kt` (`World` is not appended if the name already ends with `World`).
 Because everything is placed at package top level, each invocation generates one world. If a WIT file defines multiple worlds, select one with `--world` (or `world.set(...)` in the Gradle plugin) and generate each world into its own package.
 
+Below is the generated world structure for a default synchronous AOT component:
+
 ```kotlin
 package com.example.calc
 
@@ -52,22 +54,24 @@ interface Imports {
 }
 
 /** Requires every import used by the world as a mandatory parameter */
-fun imports(world: () -> Imports): ImportsFactory = ...
+fun imports(world: () -> Imports): AotImports = ...
 
 /** Also implements marker interfaces for exported interfaces (e.g., CountersExports) */
-class Session internal constructor(runtimeSession: ComponentSession) : WitSession(runtimeSession), CountersExports
+abstract class Session internal constructor() : AutoCloseable, CountersExports
 
-fun openSession(wasmPath: Path, imports: ImportsFactory): Session = ...
+fun openSession(component: AotComponentFactory<AotImports, Session>, imports: AotImports): Session = ...
 
 inline fun <R> withSession(
-    wasmPath: Path,
-    imports: ImportsFactory,
+    component: AotComponentFactory<AotImports, Session>,
+    imports: AotImports,
     block: context(Session) () -> R,
-): R = openSession(wasmPath, imports).use { session -> context(session) { block() } }
+): R = openSession(component, imports).use { session -> context(session) { block() } }
 
 context(session: Session)
 fun add(a: Int, b: Int): Int = ...
 ```
+
+For asynchronous components and standalone CLI generation, `imports(...)` returns `ImportsFactory`, `Session` extends `WitSession(runtimeSession)`, and `openSession`, `withSession`, and `withSessionBlocking` take `ComponentBackendFactory` as the first argument (plus `Path` / `ByteArray` overloads for CLI-generated mocks) and `ImportsFactory` as the second.
 
 When using two components in the same file, `withSession` names collide; alias them with `import ... as` or qualify them with the package name.
 
@@ -76,7 +80,7 @@ When using two components in the same file, `withSession` names collide; alias t
 * **`withSession`**: Automatically supplies `context(session: Session)` inside the block and calls `close()` on exit.
 * **`openSession`**: For long-lived sessions, obtain `val session = openSession(...)`, invoke functions inside `context(session) { func() }`, and call `session.close()` when finished.
 
-If a world has no host imports, `imports` defaults to `ImportsFactory.EMPTY`, so the second argument can be omitted (`withSession(component) { ... }`).
+If a world has no host imports, the second parameter `imports` on `withSession`, `withSessionBlocking`, and `openSession` defaults to `AotImports.EMPTY` for synchronous AOT components and `ImportsFactory.EMPTY` for asynchronous components or standalone CLI bindings, so the second argument can be omitted (`withSession(component) { ... }`).
 
 ### 1.2 Interfaces and Package Layout ([ADR-0011](../../adr/0011-qualified-interface-keys.md), Japanese)
 
@@ -85,7 +89,7 @@ Interfaces map directly from WIT's `namespace:package/interface` into Kotlin pac
 ```text
 <base>/
   CalculatorWorld.kt                         world (Session, withSession, imports(...), world functions and types)
-  WitSupport.kt                              shared helpers (WitOption, WitResult, WitSession, etc.)
+  WitSupport.kt                              shared helpers (WitOption, WitResult, CodePoint, etc.; plus WitSession for async/CLI bindings)
   example/calc/types/Types.kt                types and host-implemented interface for imported example:calc/types
   exports/example/calc/counters/Counters.kt  types, CountersExports marker, and top-level functions for exported example:calc/counters
 ```

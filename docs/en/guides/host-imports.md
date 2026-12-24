@@ -37,25 +37,45 @@ withSession(RoundtripComponent, hostImports) {
 
 Each lambda is invoked every time a session opens, so stateful implementations do not leak state across sessions. To share an instance across sessions, return the same object from the lambda.
 
-## 2. Building a `Linker` Directly
+For synchronous AOT components, `imports(...)` returns `AotImports` and local host imports are invoked directly without going through `Linker`. For asynchronous components and standalone CLI generation, `imports(...)` returns `ImportsFactory`. In both cases, passing per-interface factory lambdas to `imports(...)` and supplying the result to `withSession`, `withSessionBlocking`, or `openSession` is the standard, portable call pattern.
 
-Under the hood, `imports(...)` calls the generated `fun Linker.add(impl)` extension per interface, registering implementations in `Linker` under fully qualified keys (such as `wasi:http/types@0.2.0#handle`).
-You can also assemble a `Linker` directly and pass it to `withSession` / `openSession` to share common registrations.
+## 2. Role and Direct Usage of `Linker` and `ImportsFactory`
+
+`Linker` dispatches host imports by fully qualified key over the binary wire format, and `ImportsFactory` supplies a `Linker` when a session opens (typically creating a fresh `Linker` per session).
+
+Synchronous AOT components—those that do not use async features such as `async func`, `stream`, `future`, or `error-context`—never generate `fun Linker.add` for local imports, even when combined with `with` or `:runtime-wasi`. Their `withSession`, `withSessionBlocking`, and `openSession` accept only `AotImports`, so a `Linker` cannot be passed directly to a synchronous component. Conversely, components that use `stream`, `future`, or `error-context` (even without any `async func`) take the asynchronous path (`AotComponentBackend`, `ImportsFactory`, and `Linker`).
+
+`Linker` and `ImportsFactory` are used in three main scenarios:
+
+* Registering and sharing host imports for asynchronous components and standalone CLI bindings
+* Composing and overriding precompiled external library (`with` / `--interfaces-only`) and WASI 0.3 implementations
+* Invoking host import handlers directly via `Linker.call` in unit tests and in-memory mocks
+
+For asynchronous components and full world bindings generated via `wasm2kt generate` (without `--interfaces-only`), each imported interface and any world-level `Imports` interface generates `fun Linker.add(impl)`, and `withSession`, `withSessionBlocking`, and `openSession` accept an `ImportsFactory` or `Linker` directly. (With `--interfaces-only`, only interface types, `fun Linker.add`, and the manifest are generated, without `withSession` or `openSession`.) Wrap `Linker` creation in `ImportsFactory` when each session needs isolated state:
 
 ```kotlin
-import com.example.roundtrip.example.roundtrip.env_provider.add
+import com.example.asyncapp.AsyncAppComponent
+import com.example.asyncapp.example.async_app.logger.add
+import com.example.asyncapp.withSession
+import wasm2kt.runtime.ImportsFactory
 import wasm2kt.runtime.Linker
 
-val linker = Linker().apply {
-    add(MyEnvProvider())
+val hostImports = ImportsFactory {
+    Linker().apply {
+        add(MyLogger())
+    }
 }
 
-withSession(RoundtripComponent, linker) {
+withSession(AsyncAppComponent, hostImports) {
     // ...
 }
 ```
 
-When passing a `Linker` directly, missing required keys are checked when the session opens and throw `IllegalArgumentException`.
+`Linker` itself implements `ImportsFactory` by returning `this`, so passing a `Linker` directly shares its handlers across every session opened with it. Complete all registrations before opening a session; do not mutate a `Linker` while a session is using it. When passing a `Linker` or `ImportsFactory` directly, missing required keys are checked when the session opens and throw `IllegalArgumentException`.
+
+When a synchronous component uses mapped external libraries via `with` or `:runtime-wasi`, pass the `ImportsFactory` (such as `wasi03Imports { ... }`) to the generated `imports(base = ...)` overload instead of passing a `Linker` directly to `withSession`. Local imports remain checked at compile time, while missing mapped keys in `base` throw `IllegalArgumentException` when the session opens. See sections 4 and 5 for details.
+
+There is a release-size trade-off: synchronous AOT components without `with` emit no references to `Linker` or the binary wire layer, allowing R8 to strip them, whereas components using `with` mappings or async features retain `Linker` and the binary wire layer in release builds.
 
 ## 3. Host-Defined Resources (Imported Resources)
 
@@ -123,7 +143,7 @@ withSession(component, hostImports) {
 ## 4. Sharing Interfaces from Existing Packages (`with`)
 
 When multiple components import the same WIT interface (such as `wasi:cli` or a shared types interface), separate Kotlin types are generated inside each component's package by default.
-Using `with` maps an imported interface to an existing package so multiple components share the same types and `Linker.add` implementations ([ADR-0014](../../adr/0014-interface-mappings.md), Japanese).
+Using `with` maps an imported interface to an existing package so multiple components share the same precompiled types and `Linker.add` implementations ([ADR-0014](../../adr/0014-interface-mappings.md), Japanese). Even in synchronous AOT components, mapped external library boundaries connect into `Linker` via `AotMappedImportBridge`.
 
 ### Sharing via the Gradle Plugin
 
@@ -158,7 +178,7 @@ Use `--interfaces-only` to generate a shared interface library, and pass `--libr
 
 ## 5. Using the WASI 0.3 Host Implementation
 
-On the pure-JVM backends, the `runtime-wasi` module provides standard WASI 0.3 host implementations for 4 packages:
+On the AOT runtime, the `runtime-wasi` module provides standard WASI 0.3 host implementations for 4 packages:
 
 * `wasi:random`
 * `wasi:clocks`
@@ -213,4 +233,4 @@ withSession(AppComponent, appImports) {
 }
 ```
 
-To restrict which WASI packages are exposed, set `includeRandom`, `includeClocks`, `includeCli`, or `includeFilesystem` to `false` (all default to `true`). Setting `includeFilesystem` to `false` forbids configuring `mounts`. `wasi:http` and `wasi:sockets` are tracked as P2.
+To restrict which WASI packages are exposed, set `includeRandom`, `includeClocks`, `includeCli`, or `includeFilesystem` to `false` (all default to `true`). Setting `includeFilesystem` to `false` forbids configuring `mounts`. Note that `wasi03Imports` still instantiates filesystem helper classes inside its builder even when `includeFilesystem` is `false`, so R8 cannot strip `WasiFilesystem` classes; if your component does not import `wasi:filesystem` and APK size matters, register only the packages you need (such as `Linker.addWasiRandom` or `Linker.addWasiClocks`) inside an `ImportsFactory`. `wasi:http` and `wasi:sockets` are tracked as P2.
