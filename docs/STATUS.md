@@ -130,6 +130,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* ADR-0027 承認と Phase 0 自己ホスト `decomposer` PoC 検証
 * Component Model の `map<K, V>` 型のエンドツーエンド対応と `plan.json` v6 化
 * Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較と ART・Host JVM・R8 計測の文書化
 * `:runtime-api` への Pitest 試験導入とフェーズ 1 の実測および境界テスト補強
@@ -159,6 +160,8 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づく Phase 0 技術検証を完了しました。`decompose` 単体の `wasm32-unknown-unknown` WIT コンポーネントを自作 AOT コンパイラで事前変換しました。import は `0` 件、`verifyAll` エラーは `0` 件、`interpretedFunctions` は `0` 件です。全 `33` 件のフィクスチャと自身を加えた `34` 件で Chicory 版 `Decomposer` とバイト単位で一致しました。2 回実行の決定性、4 スレッド並列実行、および `512 KiB` スタックも通過しています。別 JVM 初回起動は `heavy.wasm` が `1,364.82 ms` から `121.35 ms`、`poc-decomposer.wasm` が `1,412.09 ms` から `182.97 ms` に短くなりました。ウォーム中央値比は `0.42` から `0.64` です。`emitLineNumbers = false` では圧縮後サイズの差分が `+492,454` バイトとなり、既定の `512 MB` ヒープでもコア Wasm の変換と検証が完了します。一方で、同じ `512 MB` ヒープ上で既定設定の `AotComponentCompiler.compile` を続けて呼ぶと `OutOfMemoryError` が発生しました。また、`.wit` パース機能、OS 間の決定性、および独立クラスローダー検証は今回の PoC の対象外です。詳細と Phase 4 への引き継ぎ事項は [adr-0027-phase0-poc-evaluation.md](notes/adr-0027-phase0-poc-evaluation.md) に記録しています。
 
 [#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) では、`overhead-rust-opt` の 4 構成および同一 `rustc` 1.100.1 で再ビルドした標準 `std` 構成に対して Binaryen `wasm-opt` version 134 を適用し、バイナリ構造、R8 リリースサイズ、Host JVM 定常速度、および Android ART 性能を比較しました。`wasm-opt` の `--enable-bulk-memory-opt` を含む再現手順を `fixtures/src/overhead-rust-opt/build.sh --with-wasm-opt` へ組み込み、8 つの比較フィクスチャを追加しています。全構成で `AotOverheadParityTest` と `OverheadParityTest` の出力一致を確認し、`no_std` 構成における未使用テーブル除去による DEX 縮小と、`std` 構成の `__wasm_call_ctors` インライン化による配列巻き上げおよび ART 小サイズ境界の短縮を [authoring-components.md](guides/authoring-components.md) と [performance.md](explanation/performance.md) へ記録しました。
 
@@ -286,5 +289,5 @@ QC レビュー（2026-10-31）で見つかったもの:
 | `docs/explanation/`（`architecture.md`、`build-pipeline.md`、`call-path.md`、`performance.md`） | 内部構造・ビルド順序・呼び出し経路・性能とサイズの計測結果 |
 | `CONTRIBUTING.md` / `CONTRIBUTING.ja.md`、`CHANGELOG.md` | 開発手順・不変条件（人間向け）、および破壊的変更・主要変更の記録 |
 | `docs/adr/` | 設計判断の記録（追記のみ） |
-| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ |
+| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)、[`adr-0027-phase0-poc-evaluation.md`](notes/adr-0027-phase0-poc-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ・ADR-0027 Phase 0 PoC 検証記録 |
 | `docs/archive/`（`SPEC.md`、`SPEC_REVIEW.md`、`ANDROID_INTEGRATION_PLAN.md`、`CODE_REVIEW.md`、`TEST_PROPOSALS.md`） | 過去の記録（プロジェクト初期の仕様書・レビュー記録） |
