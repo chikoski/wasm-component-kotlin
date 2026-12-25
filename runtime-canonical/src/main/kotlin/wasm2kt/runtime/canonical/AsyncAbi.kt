@@ -1230,7 +1230,7 @@ class AsyncAbi(private val host: AsyncBackendHost) {
         try {
             task.releaseLenders()
             task.state = Task.State.RESOLVED
-            if (task.implicitThread === thread && thread in task.threads) {
+            if (task.implicitThread === thread && thread.index != null) {
                 task.exitImplicitThread()
             }
         } finally {

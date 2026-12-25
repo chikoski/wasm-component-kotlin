@@ -36,6 +36,6 @@ WIT・Canonical ABI・Component Model の各機能について、バックエン
 
 ## 4. 公式テストスイート
 
-Component Model の公式テストスイートである `values/`、`resources/`、`async/` を `conformance/component-model/` に取り込み、Chicory 側は `ConformanceTest` で、AOT 側は `AotConformanceTest` で実行しています（[ADR-0017](../adr/0017-component-model-conformance-suite.md)、[#30](https://github.com/chikoski/wasm-component-kotlin/issues/30)、[#188](https://github.com/chikoski/wasm-component-kotlin/issues/188)）。
+Component Model の公式テストスイートである `values/`、`resources/`、`async/` を `conformance/component-model/` に取り込み、`AotConformanceTest` と `AotPhase2ConformanceTest` で実行しています。詳細は [ADR-0017](../adr/0017-component-model-conformance-suite.md) と [#315](https://github.com/chikoski/wasm-component-kotlin/issues/315) を参照してください。
 
-`ConformanceTest` と `AotConformanceTest` の双方で、`values/` と `resources/` は 191 コマンド中 190 コマンド、`async/` は 514 コマンド中 482 コマンドが通過しています。仕様の `nyi.txt` に記載されたファイルは 1 件として数えています。残りの項目は `wasmtime-environ` 48 が同一インスタンスや祖先インスタンスへの再入をトラップにする制約に該当し、`conformance/skip.txt` と `conformance/skip-aot.txt` に同じ基準で記録しています。`map<K, V>` 型は [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) と [ADR-0026](../adr/0026-map-type-support.md) で対応済みです。
+`AotConformanceTest` では、`values/` と `resources/` は 192 コマンド中 190 コマンド、`async/` は 514 コマンド中 481 コマンドが通過しています。仕様の `nyi.txt` に記載されたファイルは 1 件として数えています。残りの 30 件は `wasmtime-environ` 48 が同一インスタンスや祖先インスタンスへの再入をトラップにする制約に該当し、`conformance/skip-aot.txt` に記録しています。`map<K, V>` 型は [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) と [ADR-0026](../adr/0026-map-type-support.md) で対応済みです。

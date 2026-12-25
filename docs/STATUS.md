@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-24。対象ブランチは `refactor/adr-0027-phase5-runtime-cleanup`。主な変更点は、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 5 による [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) 再評価の記録、`ComponentSession` への命名整理、および `architecture.md` 等のドキュメント改訂です。
+> 最終更新: 2026-12-25。対象ブランチは `fix/315-component-model-async-spec`。主な変更点は、Issue #315 に伴う Component Model Async 仕様改訂への追従、公式適合テストスイートの `5a1a972d` への更新、および再入 30 件と `outer` エイリアス検証に関する ADR-0010 との整理です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -48,7 +48,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 ### 検証済み
 
 * `./gradlew check`（TestKit の functionalTest と generator のユニットテストを含む）と integration-tests: すべて成功。1 件だけスキップ（wasm-tools が 33 個以上の flags を拒否するため。仕様どおり）。CI ではこれに加えて、decomposer と rust-bridge の `cargo clippy` と `cargo test` を実行
-* Component Model の公式テストスイートは [ADR-0017](adr/0017-component-model-conformance-suite.md) と #30 に基づき Chicory と AOT の双方で実行しています。Chicory 側の `ConformanceTest` および AOT 側の `AotConformanceTest` のいずれも、`values/` と `resources/` は 191 コマンド中 190 件、`async/` は 514 件中 482 件が通過し、`resources/` の 36 件はすべて通過します。さらに Phase 2 静的直接結合経路を対象とした `AotPhase2ConformanceTest` でも `values/` と `resources/` を実行しました。上流 `nyi.txt` の対象である `values/post-return.wast` を除いた 190 件が通過し、`conformance/skip-aot.txt` の該当項目は 0 件です。同期かつ WIT を持つ 30 件以上のコンポーネントを Phase 2 で実行し、`values/variants.wast` などの非同期や WIT なしのコンポーネントは Phase 1 の `ComponentBackend` で実行しています。同期パス向けの `AotPhase2DifferentialTest`、`AotPhase2StrictnessTest`、`AotGeneratedBindingsTest` に加えて、`AotAsyncE2ETest` と `Wasi03E2ETest` で AOT 上の非同期ストリーム・フューチャー・中断可能なホスト import・WASI 0.3 を検証しています。
+* Component Model の公式テストスイートは [ADR-0017](adr/0017-component-model-conformance-suite.md)、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、および [#315](https://github.com/chikoski/wasm-component-kotlin/issues/315) に基づき、`WebAssembly/component-model` の `5a1a972d` へ更新した上で `AotConformanceTest` と `AotPhase2ConformanceTest` を実行しています。`AotConformanceTest` では `values/` と `resources/` は 192 コマンド中 190 件、`async/` は 514 コマンド中 481 件が通過し、仕様の `nyi.txt` を除くスキップ項目は `conformance/skip-aot.txt` の再入 30 件のみです。`AotPhase2ConformanceTest` でも `values/` と `resources/` の 192 コマンド中 190 件が通過します。また上流 PR #767 に合わせて `Concurrency.kt` の `unregisterThread` で未解決タスクの最終スレッド終了時にトラップしないよう修正し、上流 PR #772 の `latin1+utf16` 文字列タグ扱いについても 32 ビット線形メモリ前提の `CanonicalAbi.kt` と `DirectCanonicalAbi.kt` が整合していることを確認しました。再入 30 件と上流 PR #776 の `outer` エイリアス検証は [ADR-0010](adr/0010-wasmtime-lts.md) で固定している Wasmtime 48 LTS の `wasmtime-environ` および `wasmparser` 0.254 に依存するため、次期 LTS への更新時にあわせて解消を追跡します。同期パス向けの `AotPhase2DifferentialTest`、`AotPhase2StrictnessTest`、`AotGeneratedBindingsTest` に加えて、`AotAsyncE2ETest` と `Wasi03E2ETest` で AOT 上の非同期ストリーム・フューチャー・中断可能なホスト import・WASI 0.3 を検証しています。
 * ARM64 ART 計算系ベンチマークと非同期・WASI 0.3 計測: `Medium_Phone_API_36.1` で `lcgSum1e6`・`regexCount16B`・`regexCount14KiB`・`jsonRoundtrip13KiB`・`sortBytes64KiB` の 5 組が完了し、全項目で Phase 2 `AOT` が `CHICORY` より短い中央値を記録しました。あわせて Phase 3 の `async-stream`、`async-pipeline`、および `wasi-03` について Host JVM の定常・初回起動計測と Android R8 リリース APK サイズ計測を完了しています。詳細は [performance.md](explanation/performance.md) の 8.3 節と 9 節にまとめています。
 * [#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) の `LinearMemory` と `AOT` 最適化の検証を完了しました。Host JVM の 1 ページずつ 255 回連続 `grow` 比較では `54,256.36 µs` から `606.84 µs` へ、ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 1 KiB と 64 KiB の Rust 版・WAT 版および `checksum-bytes` で実行時間が短縮しました。詳細は [performance.md](explanation/performance.md) 第 11 節にまとめています。
 * [#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) の直接境界コピー削減と純粋ループ配列巻き上げの検証を完了しました。ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 64 KiB が Rust 版で `102.90 µs` から `39.62 µs` へ、`checksum-bytes` 64 KiB が WAT 版で `113.71 µs` から `64.97 µs` へ短縮し、`uppercase-ascii` のアロケーション回数も 3 回から 1 回へ減りました。詳細は [performance.md](explanation/performance.md) 第 12 節にまとめています。
@@ -125,6 +125,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #315 の Component Model Async 仕様改訂への追従と公式適合テストスイートの `5a1a972d` への更新
 * ADR-0027 Phase 5 ADR-0025 再評価と実行時構造・命名・アーキテクチャ文書の整理
 * ADR-0027 Phase 4 `:aot-compiler` 分離と `decomposer` セルフホスト化
 * ADR-0027 Phase 3 旧バックエンド削除とビルド・CI・ドキュメントの AOT 専用化
