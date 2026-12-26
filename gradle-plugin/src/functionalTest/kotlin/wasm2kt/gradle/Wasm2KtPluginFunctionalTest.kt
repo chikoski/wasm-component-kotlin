@@ -1151,11 +1151,15 @@ class Wasm2KtPluginFunctionalTest {
             ":wasm2ktDecomposeRoundtrip",
             ":wasm2ktCheckRoundtrip",
             ":wasm2ktCompileRoundtrip",
+            ":wasm2ktVerifyAndroidApiRoundtripDebug",
+            ":wasm2ktVerifyAndroidApiRoundtripRelease",
             ":wasm2ktGenerateRoundtripDebug",
             ":wasm2ktGenerateRoundtripRelease",
             ":wasm2ktDecomposeCounter",
             ":wasm2ktCheckCounter",
             ":wasm2ktCompileCounter",
+            ":wasm2ktVerifyAndroidApiCounterDebug",
+            ":wasm2ktVerifyAndroidApiCounterRelease",
             ":wasm2ktGenerateCounterDebug",
             ":wasm2ktGenerateCounterRelease",
         )
@@ -1169,7 +1173,7 @@ class Wasm2KtPluginFunctionalTest {
         ).build()
         for (task in aotTasks + ":testDebugUnitTest" + ":assembleRelease") {
             val outcome = first.task(task)?.outcome
-            if (":wasm2ktGenerate" in task) {
+            if (":wasm2ktGenerate" in task || ":wasm2ktVerifyAndroidApi" in task) {
                 assertTrue(
                     outcome == TaskOutcome.SUCCESS || outcome == TaskOutcome.FROM_CACHE,
                     "$task should succeed or reuse sibling variant cache entry (was $outcome)",
@@ -1214,6 +1218,7 @@ class Wasm2KtPluginFunctionalTest {
             "wasm2kt.runtime.canonical.WitType ",
             "wasm2kt.runtime.canonical.AsyncAbi ",
             "wasm2kt.runtime.canonical.StackSwitching ",
+            "wasm2kt.runtime.aot.relaxedsimd.",
         )
         val survivingWire = keptLines.filter { line -> forbiddenWirePrefixes.any { line.startsWith(it) } }
         assertTrue(survivingWire.isEmpty(), "Expected R8 to prune wire/dynamic classes in pure Phase 2 AOT APK, but kept: $survivingWire")
@@ -1288,6 +1293,278 @@ class Wasm2KtPluginFunctionalTest {
         assertEquals(TaskOutcome.FAILED, genFailed.task(":wasm2ktGenerateTailcall")?.outcome, genFailed.output)
         assertTrue("tail-call" in genFailed.output, genFailed.output)
         assertFalse("Wasm2KtBackend.CHICORY" in genFailed.output, genFailed.output)
+    }
+
+    @Test
+    fun `Relaxed SIMD component requires Android minSdk 33 per variant without polluting build cache`(@TempDir dir: File) {
+        // Minimal valid component wrapping one core module with `f32x4.relaxed_madd` (0xFD 0x105).
+        val relaxedSimdComponent = byteArrayOf(
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
+            0x01, 0x25,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x08, 0x01, 0x60, 0x03, 0x7b, 0x7b, 0x7b, 0x01, 0x7b,
+            0x03, 0x02, 0x01, 0x00,
+            0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfd.toByte(), 0x85.toByte(), 0x02, 0x0b,
+        )
+        // Minimal valid component wrapping one core module with fixed-width SIMD128 `f32x4.add` (0xFD 0xE4 0x01).
+        val simd128Component = byteArrayOf(
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
+            0x01, 0x22,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x07, 0x01, 0x60, 0x02, 0x7b, 0x7b, 0x01, 0x7b,
+            0x03, 0x02, 0x01, 0x00,
+            0x0a, 0x0b, 0x01, 0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfd.toByte(), 0xe4.toByte(), 0x01, 0x0b,
+        )
+        Files.write(dir.resolve("relaxed-simd.wasm").toPath(), relaxedSimdComponent)
+        Files.write(dir.resolve("simd128.wasm").toPath(), simd128Component)
+        Files.copy(fixtures.resolve("roundtrip.wasm"), dir.resolve("roundtrip.wasm").toPath())
+        dir.resolve("gradle.properties").writeText("org.gradle.jvmargs=-Xmx2g\n")
+
+        val escapedRepo = testRepo.replace("\\", "/")
+        dir.resolve("settings.gradle.kts").writeText(
+            """
+            rootProject.name = "android-relaxed-simd-guard"
+            pluginManagement {
+                repositories {
+                    maven(url = uri("$escapedRepo"))
+                    google()
+                    mavenCentral()
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+                repositories {
+                    maven(url = uri("$escapedRepo"))
+                    google()
+                    mavenCentral()
+                }
+            }
+            $ISOLATED_BUILD_CACHE
+            """.trimIndent(),
+        )
+        dir.resolve("build.gradle.kts").writeText(
+            """
+            plugins {
+                id("com.android.application") version "$agpVersion"
+                id("org.jetbrains.kotlin.jvm") version "$kotlinVersion" apply false
+                id("io.github.wasm2kt") version "$wasm2ktVersion"
+            }
+            android {
+                namespace = "com.example.relaxedguard"
+                compileSdk = 35
+                defaultConfig {
+                    applicationId = "com.example.relaxedguard"
+                    minSdk = 26
+                    targetSdk = 35
+                }
+                flavorDimensions += "api"
+                productFlavors {
+                    create("legacy") {
+                        dimension = "api"
+                        minSdk = 26
+                    }
+                    create("modern") {
+                        dimension = "api"
+                        minSdk = 33
+                    }
+                }
+                compileOptions {
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
+            }
+            kotlin {
+                compilerOptions {
+                    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+                }
+            }
+            wasm2kt {
+                // Verify Android API 33 check is always a hard error even when failOnUnsupportedFeatures = false.
+                failOnUnsupportedFeatures.set(false)
+                components {
+                    register("relaxed") {
+                        source.set(file("relaxed-simd.wasm"))
+                        packageName.set("com.example.relaxed")
+                    }
+                    register("simd128") {
+                        source.set(file("simd128.wasm"))
+                        packageName.set("com.example.simd128")
+                    }
+                    register("roundtrip") {
+                        source.set(file("roundtrip.wasm"))
+                        packageName.set("com.example.rt")
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        dir.resolve("src/main").apply { mkdirs() }.resolve("AndroidManifest.xml").writeText("<manifest />\n")
+
+        // 1. Relaxed SIMD on legacy (minSdk = 26) must fail hard in the dedicated verification task before generate runs.
+        val legacyFailed = runner(
+            dir,
+            "wasm2ktGenerateRelaxedLegacyDebug",
+            "--configuration-cache",
+            "--build-cache",
+            withPluginClasspath = false,
+        ).buildAndFail()
+        assertEquals(TaskOutcome.FAILED, legacyFailed.task(":wasm2ktVerifyAndroidApiRelaxedLegacyDebug")?.outcome, legacyFailed.output)
+        assertEquals(null, legacyFailed.task(":wasm2ktGenerateRelaxedLegacyDebug"), legacyFailed.output)
+        assertTrue("relaxed" in legacyFailed.output, legacyFailed.output)
+        assertTrue("relaxed-simd.wasm" in legacyFailed.output, legacyFailed.output)
+        assertTrue("legacyDebug" in legacyFailed.output, legacyFailed.output)
+        assertTrue("minSdk 26" in legacyFailed.output, legacyFailed.output)
+        assertTrue("API 33" in legacyFailed.output, legacyFailed.output)
+        assertFalse(
+            dir.resolve("build/wasm2kt/relaxed/android-api-verified-legacyDebug.stamp").exists(),
+            "Failed verification must not write stamp file",
+        )
+
+        // 2. Same Relaxed SIMD component on modern (minSdk = 33) must pass verification, while both
+        //    the fixed-width SIMD128 component and the scalar component pass on legacy (minSdk = 26).
+        val modernVerified = runner(
+            dir,
+            "wasm2ktVerifyAndroidApiRelaxedModernDebug",
+            "wasm2ktVerifyAndroidApiSimd128LegacyDebug",
+            "wasm2ktVerifyAndroidApiRoundtripLegacyDebug",
+            "--configuration-cache",
+            "--build-cache",
+            withPluginClasspath = false,
+        ).build()
+        assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiRelaxedModernDebug")?.outcome, modernVerified.output)
+        assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiSimd128LegacyDebug")?.outcome, modernVerified.output)
+        assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiRoundtripLegacyDebug")?.outcome, modernVerified.output)
+        assertEquals(
+            "usesSimd128=true\nusesRelaxedSimd=false\n",
+            dir.resolve("build/wasm2kt/simd128/core-features.properties").readText(),
+        )
+        assertTrue(
+            dir.resolve("build/wasm2kt/relaxed/android-api-verified-modernDebug.stamp").exists(),
+            "Successful verification must write stamp file",
+        )
+    }
+
+    @Test
+    fun `Android minSdk verification keeps generate and compile caches shared across flavors with different minSdk`(@TempDir dir: File) {
+        Files.copy(fixtures.resolve("roundtrip.wasm"), dir.resolve("roundtrip.wasm").toPath())
+        dir.resolve("gradle.properties").writeText("org.gradle.jvmargs=-Xmx2g\n")
+
+        val escapedRepo = testRepo.replace("\\", "/")
+        dir.resolve("settings.gradle.kts").writeText(
+            """
+            rootProject.name = "android-multiflavor-cache"
+            pluginManagement {
+                repositories {
+                    maven(url = uri("$escapedRepo"))
+                    google()
+                    mavenCentral()
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+                repositories {
+                    maven(url = uri("$escapedRepo"))
+                    google()
+                    mavenCentral()
+                }
+            }
+            $ISOLATED_BUILD_CACHE
+            """.trimIndent(),
+        )
+        dir.resolve("build.gradle.kts").writeText(
+            """
+            plugins {
+                id("com.android.application") version "$agpVersion"
+                id("org.jetbrains.kotlin.jvm") version "$kotlinVersion" apply false
+                id("io.github.wasm2kt") version "$wasm2ktVersion"
+            }
+            android {
+                namespace = "com.example.multiflavor"
+                compileSdk = 35
+                defaultConfig {
+                    applicationId = "com.example.multiflavor"
+                    minSdk = 26
+                    targetSdk = 35
+                }
+                flavorDimensions += "api"
+                productFlavors {
+                    create("legacy") {
+                        dimension = "api"
+                        minSdk = 26
+                    }
+                    create("modern") {
+                        dimension = "api"
+                        minSdk = 33
+                    }
+                }
+                compileOptions {
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
+            }
+            kotlin {
+                compilerOptions {
+                    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+                }
+            }
+            wasm2kt {
+                components {
+                    register("roundtrip") {
+                        source.set(file("roundtrip.wasm"))
+                        packageName.set("com.example.rt")
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        dir.resolve("src/main").apply { mkdirs() }.resolve("AndroidManifest.xml").writeText("<manifest />\n")
+
+        // 1. Cold build on legacy (minSdk = 26) populates the local build cache.
+        val legacyFirst = runner(
+            dir,
+            "wasm2ktGenerateRoundtripLegacyDebug",
+            "wasm2ktCompileRoundtrip",
+            "--configuration-cache",
+            "--build-cache",
+            withPluginClasspath = false,
+        ).build()
+        assertEquals(TaskOutcome.SUCCESS, legacyFirst.task(":wasm2ktVerifyAndroidApiRoundtripLegacyDebug")?.outcome, legacyFirst.output)
+        assertEquals(TaskOutcome.SUCCESS, legacyFirst.task(":wasm2ktGenerateRoundtripLegacyDebug")?.outcome, legacyFirst.output)
+        assertEquals(TaskOutcome.SUCCESS, legacyFirst.task(":wasm2ktCompileRoundtrip")?.outcome, legacyFirst.output)
+
+        // 2. First build on modern (minSdk = 33) must reuse the exact Wasm2KtGenerateTask cache entry
+        //    produced by legacy (proving minSdk does not pollute generate/compile cache keys), while
+        //    still running its own per-variant minSdk verification task.
+        val modernFirst = runner(
+            dir,
+            "wasm2ktGenerateRoundtripModernDebug",
+            "wasm2ktCompileRoundtrip",
+            "--configuration-cache",
+            "--build-cache",
+            withPluginClasspath = false,
+        ).build()
+        assertEquals(TaskOutcome.SUCCESS, modernFirst.task(":wasm2ktVerifyAndroidApiRoundtripModernDebug")?.outcome, modernFirst.output)
+        assertEquals(TaskOutcome.FROM_CACHE, modernFirst.task(":wasm2ktGenerateRoundtripModernDebug")?.outcome, modernFirst.output)
+        assertEquals(TaskOutcome.UP_TO_DATE, modernFirst.task(":wasm2ktCompileRoundtrip")?.outcome, modernFirst.output)
+
+        // 3. Repeat run on modern reuses the Configuration Cache and stays UP-TO-DATE.
+        val modernSecond = runner(
+            dir,
+            "wasm2ktGenerateRoundtripModernDebug",
+            "wasm2ktCompileRoundtrip",
+            "--configuration-cache",
+            "--build-cache",
+            withPluginClasspath = false,
+        ).build()
+        assertTrue(
+            "Reusing configuration cache" in modernSecond.output || "Configuration cache entry reused" in modernSecond.output,
+            modernSecond.output,
+        )
+        assertEquals(TaskOutcome.UP_TO_DATE, modernSecond.task(":wasm2ktVerifyAndroidApiRoundtripModernDebug")?.outcome)
+        assertEquals(TaskOutcome.UP_TO_DATE, modernSecond.task(":wasm2ktGenerateRoundtripModernDebug")?.outcome)
+        assertEquals(TaskOutcome.UP_TO_DATE, modernSecond.task(":wasm2ktCompileRoundtrip")?.outcome)
     }
 }
 

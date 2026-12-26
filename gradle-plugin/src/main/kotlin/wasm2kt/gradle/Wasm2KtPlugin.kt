@@ -4,9 +4,11 @@ import org.gradle.api.Named
 import org.gradle.api.NamedDomainObjectContainer
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.file.Directory
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.DomainObjectSet
 import org.gradle.api.tasks.TaskProvider
 import java.util.Properties
@@ -41,8 +43,9 @@ abstract class Wasm2KtExtension @Inject constructor(project: Project) {
     abstract val backend: Property<Wasm2KtBackend>
 
     /**
-     * Adds `io.github.wasm2kt:runtime-aot` to `implementation`. Turn off to manage runtime
-     * dependencies yourself.
+     * Adds `io.github.wasm2kt:runtime-aot` to `implementation` (which transitively brings
+     * `io.github.wasm2kt:runtime-aot-relaxed-simd` as a `runtimeOnly` dependency per ADR-0028).
+     * Turn off to manage runtime dependencies yourself.
      */
     abstract val addRuntimeDependency: Property<Boolean>
 
@@ -56,7 +59,9 @@ abstract class Wasm2KtExtension @Inject constructor(project: Project) {
      * Fail the build when a component uses WIT features (such as `wasi:http` or fixed-length lists)
      * flagged by [Wasm2KtCheckTask]. Off by default for warnings: the build warns and calls that
      * reach unsupported WIT features throw at run time. Note that [Wasm2KtBackend.AOT] always fails
-     * at compile time on unsupported Core Wasm proposals (such as SIMD128, tail-call, or GC).
+     * at compile time on unsupported Core Wasm proposals (such as SIMD128, tail-call, or GC), and
+     * Android variants with `minSdk < 33` always fail when a component uses Relaxed SIMD (ADR-0028),
+     * regardless of this flag.
      */
     abstract val failOnUnsupportedFeatures: Property<Boolean>
 
@@ -170,6 +175,7 @@ class Wasm2KtPlugin : Plugin<Project> {
             t.backend.set(backendName)
             t.failOnUnsupportedFeatures.set(extension.failOnUnsupportedFeatures)
             t.warnings.set(base.map { it.file("check-warnings.txt") })
+            t.coreFeatures.set(base.map { it.file("core-features.properties") })
         }
         val compile = project.tasks.register("wasm2ktCompile$cap", Wasm2KtCompileTask::class.java) { t ->
             t.group = GROUP
@@ -206,7 +212,7 @@ class Wasm2KtPlugin : Plugin<Project> {
             t.outputDir.set(base.map { it.dir("kotlin") })
             t.dependsOn(check)
         }
-        return ComponentTasks(component, decompose, check, compile, generate)
+        return ComponentTasks(component, cap, base, decompose, check, compile, generate)
     }
 
     /** Must match `wasm2kt.tooling.aot.AotComponentBuild.internalPackage` (the tooling isn't on this class path). */
@@ -227,6 +233,8 @@ class Wasm2KtPlugin : Plugin<Project> {
 
 internal class ComponentTasks(
     val component: Wasm2KtComponent,
+    val cap: String,
+    val buildBaseDir: Provider<Directory>,
     val decompose: TaskProvider<Wasm2KtDecomposeTask>,
     val check: TaskProvider<Wasm2KtCheckTask>,
     val compile: TaskProvider<Wasm2KtCompileTask>,

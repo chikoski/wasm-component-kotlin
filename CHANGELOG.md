@@ -4,6 +4,12 @@
 
 ## Unreleased (`main`)
 
+### 新機能と基盤準備
+
+* Relaxed SIMD 向け Android API 33 隔離モジュール `:runtime-aot-relaxed-simd` とビルド時 `minSdk` 検証の追加
+
+[ADR-0028](docs/adr/0028-relaxed-simd-android-api-33-requirement.md) および [#345](https://github.com/chikoski/wasm-component-kotlin/issues/345) の先行準備として、基盤 4 モジュールと固定長 SIMD128 の Android API 26 互換を維持したまま、Relaxed SIMD 利用時に限り Android API 33 以上を要求する仕組みを追加しました。`java.lang.Math.fma` を用いる静的ヘルパーを `:runtime-aot-relaxed-simd` へ隔離して classifier なしの `com.toasttab.android:gummy-bears-api-33` で検査し、`:runtime-aot` から `runtimeOnly` で推移提供します。`Wasm2KtCheckTask` の `core*.wasm` 軽量スキャン結果とバリアント別専用検証タスク `wasm2ktVerifyAndroidApi<Cap><Variant>` により、Relaxed SIMD コンポーネントが `minSdk` 33 未満の Android バリアントへ含まれた場合はビルドキャッシュを汚染せずにハードエラーで停止します。
+
 ### 破壊的変更
 
 * `plan.json` のバージョンを v6 へ更新

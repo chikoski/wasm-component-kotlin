@@ -15,6 +15,10 @@ dependencies {
     compileOnly(libs.android.gradle.api)
     compileOnly(libs.kotlin.gradle.plugin)
 
+    testImplementation(kotlin("test"))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
     // Generates the interface library a functional test maps to (ADR-0014).
     "functionalTestImplementation"(project(":generator"))
     "functionalTestImplementation"(kotlin("test"))
@@ -33,6 +37,10 @@ kotlin {
 java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 gradlePlugin {
@@ -85,6 +93,7 @@ val functionalTestTask = tasks.register<Test>("functionalTest") {
         ":runtime-api:publishAllPublicationsToTestRepository",
         ":runtime-canonical:publishAllPublicationsToTestRepository",
         ":runtime-aot:publishAllPublicationsToTestRepository",
+        ":runtime-aot-relaxed-simd:publishAllPublicationsToTestRepository",
         ":runtime-wasi:publishAllPublicationsToTestRepository",
         ":aot-compiler:publishAllPublicationsToTestRepository",
         ":tooling:publishAllPublicationsToTestRepository",

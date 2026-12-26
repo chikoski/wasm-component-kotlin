@@ -46,7 +46,8 @@ flowchart TD
 | `gradle-plugin` | `io.github.wasm2kt` プラグイン。Gradle Worker の独立クラスローダーで `tooling` を実行 | 21 |
 | `runtime-api` | 生成コードとランタイムの契約。`ComponentBackend`、`Linker`、`HostResourceTable`、`WitWriter`、`WitReader` を提供 | 17、Android API 26 互換 |
 | `runtime-canonical` | 共通 Canonical ABI と Async ABI 層。`DirectCanonicalAbi`、`CanonicalAbi`、`AsyncAbi`、`Concurrency`、`ComponentGuard`、`HandleTable` を提供 | 17、Android API 26 互換 |
-| `runtime-aot` | 静的 AOT 実行時基盤。`AotComponentFactory`、`AotComponentRuntime`、`AotMappedImportBridge`、`LinearMemory`、`AotComponentBackend` を提供 | 17、Android API 26 互換 |
+| `runtime-aot` | 静的 AOT 実行時基盤。`AotComponentFactory`、`AotComponentRuntime`、`AotMappedImportBridge`、`LinearMemory`、`AotComponentBackend` を提供し、`:runtime-aot-relaxed-simd` を `runtimeOnly` で推移提供 | 17、Android API 26 互換 |
+| `runtime-aot-relaxed-simd` | Relaxed SIMD の `Math.fma` 向け隔離ヘルパー `WasmRelaxedSimdFmaOps` を提供（[ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md)） | 17、Android API 33 互換 |
 | `runtime-wasi` | WASI 0.3 の `random`、`clocks`、`cli`、`filesystem` ホスト実装 | 17、Android API 26 互換 |
 | `decomposer/` | `wasmtime-environ` 48 LTS ベースの Rust ワークスペース。共通ライブラリ、ネイティブ CLI、ゼロインポートの `wasm32-unknown-unknown` WIT コンポーネントで構成 | — |
 | `oracle/` | Wasmtime 48 LTS 固定の記録型オラクル。`oracle/scenarios/` から `oracle/golden/` を生成 | — |

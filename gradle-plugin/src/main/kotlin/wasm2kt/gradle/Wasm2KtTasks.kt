@@ -1,6 +1,7 @@
 package wasm2kt.gradle
 
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -101,6 +102,10 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
     @get:OutputFile
     abstract val warnings: RegularFileProperty
 
+    /** Deterministic Core Wasm feature flags scanned from `core*.wasm` (ADR-0028). */
+    @get:OutputFile
+    abstract val coreFeatures: RegularFileProperty
+
     @TaskAction
     fun check() = submit(CheckAction::class.java) {
         it.decomposedDir.set(decomposedDir)
@@ -108,6 +113,7 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
         it.backend.set(backend)
         it.failOnUnsupportedFeatures.set(failOnUnsupportedFeatures)
         it.warnings.set(warnings)
+        it.coreFeatures.set(coreFeatures)
     }
 
     interface Params : WorkParameters {
@@ -116,6 +122,7 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
         val backend: Property<String>
         val failOnUnsupportedFeatures: Property<Boolean>
         val warnings: RegularFileProperty
+        val coreFeatures: RegularFileProperty
     }
 
     abstract class CheckAction : WorkAction<Params> {
@@ -125,6 +132,10 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
             val backend = parameters.backend.get()
             val warningsFile = parameters.warnings.get().asFile
             warningsFile.parentFile.mkdirs()
+
+            val featuresFile = parameters.coreFeatures.get().asFile
+            featuresFile.parentFile.mkdirs()
+            featuresFile.writeText(PlanCheck.scanCoreFeaturesProperties(decomposed))
 
             // Report what would otherwise only fail on the device, the first time it is used (#39).
             val problems = PlanCheck.unsupportedFeatures(decomposed)
@@ -136,12 +147,111 @@ abstract class Wasm2KtCheckTask : Wasm2KtToolingTask() {
                 "calls that reach them will throw at run time:\n" + problems.joinToString("\n") { "  - $it" }
             if (parameters.failOnUnsupportedFeatures.get()) {
                 warningsFile.delete()
+                featuresFile.delete()
                 throw IllegalStateException("$report\n(set wasm2kt.failOnUnsupportedFeatures = false to build anyway)")
             }
             // Printed by Wasm2KtWarningsTask, also when this task is UP-TO-DATE or FROM-CACHE (#78).
             warningsFile.writeText("$report\n(set wasm2kt.failOnUnsupportedFeatures = true to fail the build instead)\n")
         }
     }
+}
+
+/**
+ * Verifies per-variant Android `minSdk` compatibility against Core Wasm features scanned by
+ * [Wasm2KtCheckTask] (ADR-0028). Runs outside the isolated tooling worker and does not pollute
+ * `Wasm2KtDecomposeTask`, `Wasm2KtCheckTask`, `Wasm2KtCompileTask`, or `Wasm2KtGenerateTask`
+ * build caches.
+ */
+@CacheableTask
+abstract class Wasm2KtVerifyAndroidApiTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val coreFeatures: RegularFileProperty
+
+    @get:Input
+    abstract val componentName: Property<String>
+
+    @get:Input
+    abstract val sourceName: Property<String>
+
+    @get:Input
+    abstract val variantName: Property<String>
+
+    @get:Input
+    abstract val minSdkApiLevel: Property<Int>
+
+    @get:Input
+    @get:Optional
+    abstract val minSdkCodename: Property<String>
+
+    @get:OutputFile
+    abstract val stamp: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val stampFile = stamp.get().asFile
+        val usesRelaxedSimd = RelaxedSimdAndroidApiRules.parseUsesRelaxedSimd(coreFeatures.get().asFile.readText())
+        val apiLevel = minSdkApiLevel.get()
+        val codename = minSdkCodename.orNull
+        if (usesRelaxedSimd && !RelaxedSimdAndroidApiRules.isSatisfied(apiLevel, codename)) {
+            stampFile.delete()
+            val detected = RelaxedSimdAndroidApiRules.formatMinSdk(apiLevel, codename)
+            throw GradleException(
+                "wasm2kt: component '${componentName.get()}' (${sourceName.get()}) uses WebAssembly " +
+                    "Relaxed SIMD instructions, which require Android API ${RelaxedSimdAndroidApiRules.MIN_ANDROID_API}+ " +
+                    "for java.lang.Math.fma (ADR-0028), but Android variant '${variantName.get()}' has " +
+                    "minSdk $detected. Raise minSdk to at least ${RelaxedSimdAndroidApiRules.MIN_ANDROID_API} for this " +
+                    "variant, or rebuild the component without Relaxed SIMD.",
+            )
+        }
+        stampFile.parentFile.mkdirs()
+        stampFile.writeText("ok\n")
+    }
+}
+
+/**
+ * Pure, Gradle-API-free Android API level rules for Relaxed SIMD verification (ADR-0028).
+ */
+internal object RelaxedSimdAndroidApiRules {
+    const val MIN_ANDROID_API: Int = 33
+
+    /**
+     * In AGP's `AndroidVersion`, a preview `minSdkPreview` sets `codename != null` with
+     * `apiLevel` equal to the preceding finalized API level (e.g. `apiLevel = 32, codename = "Tiramisu"`
+     * targets API 33 preview). Treat non-blank codename as `apiLevel + 1`.
+     */
+    fun isSatisfied(apiLevel: Int, codename: String?): Boolean {
+        val effectiveApi = if (!codename.isNullOrBlank()) apiLevel + 1 else apiLevel
+        return effectiveApi >= MIN_ANDROID_API
+    }
+
+    fun parseUsesRelaxedSimd(propertiesText: String): Boolean {
+        var result: Boolean? = null
+        for (rawLine in propertiesText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val key = line.substring(0, eq).trim()
+            if (key == "usesRelaxedSimd") {
+                val rawValue = line.substring(eq + 1).trim()
+                result = rawValue.toBooleanStrictOrNull()
+                    ?: throw IllegalStateException(
+                        "wasm2kt: malformed core-features.properties: invalid boolean '$rawValue' for usesRelaxedSimd",
+                    )
+            }
+        }
+        return result ?: throw IllegalStateException(
+            "wasm2kt: malformed core-features.properties: missing required key 'usesRelaxedSimd'",
+        )
+    }
+
+    fun formatMinSdk(apiLevel: Int, codename: String?): String =
+        if (!codename.isNullOrBlank()) {
+            "$apiLevel (preview '$codename', effective API ${apiLevel + 1})"
+        } else {
+            apiLevel.toString()
+        }
 }
 
 /**
