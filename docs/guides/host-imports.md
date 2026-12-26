@@ -234,3 +234,9 @@ withSession(AppComponent, appImports) {
 ```
 
 公開する WASI パッケージ群を制限したい場合は `includeRandom`、`includeClocks`、`includeCli`、`includeFilesystem` フラグを `false` に設定します。既定値はすべて `true` です。`includeFilesystem` を `false` にした場合は `mounts` などを同時に設定できません。なお、`wasi03Imports` で `includeFilesystem` を `false` にしても内部ビルダーがファイルシステム関連クラスを参照するため、R8 では除去されません。`wasi:filesystem` を import しない構成でリリースサイズを抑えたい場合は、`ImportsFactory` 内で `Linker.addWasiRandom` や `Linker.addWasiClocks` など必要なパッケージだけを個別登録します。`wasi:http` と `wasi:sockets` は P2 で追跡しています。
+
+### `wasi:filesystem` のサンドボックスとシンボリックリンクの仕様差分
+
+標準の `WasiPathDescriptor` は、[ADR-0020](../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md) に基づき事前オープンされたディレクトリ外への脱出を厳格に防ぎます。先頭のスラッシュ、バックスラッシュ、NUL 文字、および基準ディレクトリを越える `..` 参照はすべて `ErrorCode.NotPermitted` または `ErrorCode.Invalid` として拒否します。
+
+シンボリックリンクの扱いでは、公式 `wasi:filesystem` 仕様の `path-resolution.md` と意図的な差分があります。公式の `path-resolution.md` では、作成や移動の時点ではルート外を指す相対シンボリックリンクを許可し、パス解決時にサンドボックス境界を検証します。一方、`WasiPathDescriptor` は ADR-0020 に従い、`symlink-at`、`rename-at`、および `readlink-at` の各操作時点でも基準ディレクトリ外を指す相対リンクや絶対リンクを `ErrorCode.NotPermitted` として直ちに拒否します。この仕様は、JVM 17 と Android API 26 の `java.nio.file.Path` に記述子相対の `openat` が存在しない制約を踏まえた設計です。解決時だけでなく作成や移動の段階から境界外リンクの混入を防いでいます。

@@ -234,3 +234,9 @@ withSession(AppComponent, appImports) {
 ```
 
 To restrict which WASI packages are exposed, set `includeRandom`, `includeClocks`, `includeCli`, or `includeFilesystem` to `false` (all default to `true`). Setting `includeFilesystem` to `false` forbids configuring `mounts`. Note that `wasi03Imports` still instantiates filesystem helper classes inside its builder even when `includeFilesystem` is `false`, so R8 cannot strip `WasiFilesystem` classes; if your component does not import `wasi:filesystem` and APK size matters, register only the packages you need (such as `Linker.addWasiRandom` or `Linker.addWasiClocks`) inside an `ImportsFactory`. `wasi:http` and `wasi:sockets` are tracked as P2.
+
+### `wasi:filesystem` Sandboxing and Symlink Behavior
+
+The standard `WasiPathDescriptor` strictly confines all operations to the preopened directory under [ADR-0020](../../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md) (Japanese). Leading slashes, backslashes, NUL bytes, and `..` segments escaping the base directory fail with `ErrorCode.NotPermitted` or `ErrorCode.Invalid`.
+
+There is an intentional specification difference from upstream `wasi:filesystem` `path-resolution.md` regarding symbolic links. Upstream `path-resolution.md` permits creating or renaming relative symlinks whose targets point outside the preopened root and enforces confinement during path resolution. Following ADR-0020, `WasiPathDescriptor` also eagerly rejects absolute or out-of-base symlinks during `symlink-at`, `rename-at`, and `readlink-at` with `ErrorCode.NotPermitted` in addition to validating during path resolution. Because `java.nio.file.Path` on JVM 17 and Android API 26 does not expose fd-relative `openat`, this design prevents out-of-sandbox links from being introduced at creation or rename time.

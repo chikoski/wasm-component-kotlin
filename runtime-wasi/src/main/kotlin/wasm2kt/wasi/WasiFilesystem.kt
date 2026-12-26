@@ -11,6 +11,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import wasm2kt.runtime.Linker
@@ -224,6 +226,12 @@ fun Linker.addWasiFilesystem(configure: WasiMountsBuilder.() -> Unit): Linker = 
  * Android API 26. Leaf symlink replacement is guarded with [LinkOption.NOFOLLOW_LINKS] when
  * `symlinkFollow` is false, but concurrent replacement of an intermediate parent directory
  * component cannot be prevented atomically at the OS level.
+ *
+ * Specification note (ADR-0020): Unlike upstream `wasi:filesystem` `path-resolution.md`, which
+ * allows creating or moving relative symlinks whose target escapes the preopened root and checks
+ * confinement only upon path resolution, this implementation eagerly rejects out-of-base symlinks
+ * in [symlinkAt], [renameAt], and [readlinkAt] with [ErrorCode.NotPermitted] in addition to
+ * validating during path resolution.
  */
 class WasiPathDescriptor private constructor(
     private val rootPath: Path,
@@ -236,30 +244,25 @@ class WasiPathDescriptor private constructor(
 ) : Descriptor {
 
     override fun readViaStream(offset: Filesize): Tuple2<Flow<ByteArray>, Deferred<WitResult<Unit, ErrorCode>>> {
-        val result = CompletableDeferred<WitResult<Unit, ErrorCode>>()
-        val stream = flow {
-            if (isDirectory) {
-                result.complete(WitResult.Err(ErrorCode.IsDirectory))
-                return@flow
-            }
-            val ch = channel
-            if (ch == null || !flags.read) {
-                result.complete(WitResult.Err(ErrorCode.BadDescriptor))
-                return@flow
-            }
-            var pos = offset.toLong()
-            if (pos < 0L) {
-                result.complete(WitResult.Err(ErrorCode.Overflow))
-                return@flow
-            }
+        val ch = channel
+        val startPos = offset.toLong()
+        val preError = when {
+            isDirectory -> ErrorCode.IsDirectory
+            ch == null || !flags.read || !ch.isOpen -> ErrorCode.BadDescriptor
+            startPos < 0L -> ErrorCode.Overflow
+            else -> null
+        }
+        return closeableResultStream(preError) { result ->
+            var pos = startPos
+            val activeChannel = checkNotNull(ch)
             try {
                 val chunkSize = 65536
                 while (true) {
                     val bytes = withContext(dispatcher) {
-                        if (!ch.isOpen) throw ClosedChannelException()
+                        if (!activeChannel.isOpen) throw ClosedChannelException()
                         val backing = ByteArray(chunkSize)
                         val buf = ByteBuffer.wrap(backing)
-                        val n = ch.read(buf, pos)
+                        val n = activeChannel.read(buf, pos)
                         if (n <= 0) null
                         else {
                             pos += n
@@ -276,7 +279,6 @@ class WasiPathDescriptor private constructor(
                 result.complete(WitResult.Err(mapException(t)))
             }
         }
-        return Tuple2(stream, result)
     }
 
     override fun writeViaStream(data: Flow<ByteArray>, offset: Filesize): Deferred<WitResult<Unit, ErrorCode>> {
@@ -422,16 +424,12 @@ class WasiPathDescriptor private constructor(
     }
 
     override fun readDirectory(): Tuple2<Flow<DirectoryEntry>, Deferred<WitResult<Unit, ErrorCode>>> {
-        val result = CompletableDeferred<WitResult<Unit, ErrorCode>>()
-        val stream = flow {
-            if (!isDirectory) {
-                result.complete(WitResult.Err(ErrorCode.NotDirectory))
-                return@flow
-            }
-            if (!flags.read) {
-                result.complete(WitResult.Err(ErrorCode.BadDescriptor))
-                return@flow
-            }
+        val preError = when {
+            !isDirectory -> ErrorCode.NotDirectory
+            !flags.read -> ErrorCode.BadDescriptor
+            else -> null
+        }
+        return closeableResultStream(preError) { result ->
             var ds: DirectoryStream<Path>? = null
             try {
                 val opened = withContext(dispatcher) { Files.newDirectoryStream(path) }
@@ -460,6 +458,24 @@ class WasiPathDescriptor private constructor(
                 withContext(NonCancellable + dispatcher) {
                     runCatching { ds?.close() }
                 }
+            }
+        }
+    }
+
+    private fun <T> closeableResultStream(
+        preError: ErrorCode? = null,
+        block: suspend FlowCollector<T>.(CompletableDeferred<WitResult<Unit, ErrorCode>>) -> Unit,
+    ): Tuple2<Flow<T>, Deferred<WitResult<Unit, ErrorCode>>> {
+        val result = CompletableDeferred<WitResult<Unit, ErrorCode>>()
+        val delegate: Flow<T> = if (preError != null) {
+            result.complete(WitResult.Err(preError))
+            emptyFlow()
+        } else {
+            flow { block(result) }
+        }
+        val stream = object : Flow<T> by delegate, AutoCloseable {
+            override fun close() {
+                result.complete(WitResult.Ok(Unit))
             }
         }
         return Tuple2(stream, result)
