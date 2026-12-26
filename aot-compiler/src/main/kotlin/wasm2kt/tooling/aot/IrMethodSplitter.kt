@@ -62,6 +62,7 @@ internal data class SpillCounts(
     val f32: Int = 0,
     val f64: Int = 0,
     val ref: Int = 0,
+    val v128: Int = 0,
 ) {
     fun maxWith(other: SpillCounts): SpillCounts = SpillCounts(
         i32 = maxOf(i32, other.i32),
@@ -69,6 +70,7 @@ internal data class SpillCounts(
         f32 = maxOf(f32, other.f32),
         f64 = maxOf(f64, other.f64),
         ref = maxOf(ref, other.ref),
+        v128 = maxOf(v128, other.v128),
     )
 
     companion object {
@@ -85,12 +87,15 @@ internal class LocalFrameLayout(
         localIndex in indexInTypeArray.indices && indexInTypeArray[localIndex] >= 0
 
     companion object {
+        const val KIND_COUNT = 6
+
         fun kindOf(vt: IrValType): Int = when (vt) {
             IrValType.I32 -> 0
             IrValType.I64 -> 1
             IrValType.F32 -> 2
             IrValType.F64 -> 3
             IrValType.FUNCREF, IrValType.EXTERNREF -> 4
+            IrValType.V128 -> 5
         }
 
         fun descOf(kind: Int): String = when (kind) {
@@ -98,7 +103,8 @@ internal class LocalFrameLayout(
             1 -> "[J"
             2 -> "[F"
             3 -> "[D"
-            else -> "[Ljava/lang/Object;"
+            4 -> "[Ljava/lang/Object;"
+            else -> "[J"
         }
 
         fun countDistinctKinds(fn: IrFunction): Int {
@@ -110,7 +116,7 @@ internal class LocalFrameLayout(
         }
 
         fun build(fn: IrFunction, frameLocals: BitSet): LocalFrameLayout {
-            val counts = IntArray(5)
+            val counts = IntArray(KIND_COUNT)
             val idxArr = IntArray(fn.allLocals.size) { -1 }
             var i = frameLocals.nextSetBit(0)
             while (i >= 0) {
@@ -119,7 +125,7 @@ internal class LocalFrameLayout(
                 i = frameLocals.nextSetBit(i + 1)
             }
             val params = buildList {
-                for (k in 0..4) {
+                for (k in 0 until KIND_COUNT) {
                     if (counts[k] > 0) add(k to descOf(k))
                 }
             }
@@ -327,7 +333,7 @@ internal object IrMethodSplitter {
 
     private fun computeFunctionSignatureSpill(fn: IrFunction, directParams: Int): SpillCounts {
         if (directParams >= fn.type.params.size) return SpillCounts.ZERO
-        var i32 = 0; var i64 = 0; var f32 = 0; var f64 = 0; var ref = 0
+        var i32 = 0; var i64 = 0; var f32 = 0; var f64 = 0; var ref = 0; var v128 = 0
         for (i in directParams until fn.type.params.size) {
             when (fn.type.params[i]) {
                 IrValType.I32 -> i32++
@@ -335,9 +341,10 @@ internal object IrMethodSplitter {
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
                 IrValType.FUNCREF, IrValType.EXTERNREF -> ref++
+                IrValType.V128 -> v128++
             }
         }
-        return SpillCounts(i32, i64, f32, f64, ref)
+        return SpillCounts(i32, i64, f32, f64, ref, v128)
     }
 
     private fun buildHelperDescriptor(
@@ -351,13 +358,13 @@ internal object IrMethodSplitter {
         if (arrayParams != null) {
             for ((_, arrDesc) in arrayParams) append(arrDesc)
         } else {
-            for ((_, vt) in directParams) append(AotNames.jvmDesc(vt))
+            for ((_, vt) in directParams) append(AotNames.paramJvmDesc(vt))
         }
         append(')')
         when (returnShape) {
             is ReturnShape.Void -> append('V')
-            is ReturnShape.DirectStackValue -> append(AotNames.jvmDesc(returnShape.valType))
-            is ReturnShape.DirectLiveOut -> append(AotNames.jvmDesc(returnShape.valType))
+            is ReturnShape.DirectStackValue -> append(AotNames.singleReturnJvmDesc(returnShape.valType))
+            is ReturnShape.DirectLiveOut -> append(AotNames.singleReturnJvmDesc(returnShape.valType))
             is ReturnShape.SpillAndExitCode -> append(if (returnShape.returnsExitCode) "I" else "V")
         }
     }
@@ -1414,9 +1421,19 @@ internal object IrMethodSplitter {
         is WasmOp.MemoryGrow -> 1
         is WasmOp.MemoryInit, is WasmOp.MemoryCopy, is WasmOp.MemoryFill -> 3
         is WasmOp.DataDrop -> 0
-        is WasmOp.I32Const, is WasmOp.I64Const, is WasmOp.F32Const, is WasmOp.F64Const -> 0
+        is WasmOp.I32Const, is WasmOp.I64Const, is WasmOp.F32Const, is WasmOp.F64Const, is WasmOp.V128Const -> 0
         is WasmOp.Unary -> 1
         is WasmOp.Binary -> 2
+        is WasmOp.SimdLoad -> 1
+        is WasmOp.SimdStore -> 2
+        is WasmOp.SimdLoadLane -> 2
+        is WasmOp.SimdStoreLane -> 2
+        is WasmOp.SimdSplat -> 1
+        is WasmOp.SimdExtractLane -> 1
+        is WasmOp.SimdReplaceLane -> 2
+        is WasmOp.SimdUnary -> 1
+        is WasmOp.SimdBinary -> 2
+        is WasmOp.SimdTernary -> 3
     }
 
     /** Conservative upper-ish JVM bytecode length estimate per IR instruction. */
@@ -1437,11 +1454,12 @@ internal object IrMethodSplitter {
         }
         is WasmOp.CallIndirect -> 18 + op.funcType.params.size * 2 + op.funcType.results.size * 4
         is WasmOp.Drop -> 3
-        is WasmOp.LocalGet -> if (frameBacked) 6 else 3
-        is WasmOp.LocalSet -> if (frameBacked) 9 else 3
-        is WasmOp.LocalTee -> if (frameBacked) 11 else 3
-        is WasmOp.Select -> 12
-        is WasmOp.GlobalGet, is WasmOp.GlobalSet -> 6
+        is WasmOp.LocalGet -> if (op.valType == IrValType.V128) (if (frameBacked) 14 else 6) else (if (frameBacked) 6 else 3)
+        is WasmOp.LocalSet -> if (op.valType == IrValType.V128) (if (frameBacked) 20 else 6) else (if (frameBacked) 9 else 3)
+        is WasmOp.LocalTee -> if (op.valType == IrValType.V128) (if (frameBacked) 24 else 12) else (if (frameBacked) 11 else 3)
+        is WasmOp.Select -> if ((op.resolvedType as? wasm2kt.tooling.ir.IrStackType.Concrete)?.valType == IrValType.V128) 24 else 12
+        is WasmOp.GlobalGet -> if (op.valType == IrValType.V128) 16 else 6
+        is WasmOp.GlobalSet -> if (op.valType == IrValType.V128) 20 else 6
         is WasmOp.RefNull, is WasmOp.RefFunc -> 10
         is WasmOp.RefIsNull -> 10
         is WasmOp.TableGet, is WasmOp.TableSet, is WasmOp.TableGrow, is WasmOp.TableSize -> 8
@@ -1454,6 +1472,17 @@ internal object IrMethodSplitter {
         is WasmOp.I64Const -> if (op.value == 0L || op.value == 1L) 1 else 4
         is WasmOp.F32Const -> 8
         is WasmOp.F64Const -> 8
+        is WasmOp.V128Const -> 8
+        is WasmOp.SimdLoad -> 24
+        is WasmOp.SimdStore -> 14
+        is WasmOp.SimdLoadLane -> 28
+        is WasmOp.SimdStoreLane -> 20
+        is WasmOp.SimdSplat -> 14
+        is WasmOp.SimdExtractLane -> 12
+        is WasmOp.SimdReplaceLane -> 24
+        is WasmOp.SimdUnary -> 14
+        is WasmOp.SimdBinary -> 20
+        is WasmOp.SimdTernary -> 32
         is WasmOp.Unary -> when (op.op) {
             UnaryOp.I32_EQZ, UnaryOp.I64_EQZ -> 10
             UnaryOp.I32_WRAP_I64, UnaryOp.I64_EXTEND_I32_S,
@@ -1483,7 +1512,7 @@ internal object IrMethodSplitter {
     }
 
     private class SpillSlotAllocator(
-        initial: IntArray = IntArray(5),
+        initial: IntArray = IntArray(LocalFrameLayout.KIND_COUNT),
     ) {
         private var counts = initial.copyOf()
 
@@ -1496,19 +1525,13 @@ internal object IrMethodSplitter {
         }
 
         fun maxWith(other: SpillSlotAllocator) {
-            for (k in 0..4) {
+            for (k in 0 until LocalFrameLayout.KIND_COUNT) {
                 if (other.counts[k] > counts[k]) counts[k] = other.counts[k]
             }
         }
 
-        fun toCounts(): SpillCounts = SpillCounts(counts[0], counts[1], counts[2], counts[3], counts[4])
+        fun toCounts(): SpillCounts = SpillCounts(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5])
 
-        private fun kindIndex(vt: IrValType): Int = when (vt) {
-            IrValType.I32 -> 0
-            IrValType.I64 -> 1
-            IrValType.F32 -> 2
-            IrValType.F64 -> 3
-            IrValType.FUNCREF, IrValType.EXTERNREF -> 4
-        }
+        private fun kindIndex(vt: IrValType): Int = LocalFrameLayout.kindOf(vt)
     }
 }

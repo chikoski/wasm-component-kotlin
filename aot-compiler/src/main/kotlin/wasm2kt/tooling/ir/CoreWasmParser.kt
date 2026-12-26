@@ -794,16 +794,15 @@ private class ModuleBinaryParser(
                     val subOp = c.readUleb32()
                     // Only v128.const (0x0C) is a valid 0xFD constant-expression instruction in Wasm 2.0/3.0.
                     if (subOp == 12) {
-                        throw UnsupportedWasmFeatureException(
-                            feature = "simd128",
-                            moduleIndex = moduleIndex,
-                            instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
-                            detail = "Unsupported v128.const instruction in constant expression ($contextDesc)",
+                        val lo = c.readI64LE()
+                        val hi = c.readI64LE()
+                        ops += IrConstOp.V128Const(lo, hi)
+                        stack += IrValType.V128
+                    } else {
+                        throw IllegalArgumentException(
+                            "Invalid opcode 0xFD 0x${subOp.toString(16)} in constant expression ($contextDesc) of core module $moduleIndex",
                         )
                     }
-                    throw IllegalArgumentException(
-                        "Invalid opcode 0xFD 0x${subOp.toString(16)} in constant expression ($contextDesc) of core module $moduleIndex",
-                    )
                 }
                 0xFB -> throw UnsupportedWasmFeatureException(
                     feature = "wasm-gc",
@@ -854,12 +853,7 @@ private class ModuleBinaryParser(
             0x7C -> IrValType.F64
             0x70 -> IrValType.FUNCREF
             0x6F -> IrValType.EXTERNREF
-            0x7B -> throw UnsupportedWasmFeatureException(
-                feature = "simd128",
-                moduleIndex = moduleIndex,
-                functionIndex = funcIndex,
-                detail = "v128 type used in $contextDesc",
-            )
+            0x7B -> IrValType.V128
             0x69 -> throw UnsupportedWasmFeatureException(
                 feature = "exception-handling",
                 moduleIndex = moduleIndex,
@@ -1514,29 +1508,128 @@ private class ModuleBinaryParser(
             }
         }
 
-        private fun decodePrefixFD(c: WasmByteCursor): Nothing {
+        private fun decodePrefixFD(c: WasmByteCursor): WasmOp {
             val subOp = c.readUleb32()
-            if (WasmBinaryReader.isValidFixedSimd128SubOp(subOp)) {
-                throw UnsupportedWasmFeatureException(
-                    feature = "simd128",
-                    moduleIndex = moduleIndex,
-                    functionIndex = funcIndex,
-                    instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
-                    detail = "SIMD128 instruction is not supported",
+            SIMD_LOAD_BY_SUBOP.getOrNull(subOp)?.let { kind ->
+                val (memIdx, align, offset) = readMemArg(c, kind.maxAlign)
+                requireMemoryType(memIdx, funcIndex)
+                popExpected(IrValType.I32, kind.mnemonic)
+                pushVal(IrValType.V128)
+                return WasmOp.SimdLoad(kind, memIdx, align, offset)
+            }
+            SIMD_SPLAT_BY_SUBOP.getOrNull(subOp)?.let { kind ->
+                popExpected(kind.inputType, kind.mnemonic)
+                pushVal(IrValType.V128)
+                return WasmOp.SimdSplat(kind)
+            }
+            SIMD_EXTRACT_BY_SUBOP.getOrNull(subOp)?.let { kind ->
+                val lane = readLaneIdx(c, kind.laneCount, kind.mnemonic)
+                popExpected(IrValType.V128, kind.mnemonic)
+                pushVal(kind.resultType)
+                return WasmOp.SimdExtractLane(kind, lane)
+            }
+            SIMD_REPLACE_BY_SUBOP.getOrNull(subOp)?.let { kind ->
+                val lane = readLaneIdx(c, kind.laneCount, kind.mnemonic)
+                popExpected(kind.laneType, kind.mnemonic)
+                popExpected(IrValType.V128, kind.mnemonic)
+                pushVal(IrValType.V128)
+                return WasmOp.SimdReplaceLane(kind, lane)
+            }
+            return when (subOp) {
+                0x0B -> {
+                    val (memIdx, align, offset) = readMemArg(c, maxAlign = 4)
+                    requireMemoryType(memIdx, funcIndex)
+                    popExpected(IrValType.V128, "v128.store")
+                    popExpected(IrValType.I32, "v128.store")
+                    WasmOp.SimdStore(memIdx, align, offset)
+                }
+                0x0C -> {
+                    val lo = c.readI64LE()
+                    val hi = c.readI64LE()
+                    pushVal(IrValType.V128)
+                    WasmOp.V128Const(lo, hi)
+                }
+                0x4D -> simdUnary(SimdUnaryOp.V128_NOT)
+                0x4E -> simdBinary(SimdBinaryOp.V128_AND)
+                0x4F -> simdBinary(SimdBinaryOp.V128_ANDNOT)
+                0x50 -> simdBinary(SimdBinaryOp.V128_OR)
+                0x51 -> simdBinary(SimdBinaryOp.V128_XOR)
+                0x52 -> simdTernary(SimdTernaryOp.V128_BITSELECT)
+                0x53 -> simdUnary(SimdUnaryOp.V128_ANY_TRUE)
+                0x54, 0x55, 0x56, 0x57 -> {
+                    val kind = SIMD_LANE_MEM_KINDS[subOp - 0x54]
+                    val (memIdx, align, offset) = readMemArg(c, kind.maxAlign)
+                    val lane = readLaneIdx(c, kind.laneCount, kind.loadMnemonic)
+                    requireMemoryType(memIdx, funcIndex)
+                    popExpected(IrValType.V128, kind.loadMnemonic)
+                    popExpected(IrValType.I32, kind.loadMnemonic)
+                    pushVal(IrValType.V128)
+                    WasmOp.SimdLoadLane(kind, memIdx, align, offset, lane)
+                }
+                0x58, 0x59, 0x5A, 0x5B -> {
+                    val kind = SIMD_LANE_MEM_KINDS[subOp - 0x58]
+                    val (memIdx, align, offset) = readMemArg(c, kind.maxAlign)
+                    val lane = readLaneIdx(c, kind.laneCount, kind.storeMnemonic)
+                    requireMemoryType(memIdx, funcIndex)
+                    popExpected(IrValType.V128, kind.storeMnemonic)
+                    popExpected(IrValType.I32, kind.storeMnemonic)
+                    WasmOp.SimdStoreLane(kind, memIdx, align, offset, lane)
+                }
+                else -> {
+                    if (WasmBinaryReader.isValidFixedSimd128SubOp(subOp)) {
+                        throw UnsupportedWasmFeatureException(
+                            feature = "simd128",
+                            moduleIndex = moduleIndex,
+                            functionIndex = funcIndex,
+                            instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
+                            detail = "SIMD128 instruction is not supported yet",
+                        )
+                    }
+                    if (WasmBinaryReader.isRelaxedSimdSubOp(subOp)) {
+                        throw UnsupportedWasmFeatureException(
+                            feature = "relaxed-simd",
+                            moduleIndex = moduleIndex,
+                            functionIndex = funcIndex,
+                            instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
+                            detail = "Relaxed SIMD instruction is not supported yet",
+                        )
+                    }
+                    throw IllegalArgumentException(
+                        "Malformed core module $moduleIndex, function $funcIndex: illegal 0xFD sub-opcode 0x${subOp.toString(16)}",
+                    )
+                }
+            }
+        }
+
+        private fun readLaneIdx(c: WasmByteCursor, laneCount: Int, opName: String): Int {
+            val lane = c.readByte()
+            if (lane >= laneCount) {
+                throw IllegalArgumentException(
+                    "Invalid lane index $lane for '$opName' (must be < $laneCount) in core module $moduleIndex, function $funcIndex",
                 )
             }
-            if (WasmBinaryReader.isRelaxedSimdSubOp(subOp)) {
-                throw UnsupportedWasmFeatureException(
-                    feature = "relaxed-simd",
-                    moduleIndex = moduleIndex,
-                    functionIndex = funcIndex,
-                    instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
-                    detail = "Relaxed SIMD instruction is not supported",
-                )
-            }
-            throw IllegalArgumentException(
-                "Malformed core module $moduleIndex, function $funcIndex: illegal 0xFD sub-opcode 0x${subOp.toString(16)}",
-            )
+            return lane
+        }
+
+        private fun simdUnary(op: SimdUnaryOp): WasmOp.SimdUnary {
+            popExpected(IrValType.V128, op.mnemonic)
+            pushVal(op.resultType)
+            return WasmOp.SimdUnary(op)
+        }
+
+        private fun simdBinary(op: SimdBinaryOp): WasmOp.SimdBinary {
+            popExpected(IrValType.V128, op.mnemonic)
+            popExpected(IrValType.V128, op.mnemonic)
+            pushVal(IrValType.V128)
+            return WasmOp.SimdBinary(op)
+        }
+
+        private fun simdTernary(op: SimdTernaryOp): WasmOp.SimdTernary {
+            popExpected(IrValType.V128, op.mnemonic)
+            popExpected(IrValType.V128, op.mnemonic)
+            popExpected(IrValType.V128, op.mnemonic)
+            pushVal(IrValType.V128)
+            return WasmOp.SimdTernary(op)
         }
 
         private fun decodePrefixFE(c: WasmByteCursor): Nothing {
@@ -2012,6 +2105,58 @@ private class ModuleBinaryParser(
             this[0xA4] = BinaryOp.F64_MIN
             this[0xA5] = BinaryOp.F64_MAX
             this[0xA6] = BinaryOp.F64_COPYSIGN
+        }
+
+        val SIMD_LOAD_BY_SUBOP: Array<SimdLoadKind?> = arrayOfNulls<SimdLoadKind>(256).apply {
+            this[0x00] = SimdLoadKind.V128
+            this[0x01] = SimdLoadKind.I8X8_S
+            this[0x02] = SimdLoadKind.I8X8_U
+            this[0x03] = SimdLoadKind.I16X4_S
+            this[0x04] = SimdLoadKind.I16X4_U
+            this[0x05] = SimdLoadKind.I32X2_S
+            this[0x06] = SimdLoadKind.I32X2_U
+            this[0x07] = SimdLoadKind.I8_SPLAT
+            this[0x08] = SimdLoadKind.I16_SPLAT
+            this[0x09] = SimdLoadKind.I32_SPLAT
+            this[0x0A] = SimdLoadKind.I64_SPLAT
+            this[0x5C] = SimdLoadKind.I32_ZERO
+            this[0x5D] = SimdLoadKind.I64_ZERO
+        }
+
+        val SIMD_LANE_MEM_KINDS: Array<SimdLaneMemKind> = arrayOf(
+            SimdLaneMemKind.LANE_8,
+            SimdLaneMemKind.LANE_16,
+            SimdLaneMemKind.LANE_32,
+            SimdLaneMemKind.LANE_64,
+        )
+
+        val SIMD_SPLAT_BY_SUBOP: Array<SimdSplatKind?> = arrayOfNulls<SimdSplatKind>(256).apply {
+            this[0x0F] = SimdSplatKind.I8X16
+            this[0x10] = SimdSplatKind.I16X8
+            this[0x11] = SimdSplatKind.I32X4
+            this[0x12] = SimdSplatKind.I64X2
+            this[0x13] = SimdSplatKind.F32X4
+            this[0x14] = SimdSplatKind.F64X2
+        }
+
+        val SIMD_EXTRACT_BY_SUBOP: Array<SimdExtractKind?> = arrayOfNulls<SimdExtractKind>(256).apply {
+            this[0x15] = SimdExtractKind.I8X16_S
+            this[0x16] = SimdExtractKind.I8X16_U
+            this[0x18] = SimdExtractKind.I16X8_S
+            this[0x19] = SimdExtractKind.I16X8_U
+            this[0x1B] = SimdExtractKind.I32X4
+            this[0x1D] = SimdExtractKind.I64X2
+            this[0x1F] = SimdExtractKind.F32X4
+            this[0x21] = SimdExtractKind.F64X2
+        }
+
+        val SIMD_REPLACE_BY_SUBOP: Array<SimdReplaceKind?> = arrayOfNulls<SimdReplaceKind>(256).apply {
+            this[0x17] = SimdReplaceKind.I8X16
+            this[0x1A] = SimdReplaceKind.I16X8
+            this[0x1C] = SimdReplaceKind.I32X4
+            this[0x1E] = SimdReplaceKind.I64X2
+            this[0x20] = SimdReplaceKind.F32X4
+            this[0x22] = SimdReplaceKind.F64X2
         }
     }
 }

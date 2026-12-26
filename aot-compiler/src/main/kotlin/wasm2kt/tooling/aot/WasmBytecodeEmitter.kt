@@ -25,6 +25,14 @@ import wasm2kt.tooling.ir.IrStackType
 import wasm2kt.tooling.ir.IrTypedInsn
 import wasm2kt.tooling.ir.IrValType
 import wasm2kt.tooling.ir.LoadKind
+import wasm2kt.tooling.ir.SimdBinaryOp
+import wasm2kt.tooling.ir.SimdExtractKind
+import wasm2kt.tooling.ir.SimdLaneMemKind
+import wasm2kt.tooling.ir.SimdLoadKind
+import wasm2kt.tooling.ir.SimdReplaceKind
+import wasm2kt.tooling.ir.SimdSplatKind
+import wasm2kt.tooling.ir.SimdTernaryOp
+import wasm2kt.tooling.ir.SimdUnaryOp
 import wasm2kt.tooling.ir.StoreKind
 import wasm2kt.tooling.ir.UnaryOp
 import wasm2kt.tooling.ir.WasmOp
@@ -89,7 +97,7 @@ internal object WasmBytecodeEmitter {
                 nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
             }
             val instSlot = nextSlot++
-            val frameArraySlots = IntArray(5) { -1 }
+            val frameArraySlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
             }
@@ -242,7 +250,7 @@ internal object WasmBytecodeEmitter {
             val localSlots = IntArray(fn.allLocals.size) { -1 }
             val instSlot = 0
             var nextSlot = 1
-            val frameArraySlots = IntArray(5) { -1 }
+            val frameArraySlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
             }
@@ -344,15 +352,9 @@ internal object WasmBytecodeEmitter {
     }
 
     internal class TypeSlotCounters {
-        private val counts = IntArray(5)
+        private val counts = IntArray(LocalFrameLayout.KIND_COUNT)
         fun next(vt: IrValType): Int {
-            val k = when (vt) {
-                IrValType.I32 -> 0
-                IrValType.I64 -> 1
-                IrValType.F32 -> 2
-                IrValType.F64 -> 3
-                IrValType.FUNCREF, IrValType.EXTERNREF -> 4
-            }
+            val k = LocalFrameLayout.kindOf(vt)
             return counts[k]++
         }
     }
@@ -411,10 +413,11 @@ internal object WasmBytecodeEmitter {
         fun emitFrameAllocations() {
             val fl = frameLayout ?: return
             for ((kind, _) in fl.arrayParams) {
-                pushInt(insns, fl.counts[kind])
+                val len = if (kind == 5) fl.counts[kind] * 2 else fl.counts[kind]
+                pushInt(insns, len)
                 when (kind) {
                     0 -> insns.add(IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_INT))
-                    1 -> insns.add(IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_LONG))
+                    1, 5 -> insns.add(IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_LONG))
                     2 -> insns.add(IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_FLOAT))
                     3 -> insns.add(IntInsnNode(Opcodes.NEWARRAY, Opcodes.T_DOUBLE))
                     else -> insns.add(TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"))
@@ -424,17 +427,45 @@ internal object WasmBytecodeEmitter {
         }
 
         fun emitFrameArrayStoreFromLocal(kind: Int, arrIdx: Int, vt: IrValType, srcSlot: Int) {
-            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-            pushInt(insns, arrIdx)
-            insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
-            insns.add(InsnNode(arrayStoreOpcode(vt)))
+            if (vt == IrValType.V128) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx * 2)
+                insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot))
+                insns.add(InsnNode(Opcodes.LASTORE))
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx * 2 + 1)
+                insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot + 2))
+                insns.add(InsnNode(Opcodes.LASTORE))
+            } else {
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx)
+                insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
+                insns.add(InsnNode(arrayStoreOpcode(vt)))
+            }
         }
 
         fun emitFrameArrayStoreFromSpill(kind: Int, arrIdx: Int, vt: IrValType, spillIdx: Int) {
-            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-            pushInt(insns, arrIdx)
-            emitSpillLoadToStack(vt, spillIdx)
-            insns.add(InsnNode(arrayStoreOpcode(vt)))
+            if (vt == IrValType.V128) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx * 2)
+                pushSpillFrame()
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                pushInt(insns, spillIdx * 2)
+                insns.add(InsnNode(Opcodes.LALOAD))
+                insns.add(InsnNode(Opcodes.LASTORE))
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx * 2 + 1)
+                pushSpillFrame()
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                pushInt(insns, spillIdx * 2 + 1)
+                insns.add(InsnNode(Opcodes.LALOAD))
+                insns.add(InsnNode(Opcodes.LASTORE))
+            } else {
+                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                pushInt(insns, arrIdx)
+                emitSpillLoadToStack(vt, spillIdx)
+                insns.add(InsnNode(arrayStoreOpcode(vt)))
+            }
         }
 
         fun pushBlock(state: ControlBlockState) {
@@ -500,6 +531,12 @@ internal object WasmBytecodeEmitter {
                     insns.add(InsnNode(Opcodes.DCONST_0))
                     insns.add(VarInsnNode(Opcodes.DSTORE, slot))
                 }
+                IrValType.V128 -> {
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(VarInsnNode(Opcodes.LSTORE, slot))
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(VarInsnNode(Opcodes.LSTORE, slot + 2))
+                }
                 IrValType.FUNCREF, IrValType.EXTERNREF -> {
                     insns.add(InsnNode(Opcodes.ACONST_NULL))
                     insns.add(VarInsnNode(Opcodes.ASTORE, slot))
@@ -518,11 +555,12 @@ internal object WasmBytecodeEmitter {
             IrValType.F32 -> "f32" to "[F"
             IrValType.F64 -> "f64" to "[D"
             IrValType.FUNCREF, IrValType.EXTERNREF -> "refs" to "[Ljava/lang/Object;"
+            IrValType.V128 -> "v128" to "[J"
         }
 
         private fun arrayLoadOpcode(vt: IrValType): Int = when (vt) {
             IrValType.I32 -> Opcodes.IALOAD
-            IrValType.I64 -> Opcodes.LALOAD
+            IrValType.I64, IrValType.V128 -> Opcodes.LALOAD
             IrValType.F32 -> Opcodes.FALOAD
             IrValType.F64 -> Opcodes.DALOAD
             IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.AALOAD
@@ -530,13 +568,25 @@ internal object WasmBytecodeEmitter {
 
         private fun arrayStoreOpcode(vt: IrValType): Int = when (vt) {
             IrValType.I32 -> Opcodes.IASTORE
-            IrValType.I64 -> Opcodes.LASTORE
+            IrValType.I64, IrValType.V128 -> Opcodes.LASTORE
             IrValType.F32 -> Opcodes.FASTORE
             IrValType.F64 -> Opcodes.DASTORE
             IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.AASTORE
         }
 
         fun emitSpillLoadToStack(vt: IrValType, spillIndex: Int) {
+            if (vt == IrValType.V128) {
+                pushSpillFrame()
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                insns.add(InsnNode(Opcodes.DUP))
+                pushInt(insns, spillIndex * 2)
+                insns.add(InsnNode(Opcodes.LALOAD))
+                insns.add(InsnNode(Opcodes.DUP2_X1))
+                insns.add(InsnNode(Opcodes.POP2))
+                pushInt(insns, spillIndex * 2 + 1)
+                insns.add(InsnNode(Opcodes.LALOAD))
+                return
+            }
             val (fieldName, fieldDesc) = spillArrayField(vt)
             pushSpillFrame()
             insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, fieldName, fieldDesc))
@@ -561,18 +611,28 @@ internal object WasmBytecodeEmitter {
         fun emitSpillLoadToLocal(vt: IrValType, spillIndex: Int, dstLocalSlot: Int) {
             check(dstLocalSlot >= 0) { "Unallocated local slot for spill load ($vt index $spillIndex)" }
             emitSpillLoadToStack(vt, spillIndex)
-            insns.add(VarInsnNode(AotNames.storeOpcode(vt), dstLocalSlot))
+            AotNames.emitStoreLocal(insns, vt, dstLocalSlot)
         }
 
         private fun emitSpillStoreFromStackTop(vt: IrValType, spillIndex: Int) = withScratchScope {
             val tmp = allocSingleScratch(vt)
-            insns.add(VarInsnNode(AotNames.storeOpcode(vt), tmp))
+            AotNames.emitStoreLocal(insns, vt, tmp)
             val (fieldName, fieldDesc) = spillArrayField(vt)
             pushSpillFrame()
             insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, fieldName, fieldDesc))
-            pushInt(insns, spillIndex)
-            insns.add(VarInsnNode(AotNames.loadOpcode(vt), tmp))
-            insns.add(InsnNode(arrayStoreOpcode(vt)))
+            if (vt == IrValType.V128) {
+                insns.add(InsnNode(Opcodes.DUP))
+                pushInt(insns, spillIndex * 2)
+                insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                insns.add(InsnNode(Opcodes.LASTORE))
+                pushInt(insns, spillIndex * 2 + 1)
+                insns.add(VarInsnNode(Opcodes.LLOAD, tmp + 2))
+                insns.add(InsnNode(Opcodes.LASTORE))
+            } else {
+                pushInt(insns, spillIndex)
+                insns.add(VarInsnNode(AotNames.loadOpcode(vt), tmp))
+                insns.add(InsnNode(arrayStoreOpcode(vt)))
+            }
         }
 
         private fun emitSpillStoreFromLocal(vt: IrValType, spillIndex: Int, localIdx: Int) {
@@ -581,9 +641,19 @@ internal object WasmBytecodeEmitter {
             val (fieldName, fieldDesc) = spillArrayField(vt)
             pushSpillFrame()
             insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, fieldName, fieldDesc))
-            pushInt(insns, spillIndex)
-            insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
-            insns.add(InsnNode(arrayStoreOpcode(vt)))
+            if (vt == IrValType.V128) {
+                insns.add(InsnNode(Opcodes.DUP))
+                pushInt(insns, spillIndex * 2)
+                insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot))
+                insns.add(InsnNode(Opcodes.LASTORE))
+                pushInt(insns, spillIndex * 2 + 1)
+                insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot + 2))
+                insns.add(InsnNode(Opcodes.LASTORE))
+            } else {
+                pushInt(insns, spillIndex)
+                insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
+                insns.add(InsnNode(arrayStoreOpcode(vt)))
+            }
         }
 
         fun emitBatchSpillLoadsToLocals(
@@ -615,18 +685,29 @@ internal object WasmBytecodeEmitter {
                         val vt = spillSlot.valType
                         val dstSlot = slotLookup(localIdx)
                         check(dstSlot >= 0) { "Unallocated local slot for Wasm local $localIdx in batch spill load" }
-                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
-                        pushInt(insns, spillSlot.typeIndex)
-                        insns.add(InsnNode(arrayLoadOpcode(vt)))
-                        if (vt == IrValType.FUNCREF) {
-                            insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
-                        }
-                        insns.add(VarInsnNode(AotNames.storeOpcode(vt), dstSlot))
-                        if (vt == IrValType.FUNCREF || vt == IrValType.EXTERNREF) {
+                        if (vt == IrValType.V128) {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                            pushInt(insns, spillSlot.typeIndex * 2)
+                            insns.add(InsnNode(Opcodes.LALOAD))
+                            insns.add(VarInsnNode(Opcodes.LSTORE, dstSlot))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                            pushInt(insns, spillSlot.typeIndex * 2 + 1)
+                            insns.add(InsnNode(Opcodes.LALOAD))
+                            insns.add(VarInsnNode(Opcodes.LSTORE, dstSlot + 2))
+                        } else {
                             insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
                             pushInt(insns, spillSlot.typeIndex)
-                            insns.add(InsnNode(Opcodes.ACONST_NULL))
-                            insns.add(InsnNode(Opcodes.AASTORE))
+                            insns.add(InsnNode(arrayLoadOpcode(vt)))
+                            if (vt == IrValType.FUNCREF) {
+                                insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                            }
+                            insns.add(VarInsnNode(AotNames.storeOpcode(vt), dstSlot))
+                            if (vt == IrValType.FUNCREF || vt == IrValType.EXTERNREF) {
+                                insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                                pushInt(insns, spillSlot.typeIndex)
+                                insns.add(InsnNode(Opcodes.ACONST_NULL))
+                                insns.add(InsnNode(Opcodes.AASTORE))
+                            }
                         }
                     }
                 }
@@ -659,10 +740,21 @@ internal object WasmBytecodeEmitter {
                         val vt = spillSlot.valType
                         val srcSlot = localSlots[localIdx]
                         check(srcSlot >= 0) { "Unallocated local slot for Wasm local $localIdx in batch spill store" }
-                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
-                        pushInt(insns, spillSlot.typeIndex)
-                        insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
-                        insns.add(InsnNode(arrayStoreOpcode(vt)))
+                        if (vt == IrValType.V128) {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                            pushInt(insns, spillSlot.typeIndex * 2)
+                            insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot))
+                            insns.add(InsnNode(Opcodes.LASTORE))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                            pushInt(insns, spillSlot.typeIndex * 2 + 1)
+                            insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot + 2))
+                            insns.add(InsnNode(Opcodes.LASTORE))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                            pushInt(insns, spillSlot.typeIndex)
+                            insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
+                            insns.add(InsnNode(arrayStoreOpcode(vt)))
+                        }
                     }
                 }
             }
@@ -745,15 +837,23 @@ internal object WasmBytecodeEmitter {
                 }
                 is ReturnShape.DirectStackValue -> {
                     if (jvmReachable) {
-                        insns.add(InsnNode(AotNames.returnOpcode(shape.valType)))
+                        if (shape.valType == IrValType.V128) {
+                            emitReturnV128FromStack()
+                        } else {
+                            insns.add(InsnNode(AotNames.returnOpcode(shape.valType)))
+                        }
                     }
                 }
                 is ReturnShape.DirectLiveOut -> {
                     if (jvmReachable) {
                         val slot = localSlots[shape.localIndex]
                         check(slot >= 0) { "Unallocated local slot for Wasm local ${shape.localIndex} in ${helper.name} DirectLiveOut" }
-                        insns.add(VarInsnNode(AotNames.loadOpcode(shape.valType), slot))
-                        insns.add(InsnNode(AotNames.returnOpcode(shape.valType)))
+                        if (shape.valType == IrValType.V128) {
+                            emitReturnV128FromLocal(slot)
+                        } else {
+                            insns.add(VarInsnNode(AotNames.loadOpcode(shape.valType), slot))
+                            insns.add(InsnNode(AotNames.returnOpcode(shape.valType)))
+                        }
                     }
                 }
                 is ReturnShape.SpillAndExitCode -> {
@@ -913,6 +1013,18 @@ internal object WasmBytecodeEmitter {
                                 is WasmOp.Store -> {
                                     counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
                                 }
+                                is WasmOp.SimdLoad -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
+                                is WasmOp.SimdStore -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
+                                is WasmOp.SimdLoadLane -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
+                                is WasmOp.SimdStoreLane -> {
+                                    counts[op.memoryIndex] = (counts[op.memoryIndex] ?: 0) + 1
+                                }
                                 is WasmOp.MemoryGrow -> {
                                     if (!ctx.isFixedSizeMemory(op.memoryIndex)) {
                                         grown.add(op.memoryIndex)
@@ -1012,7 +1124,7 @@ internal object WasmBytecodeEmitter {
                 for ((localIdx, vt) in helper.directParams) {
                     val srcSlot = localSlots[localIdx]
                     check(srcSlot >= 0) { "Unallocated local slot for Wasm local $localIdx in ${helper.name} directParams" }
-                    insns.add(VarInsnNode(AotNames.loadOpcode(vt), srcSlot))
+                    AotNames.emitLoadLocal(insns, vt, srcSlot)
                 }
             }
             insns.add(
@@ -1033,11 +1145,19 @@ internal object WasmBytecodeEmitter {
                         jvmReachable = false
                     }
                 }
-                is ReturnShape.DirectStackValue -> {}
+                is ReturnShape.DirectStackValue -> {
+                    if (shape.valType == IrValType.V128) {
+                        emitUnpackV128ResultToStack()
+                    }
+                }
                 is ReturnShape.DirectLiveOut -> {
                     val dstSlot = localSlots[shape.localIndex]
                     check(dstSlot >= 0) { "Unallocated local slot for Wasm local ${shape.localIndex} in ${helper.name} DirectLiveOut" }
-                    insns.add(VarInsnNode(AotNames.storeOpcode(shape.valType), dstSlot))
+                    if (shape.valType == IrValType.V128) {
+                        emitUnpackV128ResultToLocal(dstSlot)
+                    } else {
+                        insns.add(VarInsnNode(AotNames.storeOpcode(shape.valType), dstSlot))
+                    }
                 }
                 is ReturnShape.SpillAndExitCode -> withScratchScope {
                     var exitCodeScratch = -1
@@ -1170,34 +1290,45 @@ internal object WasmBytecodeEmitter {
                 }
                 is WasmOp.Call -> emitDirectCall(op)
                 is WasmOp.CallIndirect -> emitIndirectCall(op)
-                is WasmOp.Drop -> {
-                    val isWide = (op.droppedType as? IrStackType.Concrete)?.valType?.let {
-                        it == IrValType.I64 || it == IrValType.F64
-                    } == true
-                    insns.add(InsnNode(if (isWide) Opcodes.POP2 else Opcodes.POP))
-                }
+                is WasmOp.Drop -> popStackItem(op.droppedType)
                 is WasmOp.Select -> {
                     val vt = (op.resolvedType as IrStackType.Concrete).valType
                     val takeV2 = LabelNode()
                     val endLbl = LabelNode()
-                    if (AotNames.slotSize(vt) == 1) {
-                        insns.add(JumpInsnNode(Opcodes.IFEQ, takeV2))
-                        insns.add(InsnNode(Opcodes.POP))
-                        insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
-                        insns.add(takeV2)
-                        insns.add(InsnNode(Opcodes.SWAP))
-                        insns.add(InsnNode(Opcodes.POP))
-                        insns.add(endLbl)
-                    } else withScratchScope {
-                        val tmp = allocSingleScratch(vt)
-                        insns.add(JumpInsnNode(Opcodes.IFEQ, takeV2))
-                        insns.add(InsnNode(Opcodes.POP2))
-                        insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
-                        insns.add(takeV2)
-                        insns.add(VarInsnNode(AotNames.storeOpcode(vt), tmp))
-                        insns.add(InsnNode(Opcodes.POP2))
-                        insns.add(VarInsnNode(AotNames.loadOpcode(vt), tmp))
-                        insns.add(endLbl)
+                    when (AotNames.slotSize(vt)) {
+                        1 -> {
+                            insns.add(JumpInsnNode(Opcodes.IFEQ, takeV2))
+                            insns.add(InsnNode(Opcodes.POP))
+                            insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
+                            insns.add(takeV2)
+                            insns.add(InsnNode(Opcodes.SWAP))
+                            insns.add(InsnNode(Opcodes.POP))
+                            insns.add(endLbl)
+                        }
+                        2 -> withScratchScope {
+                            val tmp = allocSingleScratch(vt)
+                            insns.add(JumpInsnNode(Opcodes.IFEQ, takeV2))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
+                            insns.add(takeV2)
+                            insns.add(VarInsnNode(AotNames.storeOpcode(vt), tmp))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(VarInsnNode(AotNames.loadOpcode(vt), tmp))
+                            insns.add(endLbl)
+                        }
+                        else -> withScratchScope {
+                            val tmp = allocSingleScratch(vt)
+                            insns.add(JumpInsnNode(Opcodes.IFEQ, takeV2))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
+                            insns.add(takeV2)
+                            AotNames.emitStoreLocal(insns, vt, tmp)
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            AotNames.emitLoadLocal(insns, vt, tmp)
+                            insns.add(endLbl)
+                        }
                     }
                 }
                 is WasmOp.LocalGet -> {
@@ -1205,16 +1336,27 @@ internal object WasmBytecodeEmitter {
                     val arrIdx = if (fl != null) fl.indexInTypeArray[op.localIndex] else -1
                     if (fl != null && arrIdx >= 0) {
                         val kind = LocalFrameLayout.kindOf(op.valType)
-                        insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                        pushInt(insns, arrIdx)
-                        insns.add(InsnNode(arrayLoadOpcode(op.valType)))
-                        if (op.valType == IrValType.FUNCREF) {
-                            insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                        if (op.valType == IrValType.V128) {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                            insns.add(InsnNode(Opcodes.DUP))
+                            pushInt(insns, arrIdx * 2)
+                            insns.add(InsnNode(Opcodes.LALOAD))
+                            insns.add(InsnNode(Opcodes.DUP2_X1))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            pushInt(insns, arrIdx * 2 + 1)
+                            insns.add(InsnNode(Opcodes.LALOAD))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                            pushInt(insns, arrIdx)
+                            insns.add(InsnNode(arrayLoadOpcode(op.valType)))
+                            if (op.valType == IrValType.FUNCREF) {
+                                insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                            }
                         }
                     } else {
                         val slot = localSlots[op.localIndex]
                         check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.get" }
-                        insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), slot))
+                        AotNames.emitLoadLocal(insns, op.valType, slot)
                     }
                 }
                 is WasmOp.LocalSet -> {
@@ -1224,16 +1366,27 @@ internal object WasmBytecodeEmitter {
                         withScratchScope {
                             val tmp = allocSingleScratch(op.valType)
                             val kind = LocalFrameLayout.kindOf(op.valType)
-                            insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), tmp))
-                            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                            pushInt(insns, arrIdx)
-                            insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
-                            insns.add(InsnNode(arrayStoreOpcode(op.valType)))
+                            AotNames.emitStoreLocal(insns, op.valType, tmp)
+                            if (op.valType == IrValType.V128) {
+                                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                                insns.add(InsnNode(Opcodes.DUP))
+                                pushInt(insns, arrIdx * 2)
+                                insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                                insns.add(InsnNode(Opcodes.LASTORE))
+                                pushInt(insns, arrIdx * 2 + 1)
+                                insns.add(VarInsnNode(Opcodes.LLOAD, tmp + 2))
+                                insns.add(InsnNode(Opcodes.LASTORE))
+                            } else {
+                                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                                pushInt(insns, arrIdx)
+                                insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
+                                insns.add(InsnNode(arrayStoreOpcode(op.valType)))
+                            }
                         }
                     } else {
                         val slot = localSlots[op.localIndex]
                         check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.set" }
-                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), slot))
+                        AotNames.emitStoreLocal(insns, op.valType, slot)
                     }
                 }
                 is WasmOp.LocalTee -> {
@@ -1243,30 +1396,65 @@ internal object WasmBytecodeEmitter {
                         withScratchScope {
                             val tmp = allocSingleScratch(op.valType)
                             val kind = LocalFrameLayout.kindOf(op.valType)
-                            insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), tmp))
-                            insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
-                            pushInt(insns, arrIdx)
-                            insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
-                            insns.add(InsnNode(arrayStoreOpcode(op.valType)))
-                            insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
+                            AotNames.emitStoreLocal(insns, op.valType, tmp)
+                            if (op.valType == IrValType.V128) {
+                                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                                insns.add(InsnNode(Opcodes.DUP))
+                                pushInt(insns, arrIdx * 2)
+                                insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                                insns.add(InsnNode(Opcodes.LASTORE))
+                                pushInt(insns, arrIdx * 2 + 1)
+                                insns.add(VarInsnNode(Opcodes.LLOAD, tmp + 2))
+                                insns.add(InsnNode(Opcodes.LASTORE))
+                                AotNames.emitLoadLocal(insns, op.valType, tmp)
+                            } else {
+                                insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
+                                pushInt(insns, arrIdx)
+                                insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
+                                insns.add(InsnNode(arrayStoreOpcode(op.valType)))
+                                insns.add(VarInsnNode(AotNames.loadOpcode(op.valType), tmp))
+                            }
                         }
                     } else {
                         val slot = localSlots[op.localIndex]
                         check(slot >= 0) { "Unallocated local slot for Wasm local ${op.localIndex} in local.tee" }
-                        val dupOp = if (AotNames.slotSize(op.valType) == 2) Opcodes.DUP2 else Opcodes.DUP
-                        insns.add(InsnNode(dupOp))
-                        insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), slot))
+                        if (op.valType == IrValType.V128) {
+                            AotNames.emitStoreLocal(insns, op.valType, slot)
+                            AotNames.emitLoadLocal(insns, op.valType, slot)
+                        } else {
+                            val dupOp = if (AotNames.slotSize(op.valType) == 2) Opcodes.DUP2 else Opcodes.DUP
+                            insns.add(InsnNode(dupOp))
+                            insns.add(VarInsnNode(AotNames.storeOpcode(op.valType), slot))
+                        }
                     }
                 }
                 is WasmOp.GlobalGet -> {
                     val fieldName = AotNames.globalFieldName(op.globalIndex)
-                    insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
-                    if (ctx.isSharedGlobal(op.globalIndex)) {
-                        val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, "L$boxInternal;"))
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "value", AotNames.jvmDesc(op.valType)))
+                    if (op.valType == IrValType.V128) {
+                        if (ctx.isSharedGlobal(op.globalIndex)) {
+                            val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
+                            insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, "L$boxInternal;"))
+                            insns.add(InsnNode(Opcodes.DUP))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "lo", "J"))
+                            insns.add(InsnNode(Opcodes.DUP2_X1))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "hi", "J"))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, AotNames.globalLoFieldName(op.globalIndex), "J"))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, AotNames.globalHiFieldName(op.globalIndex), "J"))
+                        }
                     } else {
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, AotNames.jvmDesc(op.valType)))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                        if (ctx.isSharedGlobal(op.globalIndex)) {
+                            val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, "L$boxInternal;"))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "value", AotNames.jvmDesc(op.valType)))
+                        } else {
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, AotNames.jvmDesc(op.valType)))
+                        }
                     }
                 }
                 is WasmOp.GlobalSet -> {
@@ -1280,10 +1468,19 @@ internal object WasmBytecodeEmitter {
                                 Opcodes.INVOKESTATIC,
                                 AotNames.OPS_INTERNAL,
                                 AotNames.globalSetHelperName(op.valType),
-                                "(${AotNames.jvmDesc(op.valType)}$boxDesc)V",
+                                "(${AotNames.paramJvmDesc(op.valType)}$boxDesc)V",
                                 false,
                             ),
                         )
+                    } else if (op.valType == IrValType.V128) withScratchScope {
+                        val tmp = allocSingleScratch(IrValType.V128)
+                        AotNames.emitStoreLocal(insns, IrValType.V128, tmp)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                        insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, ctx.instanceInternalName, AotNames.globalLoFieldName(op.globalIndex), "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                        insns.add(VarInsnNode(Opcodes.LLOAD, tmp + 2))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, ctx.instanceInternalName, AotNames.globalHiFieldName(op.globalIndex), "J"))
                     } else if (AotNames.slotSize(op.valType) == 1) {
                         insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
                         insns.add(InsnNode(Opcodes.SWAP))
@@ -1403,8 +1600,22 @@ internal object WasmBytecodeEmitter {
                 is WasmOp.I64Const -> pushLong(insns, op.value)
                 is WasmOp.F32Const -> pushF32Bits(insns, op.rawBits)
                 is WasmOp.F64Const -> pushF64Bits(insns, op.rawBits)
+                is WasmOp.V128Const -> {
+                    pushLong(insns, op.lo)
+                    pushLong(insns, op.hi)
+                }
                 is WasmOp.Unary -> emitUnary(op.op)
                 is WasmOp.Binary -> emitBinary(op.op)
+                is WasmOp.SimdLoad -> emitSimdLoad(op)
+                is WasmOp.SimdStore -> emitSimdStore(op)
+                is WasmOp.SimdLoadLane -> emitSimdLoadLane(op)
+                is WasmOp.SimdStoreLane -> emitSimdStoreLane(op)
+                is WasmOp.SimdSplat -> emitSimdSplat(op.kind)
+                is WasmOp.SimdExtractLane -> emitSimdExtractLane(op.kind, op.lane)
+                is WasmOp.SimdReplaceLane -> emitSimdReplaceLane(op.kind, op.lane)
+                is WasmOp.SimdUnary -> emitSimdUnary(op.op)
+                is WasmOp.SimdBinary -> emitSimdBinary(op.op)
+                is WasmOp.SimdTernary -> emitSimdTernary(op.op)
             }
         }
 
@@ -1448,13 +1659,13 @@ internal object WasmBytecodeEmitter {
                 } else withScratchScope {
                     val tmpSlots = allocScratch(labelTypes)
                     for (k in labelTypes.lastIndex downTo 0) {
-                        insns.add(VarInsnNode(AotNames.storeOpcode(labelTypes[k]), tmpSlots[k]))
+                        AotNames.emitStoreLocal(insns, labelTypes[k], tmpSlots[k])
                     }
                     for (idx in (stackAtBranch.size - 1 - labelTypes.size) downTo targetUnwind) {
                         popStackItem(stackAtBranch[idx])
                     }
                     for (k in labelTypes.indices) {
-                        insns.add(VarInsnNode(AotNames.loadOpcode(labelTypes[k]), tmpSlots[k]))
+                        AotNames.emitLoadLocal(insns, labelTypes[k], tmpSlots[k])
                     }
                 }
             }
@@ -1479,21 +1690,64 @@ internal object WasmBytecodeEmitter {
         }
 
         private fun popStackItem(st: IrStackType) {
-            val isWide = (st as? IrStackType.Concrete)?.valType?.let {
-                it == IrValType.I64 || it == IrValType.F64
-            } == true
-            insns.add(InsnNode(if (isWide) Opcodes.POP2 else Opcodes.POP))
+            val vt = (st as? IrStackType.Concrete)?.valType
+            when (vt) {
+                IrValType.V128 -> {
+                    insns.add(InsnNode(Opcodes.POP2))
+                    insns.add(InsnNode(Opcodes.POP2))
+                }
+                IrValType.I64, IrValType.F64 -> insns.add(InsnNode(Opcodes.POP2))
+                else -> insns.add(InsnNode(Opcodes.POP))
+            }
+        }
+
+        private fun emitReturnV128FromStack() = withScratchScope {
+            val tmp = allocSingleScratch(IrValType.V128)
+            AotNames.emitStoreLocal(insns, IrValType.V128, tmp)
+            emitReturnV128FromLocal(tmp)
+        }
+
+        private fun emitReturnV128FromLocal(srcSlot: Int) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, "v128Ret", AotNames.V128_RESULT_DESC))
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(VarInsnNode(Opcodes.LLOAD, srcSlot + 2))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+            insns.add(InsnNode(Opcodes.ARETURN))
+        }
+
+        private fun emitUnpackV128ResultToStack() {
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+            insns.add(InsnNode(Opcodes.DUP2_X1))
+            insns.add(InsnNode(Opcodes.POP2))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+        }
+
+        private fun emitUnpackV128ResultToLocal(dstSlot: Int) {
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+            insns.add(VarInsnNode(Opcodes.LSTORE, dstSlot))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+            insns.add(VarInsnNode(Opcodes.LSTORE, dstSlot + 2))
         }
 
         private fun emitMethodReturnFromTop(results: List<IrValType>) {
             when (results.size) {
                 0 -> insns.add(InsnNode(Opcodes.RETURN))
-                1 -> insns.add(InsnNode(AotNames.returnOpcode(results[0])))
+                1 -> if (results[0] == IrValType.V128) {
+                    emitReturnV128FromStack()
+                } else {
+                    insns.add(InsnNode(AotNames.returnOpcode(results[0])))
+                }
                 else -> withScratchScope {
                     val tupleClass = ctx.multiValueReturnClass(results)
                     val tmpSlots = allocScratch(results)
                     for (k in results.lastIndex downTo 0) {
-                        insns.add(VarInsnNode(AotNames.storeOpcode(results[k]), tmpSlots[k]))
+                        AotNames.emitStoreLocal(insns, results[k], tmpSlots[k])
                     }
                     val hasRefs = results.any { AotNames.isRef(it) }
                     val tupleScratch = allocSingleScratch(IrValType.EXTERNREF)
@@ -1509,9 +1763,18 @@ internal object WasmBytecodeEmitter {
                         insns.add(VarInsnNode(Opcodes.ASTORE, tupleScratch))
                     }
                     for (k in results.indices) {
-                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleScratch))
-                        insns.add(VarInsnNode(AotNames.loadOpcode(results[k]), tmpSlots[k]))
-                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(results[k])))
+                        if (results[k] == IrValType.V128) {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tupleScratch))
+                            insns.add(VarInsnNode(Opcodes.LLOAD, tmpSlots[k]))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_lo", "J"))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tupleScratch))
+                            insns.add(VarInsnNode(Opcodes.LLOAD, tmpSlots[k] + 2))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_hi", "J"))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tupleScratch))
+                            insns.add(VarInsnNode(AotNames.loadOpcode(results[k]), tmpSlots[k]))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(results[k])))
+                        }
                     }
                     insns.add(VarInsnNode(Opcodes.ALOAD, tupleScratch))
                     insns.add(InsnNode(Opcodes.ARETURN))
@@ -1562,14 +1825,27 @@ internal object WasmBytecodeEmitter {
         }
 
         private fun unpackMultiValueIfNeeded(results: List<IrValType>) {
-            if (results.size <= 1) return
+            if (results.isEmpty()) return
+            if (results.size == 1) {
+                if (results[0] == IrValType.V128) {
+                    emitUnpackV128ResultToStack()
+                }
+                return
+            }
             withScratchScope {
                 val tupleClass = ctx.multiValueReturnClass(results)
                 val tupleSlot = allocSingleScratch(IrValType.EXTERNREF)
                 insns.add(VarInsnNode(Opcodes.ASTORE, tupleSlot))
                 for (i in results.indices) {
-                    insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
-                    insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v$i", AotNames.jvmDesc(results[i])))
+                    if (results[i] == IrValType.V128) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${i}_lo", "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${i}_hi", "J"))
+                    } else {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v$i", AotNames.jvmDesc(results[i])))
+                    }
                 }
             }
         }
@@ -2046,6 +2322,489 @@ internal object WasmBytecodeEmitter {
 
         private fun numericsCall(name: String, desc: String) {
             insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.NUMERICS_INTERNAL, name, desc, false))
+        }
+
+        // ---------------------------------------------------------------- SIMD128 emission
+
+        private fun emitSimdLoad(op: WasmOp.SimdLoad) {
+            when (op.kind) {
+                SimdLoadKind.V128 -> withScratchScope {
+                    val eaSlot = allocSingleScratch(IrValType.I32)
+                    val hoisted = hoistedMemories[op.memoryIndex]
+                    val dataSlot: Int
+                    if (hoisted != null) {
+                        dataSlot = hoisted.dataSlot
+                        if (hoisted.lengthSlot < 0) {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, dataSlot))
+                            if (op.offset == 0L) {
+                                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I[B)I", false))
+                            } else {
+                                pushInt(insns, op.offset.toInt())
+                                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I[BI)I", false))
+                            }
+                        } else {
+                            if (op.offset == 0L) {
+                                insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128BoundsBounded", "(II)I", false))
+                            } else {
+                                pushInt(insns, op.offset.toInt())
+                                insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128BoundsBounded", "(III)I", false))
+                            }
+                        }
+                        insns.add(VarInsnNode(Opcodes.ISTORE, eaSlot))
+                    } else if (ctx.isFixedSizeMemory(op.memoryIndex)) {
+                        dataSlot = allocSingleScratch(IrValType.EXTERNREF)
+                        pushMemoryData(op.memoryIndex)
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, dataSlot))
+                        if (op.offset == 0L) {
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I[B)I", false))
+                        } else {
+                            pushInt(insns, op.offset.toInt())
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I[BI)I", false))
+                        }
+                        insns.add(VarInsnNode(Opcodes.ISTORE, eaSlot))
+                    } else {
+                        val memSlot = allocSingleScratch(IrValType.EXTERNREF)
+                        dataSlot = allocSingleScratch(IrValType.EXTERNREF)
+                        pushMemory(op.memoryIndex)
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, memSlot))
+                        if (op.offset == 0L) {
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I${AotNames.LINEAR_MEMORY_DESC})I", false))
+                        } else {
+                            pushInt(insns, op.offset.toInt())
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "checkV128Bounds", "(I${AotNames.LINEAR_MEMORY_DESC}I)I", false))
+                        }
+                        insns.add(VarInsnNode(Opcodes.ISTORE, eaSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, memSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.LINEAR_MEMORY_INTERNAL, "backingArray", "()[B", false))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, dataSlot))
+                    }
+                    insns.add(VarInsnNode(Opcodes.ALOAD, dataSlot))
+                    insns.add(VarInsnNode(Opcodes.ILOAD, eaSlot))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.LINEAR_MEMORY_INTERNAL, "readI64Verified", "([BI)J", false))
+                    insns.add(VarInsnNode(Opcodes.ALOAD, dataSlot))
+                    insns.add(VarInsnNode(Opcodes.ILOAD, eaSlot))
+                    pushInt(insns, 8)
+                    insns.add(InsnNode(Opcodes.IADD))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.LINEAR_MEMORY_INTERNAL, "readI64Verified", "([BI)J", false))
+                }
+                SimdLoadKind.I8X8_S -> emitSimdWidenLoad(op, "extendI8x4ToI16x4S")
+                SimdLoadKind.I8X8_U -> emitSimdWidenLoad(op, "extendI8x4ToI16x4U")
+                SimdLoadKind.I16X4_S -> emitSimdWidenLoad(op, "extendI16x2ToI32x2S")
+                SimdLoadKind.I16X4_U -> emitSimdWidenLoad(op, "extendI16x2ToI32x2U")
+                SimdLoadKind.I32X2_S -> withScratchScope {
+                    val rawSlot = allocSingleScratch(IrValType.I64)
+                    emitLoad(WasmOp.Load(LoadKind.I64, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                    insns.add(VarInsnNode(Opcodes.LSTORE, rawSlot))
+                    insns.add(InsnNode(Opcodes.L2I))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rawSlot))
+                    pushInt(insns, 32)
+                    insns.add(InsnNode(Opcodes.LSHR))
+                }
+                SimdLoadKind.I32X2_U -> withScratchScope {
+                    val rawSlot = allocSingleScratch(IrValType.I64)
+                    emitLoad(WasmOp.Load(LoadKind.I64, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                    insns.add(VarInsnNode(Opcodes.LSTORE, rawSlot))
+                    pushLong(insns, 0xFFFF_FFFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rawSlot))
+                    pushInt(insns, 32)
+                    insns.add(InsnNode(Opcodes.LUSHR))
+                }
+                SimdLoadKind.I8_SPLAT -> {
+                    emitLoad(WasmOp.Load(LoadKind.I32_8U, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0x0101_0101_0101_0101L)
+                    insns.add(InsnNode(Opcodes.LMUL))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdLoadKind.I16_SPLAT -> {
+                    emitLoad(WasmOp.Load(LoadKind.I32_16U, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0x0001_0001_0001_0001L)
+                    insns.add(InsnNode(Opcodes.LMUL))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdLoadKind.I32_SPLAT -> {
+                    emitLoad(WasmOp.Load(LoadKind.I32, op.memoryIndex, op.align, op.offset))
+                    emitSimdSplat(SimdSplatKind.I32X4)
+                }
+                SimdLoadKind.I64_SPLAT -> {
+                    emitLoad(WasmOp.Load(LoadKind.I64, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdLoadKind.I32_ZERO -> {
+                    emitLoad(WasmOp.Load(LoadKind.I64_32U, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                }
+                SimdLoadKind.I64_ZERO -> {
+                    emitLoad(WasmOp.Load(LoadKind.I64, op.memoryIndex, op.align, op.offset))
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                }
+            }
+        }
+
+        private fun emitSimdWidenLoad(op: WasmOp.SimdLoad, helperName: String) = withScratchScope {
+            val rawSlot = allocSingleScratch(IrValType.I64)
+            emitLoad(WasmOp.Load(LoadKind.I64, op.memoryIndex, op.align, op.offset))
+            insns.add(InsnNode(Opcodes.DUP2))
+            insns.add(VarInsnNode(Opcodes.LSTORE, rawSlot))
+            insns.add(InsnNode(Opcodes.L2I))
+            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, helperName, "(I)J", false))
+            insns.add(VarInsnNode(Opcodes.LLOAD, rawSlot))
+            pushInt(insns, 32)
+            insns.add(InsnNode(Opcodes.LUSHR))
+            insns.add(InsnNode(Opcodes.L2I))
+            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, helperName, "(I)J", false))
+        }
+
+        private fun emitSimdStore(op: WasmOp.SimdStore) {
+            val hoisted = hoistedMemories[op.memoryIndex]
+            if (hoisted != null) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, hoisted.dataSlot))
+                if (hoisted.lengthSlot < 0) {
+                    if (op.offset == 0L) {
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128", "(IJJ[B)V", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128", "(IJJ[BI)V", false))
+                    }
+                } else {
+                    if (op.offset == 0L) {
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128Bounded", "(IJJ[BI)V", false))
+                    } else {
+                        pushInt(insns, op.offset.toInt())
+                        insns.add(VarInsnNode(Opcodes.ILOAD, hoisted.lengthSlot))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128Bounded", "(IJJ[BII)V", false))
+                    }
+                }
+                return
+            }
+            val fixed = ctx.isFixedSizeMemory(op.memoryIndex)
+            val memDesc = if (fixed) {
+                pushMemoryData(op.memoryIndex)
+                "[B"
+            } else {
+                pushMemory(op.memoryIndex)
+                AotNames.LINEAR_MEMORY_DESC
+            }
+            if (op.offset == 0L) {
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128", "(IJJ$memDesc)V", false))
+            } else {
+                pushInt(insns, op.offset.toInt())
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_MEM_OPS_INTERNAL, "storeV128", "(IJJ${memDesc}I)V", false))
+            }
+        }
+
+        private fun emitSimdLoadLane(op: WasmOp.SimdLoadLane) = withScratchScope {
+            val vecSlot = allocSingleScratch(IrValType.V128)
+            AotNames.emitStoreLocal(insns, IrValType.V128, vecSlot)
+            val (loadKind, replaceKind) = when (op.kind) {
+                SimdLaneMemKind.LANE_8 -> LoadKind.I32_8U to SimdReplaceKind.I8X16
+                SimdLaneMemKind.LANE_16 -> LoadKind.I32_16U to SimdReplaceKind.I16X8
+                SimdLaneMemKind.LANE_32 -> LoadKind.I32 to SimdReplaceKind.I32X4
+                SimdLaneMemKind.LANE_64 -> LoadKind.I64 to SimdReplaceKind.I64X2
+            }
+            emitLoad(WasmOp.Load(loadKind, op.memoryIndex, op.align, op.offset))
+            val laneSlot = allocSingleScratch(loadKind.resultType)
+            AotNames.emitStoreLocal(insns, loadKind.resultType, laneSlot)
+            AotNames.emitLoadLocal(insns, IrValType.V128, vecSlot)
+            AotNames.emitLoadLocal(insns, loadKind.resultType, laneSlot)
+            emitSimdReplaceLane(replaceKind, op.lane)
+        }
+
+        private fun emitSimdStoreLane(op: WasmOp.SimdStoreLane) {
+            val (extractKind, storeKind) = when (op.kind) {
+                SimdLaneMemKind.LANE_8 -> SimdExtractKind.I8X16_U to StoreKind.I32_8
+                SimdLaneMemKind.LANE_16 -> SimdExtractKind.I16X8_U to StoreKind.I32_16
+                SimdLaneMemKind.LANE_32 -> SimdExtractKind.I32X4 to StoreKind.I32
+                SimdLaneMemKind.LANE_64 -> SimdExtractKind.I64X2 to StoreKind.I64
+            }
+            emitSimdExtractLane(extractKind, op.lane)
+            emitStore(WasmOp.Store(storeKind, op.memoryIndex, op.align, op.offset))
+        }
+
+        private fun emitSimdSplat(kind: SimdSplatKind) {
+            when (kind) {
+                SimdSplatKind.I8X16 -> {
+                    pushInt(insns, 0xFF)
+                    insns.add(InsnNode(Opcodes.IAND))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0x0101_0101_0101_0101L)
+                    insns.add(InsnNode(Opcodes.LMUL))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdSplatKind.I16X8 -> {
+                    pushInt(insns, 0xFFFF)
+                    insns.add(InsnNode(Opcodes.IAND))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0x0001_0001_0001_0001L)
+                    insns.add(InsnNode(Opcodes.LMUL))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdSplatKind.I32X4 -> {
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0xFFFF_FFFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                    pushInt(insns, 32)
+                    insns.add(InsnNode(Opcodes.LSHL))
+                    insns.add(InsnNode(Opcodes.LOR))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+                SimdSplatKind.I64X2 -> insns.add(InsnNode(Opcodes.DUP2))
+                SimdSplatKind.F32X4 -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "floatToRawIntBits", "(F)I", false))
+                    emitSimdSplat(SimdSplatKind.I32X4)
+                }
+                SimdSplatKind.F64X2 -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "doubleToRawLongBits", "(D)J", false))
+                    insns.add(InsnNode(Opcodes.DUP2))
+                }
+            }
+        }
+
+        private fun emitSimdExtractLane(kind: SimdExtractKind, lane: Int) {
+            val halfLanes = kind.laneCount / 2
+            val isHi = lane >= halfLanes
+            val subLane = if (isHi) lane - halfLanes else lane
+            if (isHi) {
+                insns.add(InsnNode(Opcodes.DUP2_X2))
+                insns.add(InsnNode(Opcodes.POP2))
+                insns.add(InsnNode(Opcodes.POP2))
+            } else {
+                insns.add(InsnNode(Opcodes.POP2))
+            }
+            when (kind) {
+                SimdExtractKind.I8X16_S -> {
+                    if (subLane > 0) {
+                        pushInt(insns, subLane * 8)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                    insns.add(InsnNode(Opcodes.I2B))
+                }
+                SimdExtractKind.I8X16_U -> {
+                    if (subLane > 0) {
+                        pushInt(insns, subLane * 8)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                    pushInt(insns, 0xFF)
+                    insns.add(InsnNode(Opcodes.IAND))
+                }
+                SimdExtractKind.I16X8_S -> {
+                    if (subLane > 0) {
+                        pushInt(insns, subLane * 16)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                    insns.add(InsnNode(Opcodes.I2S))
+                }
+                SimdExtractKind.I16X8_U -> {
+                    if (subLane > 0) {
+                        pushInt(insns, subLane * 16)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                    pushInt(insns, 0xFFFF)
+                    insns.add(InsnNode(Opcodes.IAND))
+                }
+                SimdExtractKind.I32X4 -> {
+                    if (subLane > 0) {
+                        pushInt(insns, 32)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                }
+                SimdExtractKind.I64X2 -> {}
+                SimdExtractKind.F32X4 -> {
+                    if (subLane > 0) {
+                        pushInt(insns, 32)
+                        insns.add(InsnNode(Opcodes.LUSHR))
+                    }
+                    insns.add(InsnNode(Opcodes.L2I))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "intBitsToFloat", "(I)F", false))
+                }
+                SimdExtractKind.F64X2 -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "longBitsToDouble", "(J)D", false))
+                }
+            }
+        }
+
+        private fun emitSimdReplaceLane(kind: SimdReplaceKind, lane: Int) = withScratchScope {
+            when (kind) {
+                SimdReplaceKind.I8X16 -> {
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0xFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdReplaceKind.I16X8 -> {
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0xFFFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdReplaceKind.I32X4 -> {
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0xFFFF_FFFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdReplaceKind.F32X4 -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "floatToRawIntBits", "(F)I", false))
+                    insns.add(InsnNode(Opcodes.I2L))
+                    pushLong(insns, 0xFFFF_FFFFL)
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdReplaceKind.I64X2 -> {}
+                SimdReplaceKind.F64X2 -> {
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "doubleToRawLongBits", "(D)J", false))
+                }
+            }
+            val valSlot = allocSingleScratch(IrValType.I64)
+            insns.add(VarInsnNode(Opcodes.LSTORE, valSlot))
+
+            if (kind == SimdReplaceKind.I64X2 || kind == SimdReplaceKind.F64X2) {
+                if (lane == 0) {
+                    val hiSlot = allocSingleScratch(IrValType.I64)
+                    insns.add(VarInsnNode(Opcodes.LSTORE, hiSlot))
+                    insns.add(InsnNode(Opcodes.POP2))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, valSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, hiSlot))
+                } else {
+                    insns.add(InsnNode(Opcodes.POP2))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, valSlot))
+                }
+                return@withScratchScope
+            }
+
+            val halfLanes = kind.laneCount / 2
+            val bitWidth = 64 / halfLanes
+            val laneMask = (1L shl bitWidth) - 1L
+            val isHi = lane >= halfLanes
+            val subLane = if (isHi) lane - halfLanes else lane
+            val shift = subLane * bitWidth
+            val clearMask = (laneMask shl shift).inv()
+
+            if (!isHi) {
+                val hiSlot = allocSingleScratch(IrValType.I64)
+                insns.add(VarInsnNode(Opcodes.LSTORE, hiSlot))
+                pushLong(insns, clearMask)
+                insns.add(InsnNode(Opcodes.LAND))
+                insns.add(VarInsnNode(Opcodes.LLOAD, valSlot))
+                if (shift > 0) {
+                    pushInt(insns, shift)
+                    insns.add(InsnNode(Opcodes.LSHL))
+                }
+                insns.add(InsnNode(Opcodes.LOR))
+                insns.add(VarInsnNode(Opcodes.LLOAD, hiSlot))
+            } else {
+                pushLong(insns, clearMask)
+                insns.add(InsnNode(Opcodes.LAND))
+                insns.add(VarInsnNode(Opcodes.LLOAD, valSlot))
+                if (shift > 0) {
+                    pushInt(insns, shift)
+                    insns.add(InsnNode(Opcodes.LSHL))
+                }
+                insns.add(InsnNode(Opcodes.LOR))
+            }
+        }
+
+        private fun emitSimdUnary(op: SimdUnaryOp) {
+            when (op) {
+                SimdUnaryOp.V128_NOT -> withScratchScope {
+                    val hiSlot = allocSingleScratch(IrValType.I64)
+                    pushLong(insns, -1L)
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(VarInsnNode(Opcodes.LSTORE, hiSlot))
+                    pushLong(insns, -1L)
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, hiSlot))
+                }
+                SimdUnaryOp.V128_ANY_TRUE -> {
+                    insns.add(InsnNode(Opcodes.LOR))
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(InsnNode(Opcodes.LCMP))
+                    emitZeroCmp(Opcodes.IFNE)
+                }
+            }
+        }
+
+        private fun emitSimdBinary(op: SimdBinaryOp) = withScratchScope {
+            val rhsSlot = allocSingleScratch(IrValType.V128)
+            val lhsHiSlot = allocSingleScratch(IrValType.I64)
+            AotNames.emitStoreLocal(insns, IrValType.V128, rhsSlot)
+            insns.add(VarInsnNode(Opcodes.LSTORE, lhsHiSlot))
+            // Stack now has [lhsLo].
+            when (op) {
+                SimdBinaryOp.V128_AND -> {
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot))
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, lhsHiSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot + 2))
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdBinaryOp.V128_ANDNOT -> {
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot))
+                    pushLong(insns, -1L)
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, lhsHiSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot + 2))
+                    pushLong(insns, -1L)
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(InsnNode(Opcodes.LAND))
+                }
+                SimdBinaryOp.V128_OR -> {
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot))
+                    insns.add(InsnNode(Opcodes.LOR))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, lhsHiSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot + 2))
+                    insns.add(InsnNode(Opcodes.LOR))
+                }
+                SimdBinaryOp.V128_XOR -> {
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, lhsHiSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, rhsSlot + 2))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                }
+            }
+        }
+
+        private fun emitSimdTernary(op: SimdTernaryOp) = withScratchScope {
+            when (op) {
+                SimdTernaryOp.V128_BITSELECT -> {
+                    // Stack: [v1Lo, v1Hi, v2Lo, v2Hi, cLo, cHi] -> (v1 & c) | (v2 & ~c) == v2 ^ ((v1 ^ v2) & c)
+                    val cSlot = allocSingleScratch(IrValType.V128)
+                    val v2Slot = allocSingleScratch(IrValType.V128)
+                    val v1HiSlot = allocSingleScratch(IrValType.I64)
+                    AotNames.emitStoreLocal(insns, IrValType.V128, cSlot)
+                    AotNames.emitStoreLocal(insns, IrValType.V128, v2Slot)
+                    insns.add(VarInsnNode(Opcodes.LSTORE, v1HiSlot))
+                    // Stack: [v1Lo] -> resLo = v2Lo ^ ((v1Lo ^ v2Lo) & cLo)
+                    insns.add(VarInsnNode(Opcodes.LLOAD, v2Slot))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, cSlot))
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, v2Slot))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    // resHi = v2Hi ^ ((v1Hi ^ v2Hi) & cHi)
+                    insns.add(VarInsnNode(Opcodes.LLOAD, v1HiSlot))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, v2Slot + 2))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, cSlot + 2))
+                    insns.add(InsnNode(Opcodes.LAND))
+                    insns.add(VarInsnNode(Opcodes.LLOAD, v2Slot + 2))
+                    insns.add(InsnNode(Opcodes.LXOR))
+                }
+            }
         }
     }
 

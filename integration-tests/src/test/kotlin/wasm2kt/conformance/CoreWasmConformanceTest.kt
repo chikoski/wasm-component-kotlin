@@ -24,6 +24,7 @@ import wasm2kt.runtime.aot.HostTrampoline
 import wasm2kt.runtime.aot.I32Global
 import wasm2kt.runtime.aot.I64Global
 import wasm2kt.runtime.aot.LinearMemory
+import wasm2kt.runtime.aot.V128Result
 import wasm2kt.runtime.aot.WasmTable
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.tooling.aot.AotCoreCompiler
@@ -713,6 +714,7 @@ class CoreWasmConformanceTest {
             var f32 = 0
             var f64 = 0
             var ref = 0
+            var v128 = 0
             for (i in directCount until params.size) {
                 val v = wasmArgs[i]
                 when (params[i]) {
@@ -720,6 +722,12 @@ class CoreWasmConformanceTest {
                     IrValType.I64 -> spill.i64[i64++] = v as Long
                     IrValType.F32 -> spill.f32[f32++] = v as Float
                     IrValType.F64 -> spill.f64[f64++] = v as Double
+                    IrValType.V128 -> {
+                        val r = v as V128Result
+                        val base = v128++ * 2
+                        spill.v128[base] = r.lo
+                        spill.v128[base + 1] = r.hi
+                    }
                     IrValType.FUNCREF, IrValType.EXTERNREF -> spill.refs[ref++] = v
                 }
             }
@@ -738,12 +746,17 @@ class CoreWasmConformanceTest {
             var f32 = 0
             var f64 = 0
             var ref = 0
+            var v128 = 0
             for (i in directCount until params.size) {
                 out[i] = when (params[i]) {
                     IrValType.I32 -> spill.i32[i32++]
                     IrValType.I64 -> spill.i64[i64++]
                     IrValType.F32 -> spill.f32[f32++]
                     IrValType.F64 -> spill.f64[f64++]
+                    IrValType.V128 -> {
+                        val base = v128++ * 2
+                        V128Result(spill.v128[base], spill.v128[base + 1])
+                    }
                     IrValType.FUNCREF, IrValType.EXTERNREF -> spill.refs[ref++]
                 }
             }

@@ -168,6 +168,14 @@ internal object AotModuleClassEmitter {
             }
         }
         val needsSpillField = maxSpill != SpillCounts.ZERO
+        val needsV128RetField = ir.types.any { it.results.size == 1 && it.results[0] == IrValType.V128 } ||
+            ir.definedFunctions.any { it.type.results.size == 1 && it.type.results[0] == IrValType.V128 } ||
+            plans.any { p ->
+                p.helpers.any { h ->
+                    (h.returnShape is ReturnShape.DirectStackValue && h.returnShape.valType == IrValType.V128) ||
+                        (h.returnShape is ReturnShape.DirectLiveOut && h.returnShape.valType == IrValType.V128)
+                }
+            }
 
         val emitCtx = object : ModuleEmitContext {
             override val ir: IrModule = ir
@@ -248,6 +256,7 @@ internal object AotModuleClassEmitter {
             hasDataSegments = hasDataSegments,
             hasFuncRefs = hasFuncRefs,
             needsSpillField = needsSpillField,
+            needsV128RetField = needsV128RetField,
             maxSpill = maxSpill,
             multiValueTupleTypes = multiValueTupleTypes,
             funcTargets = funcTargets,
@@ -311,7 +320,7 @@ internal object AotModuleClassEmitter {
     }
 
     private fun spillCountsForSlice(params: List<IrValType>, start: Int): SpillCounts {
-        var i32 = 0; var i64 = 0; var f32 = 0; var f64 = 0; var ref = 0
+        var i32 = 0; var i64 = 0; var f32 = 0; var f64 = 0; var ref = 0; var v128 = 0
         for (i in start until params.size) {
             when (params[i]) {
                 IrValType.I32 -> i32++
@@ -319,9 +328,10 @@ internal object AotModuleClassEmitter {
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
                 IrValType.FUNCREF, IrValType.EXTERNREF -> ref++
+                IrValType.V128 -> v128++
             }
         }
-        return SpillCounts(i32, i64, f32, f64, ref)
+        return SpillCounts(i32, i64, f32, f64, ref, v128)
     }
 
     private data class FuncGroupPartition(
@@ -446,7 +456,7 @@ internal object AotModuleClassEmitter {
             val directCount = AotNames.countDirectParams(ft.params)
             val desc = buildString {
                 append('(')
-                for (i in 0 until directCount) append(AotNames.jvmDesc(ft.params[i]))
+                for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
                 append('I') // table element index
                 append(AotNames.WASM_TABLE_DESC)
                 append('L').append(instanceInternalName).append(';')
@@ -546,7 +556,7 @@ internal object AotModuleClassEmitter {
         val retDesc = AotNames.returnTypeDesc(instanceInternalName, ft.results)
         val entryDesc = buildString {
             append('(')
-            for (i in 0 until directCount) append(AotNames.jvmDesc(ft.params[i]))
+            for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
             append('I') // elemIdx
             append(AotNames.WASM_TABLE_DESC)
             append('L').append(instanceInternalName).append(';')
@@ -603,7 +613,7 @@ internal object AotModuleClassEmitter {
 
             val subMethodDesc = buildString {
                 append('(')
-                for (i in 0 until directCount) append(AotNames.jvmDesc(ft.params[i]))
+                for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
                 append('I') // funcIndex
                 append('L').append(instanceInternalName).append(';')
                 append(')')
@@ -646,7 +656,8 @@ internal object AotModuleClassEmitter {
         scratchStart: Int,
         instanceInternalName: String,
     ) {
-        val isPureNumeric = ft.params.none { AotNames.isRef(it) } && ft.results.none { AotNames.isRef(it) }
+        val isPureNumeric = ft.params.none { AotNames.isRef(it) || it == IrValType.V128 } &&
+            ft.results.none { AotNames.isRef(it) || it == IrValType.V128 }
         if (isPureNumeric) {
             val rawPathLbl = LabelNode()
             val boxedPathLbl = LabelNode()
@@ -742,8 +753,16 @@ internal object AotModuleClassEmitter {
         for (i in 0 until directCount) {
             insns.add(VarInsnNode(Opcodes.ALOAD, argsArrSlot))
             WasmBytecodeEmitter.pushInt(insns, i)
-            insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), paramSlots[i]))
-            emitBoxPrimitiveIfNeeded(insns, ft.params[i])
+            if (ft.params[i] == IrValType.V128) {
+                insns.add(TypeInsnNode(Opcodes.NEW, AotNames.V128_RESULT_INTERNAL))
+                insns.add(InsnNode(Opcodes.DUP))
+                insns.add(VarInsnNode(Opcodes.LLOAD, paramSlots[i]))
+                insns.add(VarInsnNode(Opcodes.LLOAD, paramSlots[i] + 2))
+                insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.V128_RESULT_INTERNAL, "<init>", "(JJ)V", false))
+            } else {
+                insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), paramSlots[i]))
+                emitBoxPrimitiveIfNeeded(insns, ft.params[i])
+            }
             insns.add(InsnNode(Opcodes.AASTORE))
         }
         if (directCount < ft.params.size) {
@@ -753,8 +772,25 @@ internal object AotModuleClassEmitter {
                 val sIdx = spillCounter.next(vt)
                 insns.add(VarInsnNode(Opcodes.ALOAD, argsArrSlot))
                 WasmBytecodeEmitter.pushInt(insns, i)
-                emitLoadSpillForBoxing(insns, instanceInternalName, instSlot, vt, sIdx)
-                emitBoxPrimitiveIfNeeded(insns, vt)
+                if (vt == IrValType.V128) {
+                    val v128ArrSlot = scratchStart + 3
+                    insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "spill", AotNames.SPILL_FRAME_DESC))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                    insns.add(VarInsnNode(Opcodes.ASTORE, v128ArrSlot))
+                    insns.add(TypeInsnNode(Opcodes.NEW, AotNames.V128_RESULT_INTERNAL))
+                    insns.add(InsnNode(Opcodes.DUP))
+                    insns.add(VarInsnNode(Opcodes.ALOAD, v128ArrSlot))
+                    WasmBytecodeEmitter.pushInt(insns, sIdx * 2)
+                    insns.add(InsnNode(Opcodes.LALOAD))
+                    insns.add(VarInsnNode(Opcodes.ALOAD, v128ArrSlot))
+                    WasmBytecodeEmitter.pushInt(insns, sIdx * 2 + 1)
+                    insns.add(InsnNode(Opcodes.LALOAD))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.V128_RESULT_INTERNAL, "<init>", "(JJ)V", false))
+                } else {
+                    emitLoadSpillForBoxing(insns, instanceInternalName, instSlot, vt, sIdx)
+                    emitBoxPrimitiveIfNeeded(insns, vt)
+                }
                 insns.add(InsnNode(Opcodes.AASTORE))
             }
         }
@@ -788,12 +824,29 @@ internal object AotModuleClassEmitter {
                 }
                 insns.add(VarInsnNode(Opcodes.ASTORE, tupleSlot))
                 for (k in ft.results.indices) {
-                    insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
-                    insns.add(VarInsnNode(Opcodes.ALOAD, resArrSlot))
-                    WasmBytecodeEmitter.pushInt(insns, k)
-                    insns.add(InsnNode(Opcodes.AALOAD))
-                    emitUnboxFromObject(insns, ft.results[k])
-                    insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(ft.results[k])))
+                    if (ft.results[k] == IrValType.V128) {
+                        val v128Tmp = scratchStart + 3
+                        insns.add(VarInsnNode(Opcodes.ALOAD, resArrSlot))
+                        WasmBytecodeEmitter.pushInt(insns, k)
+                        insns.add(InsnNode(Opcodes.AALOAD))
+                        insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, v128Tmp))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, v128Tmp))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_lo", "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, v128Tmp))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_hi", "J"))
+                    } else {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, resArrSlot))
+                        WasmBytecodeEmitter.pushInt(insns, k)
+                        insns.add(InsnNode(Opcodes.AALOAD))
+                        emitUnboxFromObject(insns, ft.results[k])
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(ft.results[k])))
+                    }
                 }
                 insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
                 insns.add(InsnNode(Opcodes.ARETURN))
@@ -857,7 +910,7 @@ internal object AotModuleClassEmitter {
             for (b in 0 until totalBuckets) {
                 val pair = bucketTargets[b] ?: continue
                 callerInsns.add(pair.second)
-                for (i in 0 until directCount) callerInsns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), callerParamSlots[i]))
+                for (i in 0 until directCount) AotNames.emitLoadLocal(callerInsns, ft.params[i], callerParamSlots[i])
                 callerInsns.add(VarInsnNode(Opcodes.ILOAD, callerFuncIdxSlot))
                 callerInsns.add(VarInsnNode(Opcodes.ALOAD, callerInstSlot))
                 callerInsns.add(MethodInsnNode(Opcodes.INVOKESTATIC, cn.name, pair.first, subMethodDesc, false))
@@ -945,7 +998,7 @@ internal object AotModuleClassEmitter {
         fun emitTree(lo: Int, hi: Int) {
             if (lo == hi) {
                 val c = chunks[lo]
-                for (i in 0 until directCount) insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), paramSlots[i]))
+                for (i in 0 until directCount) AotNames.emitLoadLocal(insns, ft.params[i], paramSlots[i])
                 insns.add(VarInsnNode(Opcodes.ILOAD, funcIdxSlot))
                 insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
                 insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, c.ownerInternalName, c.methodName, subMethodDesc, false))
@@ -1023,7 +1076,7 @@ internal object AotModuleClassEmitter {
             val target = funcTargets.getValue(fnIdx)
             insns.add(caseLabels[i])
             for (p in 0 until directCount) {
-                insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[p]), paramSlots[p]))
+                AotNames.emitLoadLocal(insns, ft.params[p], paramSlots[p])
             }
             insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
             insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, target.ownerInternalName, target.methodName, target.methodDescriptor, false))
@@ -1054,7 +1107,12 @@ internal object AotModuleClassEmitter {
         }
         cn.visitInnerClass(name, instanceInternalName, simpleName, Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC or Opcodes.ACC_FINAL)
         for (i in results.indices) {
-            cn.visitField(Opcodes.ACC_PUBLIC, "v$i", AotNames.jvmDesc(results[i]), null, null)
+            if (results[i] == IrValType.V128) {
+                cn.visitField(Opcodes.ACC_PUBLIC, "v${i}_lo", "J", null, null)
+                cn.visitField(Opcodes.ACC_PUBLIC, "v${i}_hi", "J", null, null)
+            } else {
+                cn.visitField(Opcodes.ACC_PUBLIC, "v$i", AotNames.jvmDesc(results[i]), null, null)
+            }
         }
         val ctor = MethodNode(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null).apply {
             instructions.add(VarInsnNode(Opcodes.ALOAD, 0))
@@ -1117,6 +1175,7 @@ internal object AotModuleClassEmitter {
         hasDataSegments: Boolean,
         hasFuncRefs: Boolean,
         needsSpillField: Boolean,
+        needsV128RetField: Boolean,
         maxSpill: SpillCounts,
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
@@ -1175,6 +1234,9 @@ internal object AotModuleClassEmitter {
             }
             if (sharedGlobals[g]) {
                 cn.visitField(acc, fName, AotNames.boxedGlobalDesc(gt.valueType), null, null)
+            } else if (gt.valueType == IrValType.V128) {
+                cn.visitField(Opcodes.ACC_PUBLIC, AotNames.globalLoFieldName(g), "J", null, null)
+                cn.visitField(Opcodes.ACC_PUBLIC, AotNames.globalHiFieldName(g), "J", null, null)
             } else {
                 cn.visitField(Opcodes.ACC_PUBLIC, fName, AotNames.jvmDesc(gt.valueType), null, null)
             }
@@ -1196,6 +1258,9 @@ internal object AotModuleClassEmitter {
         }
         if (needsSpillField) {
             cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, "spill", AotNames.SPILL_FRAME_DESC, null, null)
+        }
+        if (needsV128RetField) {
+            cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, "v128Ret", AotNames.V128_RESULT_DESC, null, null)
         }
         for ((key, results) in multiValueTupleTypes) {
             if (results.none { AotNames.isRef(it) }) {
@@ -1222,6 +1287,7 @@ internal object AotModuleClassEmitter {
             hasDataSegments = hasDataSegments,
             hasFuncRefs = hasFuncRefs,
             needsSpillField = needsSpillField,
+            needsV128RetField = needsV128RetField,
             maxSpill = maxSpill,
             multiValueTupleTypes = multiValueTupleTypes,
             funcTargets = funcTargets,
@@ -1275,7 +1341,7 @@ internal object AotModuleClassEmitter {
             insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
             insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "imports", "L$importsIfaceInternal;"))
             for (i in 0 until directCount) {
-                insns.add(VarInsnNode(AotNames.loadOpcode(ft.params[i]), pSlots[i]))
+                AotNames.emitLoadLocal(insns, ft.params[i], pSlots[i])
             }
             if (directCount < ft.params.size) {
                 insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
@@ -1302,6 +1368,7 @@ internal object AotModuleClassEmitter {
         hasDataSegments: Boolean,
         hasFuncRefs: Boolean,
         needsSpillField: Boolean,
+        needsV128RetField: Boolean,
         maxSpill: SpillCounts,
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
@@ -1314,6 +1381,9 @@ internal object AotModuleClassEmitter {
         for (g in ir.importedGlobals) {
             if (g.globalType.mutability == IrMutability.VAR) {
                 ctorParams += AotNames.boxedGlobalDesc(g.globalType.valueType)
+            } else if (g.globalType.valueType == IrValType.V128) {
+                ctorParams += "J"
+                ctorParams += "J"
             } else {
                 ctorParams += AotNames.jvmDesc(g.globalType.valueType)
             }
@@ -1350,14 +1420,14 @@ internal object AotModuleClassEmitter {
             emitMainConstructor(
                 cn, ir, instanceInternalName, importsIfaceInternal, resolvedDataPath,
                 sharedGlobals, indirectlyCallableFuncs, hasElemSegments, hasDataSegments,
-                hasFuncRefs, needsSpillField, maxSpill, multiValueTupleTypes, funcTargets,
+                hasFuncRefs, needsSpillField, needsV128RetField, maxSpill, multiValueTupleTypes, funcTargets,
                 ctorParams, fullDesc, hasImportedFuncRefsParam = true, fixedSizeMemories = fixedSizeMemories,
             )
         } else {
             emitMainConstructor(
                 cn, ir, instanceInternalName, importsIfaceInternal, resolvedDataPath,
                 sharedGlobals, indirectlyCallableFuncs, hasElemSegments, hasDataSegments,
-                hasFuncRefs, needsSpillField, maxSpill, multiValueTupleTypes, funcTargets,
+                hasFuncRefs, needsSpillField, needsV128RetField, maxSpill, multiValueTupleTypes, funcTargets,
                 ctorParams, primaryDesc, hasImportedFuncRefsParam = false, fixedSizeMemories = fixedSizeMemories,
             )
         }
@@ -1375,6 +1445,7 @@ internal object AotModuleClassEmitter {
         hasDataSegments: Boolean,
         hasFuncRefs: Boolean,
         needsSpillField: Boolean,
+        needsV128RetField: Boolean,
         maxSpill: SpillCounts,
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
@@ -1458,13 +1529,23 @@ internal object AotModuleClassEmitter {
         for (g in ir.importedGlobals) {
             val isVar = g.globalType.mutability == IrMutability.VAR
             val vt = g.globalType.valueType
-            val desc = if (isVar) AotNames.boxedGlobalDesc(vt) else AotNames.jvmDesc(vt)
-            val loadOp = if (isVar) Opcodes.ALOAD else AotNames.loadOpcode(vt)
-            val step = if (!isVar && (vt == IrValType.I64 || vt == IrValType.F64)) 2 else 1
-            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
-            insns.add(VarInsnNode(loadOp, slot))
-            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalFieldName(g.globalIndex), desc))
-            slot += step
+            if (!isVar && vt == IrValType.V128) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.LLOAD, slot))
+                insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalLoFieldName(g.globalIndex), "J"))
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.LLOAD, slot + 2))
+                insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalHiFieldName(g.globalIndex), "J"))
+                slot += 4
+            } else {
+                val desc = if (isVar) AotNames.boxedGlobalDesc(vt) else AotNames.jvmDesc(vt)
+                val loadOp = if (isVar) Opcodes.ALOAD else AotNames.loadOpcode(vt)
+                val step = if (!isVar && (vt == IrValType.I64 || vt == IrValType.F64)) 2 else 1
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(loadOp, slot))
+                insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalFieldName(g.globalIndex), desc))
+                slot += step
+            }
         }
 
         // 4. Imports & importedFuncRefs
@@ -1475,7 +1556,7 @@ internal object AotModuleClassEmitter {
         }
         val impFuncRefsArgSlot = if (hasImportedFuncRefsParam) slot else -1
 
-        // 5. Spill & reusable primitive MV tuple holders
+        // 5. Spill, reusable v128Ret carrier, & reusable primitive MV tuple holders
         if (needsSpillField) {
             insns.add(VarInsnNode(Opcodes.ALOAD, 0))
             insns.add(TypeInsnNode(Opcodes.NEW, AotNames.SPILL_FRAME_INTERNAL))
@@ -1485,8 +1566,18 @@ internal object AotModuleClassEmitter {
             WasmBytecodeEmitter.pushInt(insns, maxSpill.f32)
             WasmBytecodeEmitter.pushInt(insns, maxSpill.f64)
             WasmBytecodeEmitter.pushInt(insns, maxSpill.ref)
-            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.SPILL_FRAME_INTERNAL, "<init>", "(IIIII)V", false))
+            WasmBytecodeEmitter.pushInt(insns, maxSpill.v128)
+            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.SPILL_FRAME_INTERNAL, "<init>", "(IIIIII)V", false))
             insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, "spill", AotNames.SPILL_FRAME_DESC))
+        }
+        if (needsV128RetField) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+            insns.add(TypeInsnNode(Opcodes.NEW, AotNames.V128_RESULT_INTERNAL))
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(InsnNode(Opcodes.LCONST_0))
+            insns.add(InsnNode(Opcodes.LCONST_0))
+            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.V128_RESULT_INTERNAL, "<init>", "(JJ)V", false))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, "v128Ret", AotNames.V128_RESULT_DESC))
         }
         for ((key, results) in multiValueTupleTypes) {
             if (results.none { AotNames.isRef(it) }) {
@@ -1535,8 +1626,18 @@ internal object AotModuleClassEmitter {
                         gi.add(TypeInsnNode(Opcodes.NEW, boxInternal))
                         gi.add(InsnNode(Opcodes.DUP))
                         emitConstExpr(gi, g.initExpr, ir, instanceInternalName, sharedGlobals)
-                        gi.add(MethodInsnNode(Opcodes.INVOKESPECIAL, boxInternal, "<init>", "(${AotNames.jvmDesc(vt)})V", false))
+                        gi.add(MethodInsnNode(Opcodes.INVOKESPECIAL, boxInternal, "<init>", "(${AotNames.paramJvmDesc(vt)})V", false))
                         gi.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, fName, "L$boxInternal;"))
+                    } else if (vt == IrValType.V128) {
+                        emitConstExpr(gi, g.initExpr, ir, instanceInternalName, sharedGlobals)
+                        gi.add(VarInsnNode(Opcodes.LSTORE, 3))
+                        gi.add(VarInsnNode(Opcodes.LSTORE, 1))
+                        gi.add(VarInsnNode(Opcodes.ALOAD, 0))
+                        gi.add(VarInsnNode(Opcodes.LLOAD, 1))
+                        gi.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalLoFieldName(g.index), "J"))
+                        gi.add(VarInsnNode(Opcodes.ALOAD, 0))
+                        gi.add(VarInsnNode(Opcodes.LLOAD, 3))
+                        gi.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalHiFieldName(g.index), "J"))
                     } else {
                         gi.add(VarInsnNode(Opcodes.ALOAD, 0))
                         emitConstExpr(gi, g.initExpr, ir, instanceInternalName, sharedGlobals)
@@ -1545,7 +1646,7 @@ internal object AotModuleClassEmitter {
                 }
                 gi.add(InsnNode(Opcodes.RETURN))
                 gm.maxStack = 32
-                gm.maxLocals = 1
+                gm.maxLocals = 5
                 cn.methods.add(gm)
 
                 insns.add(VarInsnNode(Opcodes.ALOAD, 0))
@@ -1835,6 +1936,10 @@ internal object AotModuleClassEmitter {
                 is IrConstOp.I64Const -> WasmBytecodeEmitter.pushLong(insns, op.value)
                 is IrConstOp.F32Const -> WasmBytecodeEmitter.pushF32Bits(insns, op.rawBits)
                 is IrConstOp.F64Const -> WasmBytecodeEmitter.pushF64Bits(insns, op.rawBits)
+                is IrConstOp.V128Const -> {
+                    WasmBytecodeEmitter.pushLong(insns, op.lo)
+                    WasmBytecodeEmitter.pushLong(insns, op.hi)
+                }
                 is IrConstOp.RefNull -> insns.add(InsnNode(Opcodes.ACONST_NULL))
                 is IrConstOp.RefFunc -> {
                     insns.add(VarInsnNode(Opcodes.ALOAD, 0))
@@ -1844,13 +1949,31 @@ internal object AotModuleClassEmitter {
                 }
                 is IrConstOp.GlobalGet -> {
                     val fName = AotNames.globalFieldName(op.globalIndex)
-                    insns.add(VarInsnNode(Opcodes.ALOAD, 0))
-                    if (sharedGlobals[op.globalIndex]) {
-                        val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, fName, "L$boxInternal;"))
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "value", AotNames.jvmDesc(op.valType)))
+                    if (op.valType == IrValType.V128) {
+                        if (sharedGlobals[op.globalIndex]) {
+                            val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, fName, "L$boxInternal;"))
+                            insns.add(InsnNode(Opcodes.DUP))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "lo", "J"))
+                            insns.add(InsnNode(Opcodes.DUP2_X1))
+                            insns.add(InsnNode(Opcodes.POP2))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "hi", "J"))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, AotNames.globalLoFieldName(op.globalIndex), "J"))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, AotNames.globalHiFieldName(op.globalIndex), "J"))
+                        }
                     } else {
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, fName, AotNames.jvmDesc(op.valType)))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                        if (sharedGlobals[op.globalIndex]) {
+                            val boxInternal = AotNames.boxedGlobalInternalName(op.valType)
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, fName, "L$boxInternal;"))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, boxInternal, "value", AotNames.jvmDesc(op.valType)))
+                        } else {
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, fName, AotNames.jvmDesc(op.valType)))
+                        }
                     }
                 }
                 IrConstOp.I32Add -> insns.add(InsnNode(Opcodes.IADD))
@@ -1987,15 +2110,41 @@ internal object AotModuleClassEmitter {
                     insns.add(VarInsnNode(Opcodes.ALOAD, 2))
                     WasmBytecodeEmitter.pushInt(insns, p)
                     insns.add(InsnNode(Opcodes.AALOAD))
-                    emitUnboxFromObject(insns, vt)
-                    emitStoreTopIntoSpill(insns, instanceInternalName, 0, vt, sIdx, 3)
+                    if (vt == IrValType.V128) {
+                        insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "spill", AotNames.SPILL_FRAME_DESC))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                        insns.add(InsnNode(Opcodes.DUP))
+                        WasmBytecodeEmitter.pushInt(insns, sIdx * 2)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                        WasmBytecodeEmitter.pushInt(insns, sIdx * 2 + 1)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                    } else {
+                        emitUnboxFromObject(insns, vt)
+                        emitStoreTopIntoSpill(insns, instanceInternalName, 0, vt, sIdx, 3)
+                    }
                 }
             }
             for (p in 0 until directCount) {
                 insns.add(VarInsnNode(Opcodes.ALOAD, 2))
                 WasmBytecodeEmitter.pushInt(insns, p)
                 insns.add(InsnNode(Opcodes.AALOAD))
-                emitUnboxFromObject(insns, ft.params[p])
+                if (ft.params[p] == IrValType.V128) {
+                    insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
+                    insns.add(InsnNode(Opcodes.DUP))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                    insns.add(InsnNode(Opcodes.DUP2_X1))
+                    insns.add(InsnNode(Opcodes.POP2))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                } else {
+                    emitUnboxFromObject(insns, ft.params[p])
+                }
             }
             insns.add(VarInsnNode(Opcodes.ALOAD, 0))
             insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, target.ownerInternalName, target.methodName, target.methodDescriptor, false))
@@ -2006,8 +2155,21 @@ internal object AotModuleClassEmitter {
                     insns.add(InsnNode(Opcodes.ARETURN))
                 }
                 1 -> {
-                    emitBoxPrimitiveIfNeeded(insns, ft.results[0])
-                    insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                    if (ft.results[0] == IrValType.V128) {
+                        // Snapshot reusable instance.v128Ret into a fresh V128Result copy.
+                        insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                        insns.add(TypeInsnNode(Opcodes.NEW, AotNames.V128_RESULT_INTERNAL))
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                        insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.V128_RESULT_INTERNAL, "<init>", "(JJ)V", false))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                    } else {
+                        emitBoxPrimitiveIfNeeded(insns, ft.results[0])
+                        insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                    }
                     insns.add(InsnNode(Opcodes.ICONST_1))
                     insns.add(TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"))
                     insns.add(InsnNode(Opcodes.DUP))
@@ -2025,9 +2187,19 @@ internal object AotModuleClassEmitter {
                     for (r in ft.results.indices) {
                         insns.add(VarInsnNode(Opcodes.ALOAD, 4))
                         WasmBytecodeEmitter.pushInt(insns, r)
-                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
-                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v$r", AotNames.jvmDesc(ft.results[r])))
-                        emitBoxPrimitiveIfNeeded(insns, ft.results[r])
+                        if (ft.results[r] == IrValType.V128) {
+                            insns.add(TypeInsnNode(Opcodes.NEW, AotNames.V128_RESULT_INTERNAL))
+                            insns.add(InsnNode(Opcodes.DUP))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${r}_lo", "J"))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${r}_hi", "J"))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.V128_RESULT_INTERNAL, "<init>", "(JJ)V", false))
+                        } else {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                            insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v$r", AotNames.jvmDesc(ft.results[r])))
+                            emitBoxPrimitiveIfNeeded(insns, ft.results[r])
+                        }
                         insns.add(InsnNode(Opcodes.AASTORE))
                     }
                     insns.add(VarInsnNode(Opcodes.ALOAD, 4))
@@ -2051,7 +2223,10 @@ internal object AotModuleClassEmitter {
         val desc = "(I[J)[J"
         val mn = MethodNode(Opcodes.ACC_PUBLIC, "invokeRaw", desc, null, null)
         val insns = mn.instructions
-        val candidates = (0 until ir.totalFunctionCount).toList()
+        val candidates = (0 until ir.totalFunctionCount).filter { fnIdx ->
+            val ft = funcTargets.getValue(fnIdx).funcType
+            ft.params.none { it == IrValType.V128 } && ft.results.none { it == IrValType.V128 }
+        }
         if (candidates.isEmpty()) {
             emitTrapInstruction(insns, "module has no callable functions")
             mn.maxStack = 4
@@ -2190,6 +2365,7 @@ internal object AotModuleClassEmitter {
                 insns.add(okLbl)
                 insns.add(InsnNode(Opcodes.ACONST_NULL))
             }
+            IrValType.V128 -> error("Cannot unpack v128 from LongArray")
         }
     }
 
@@ -2217,6 +2393,7 @@ internal object AotModuleClassEmitter {
                 insns.add(InsnNode(Opcodes.LCONST_0))
                 insns.add(endLbl)
             }
+            IrValType.V128 -> error("Cannot pack v128 into LongArray")
         }
     }
 
@@ -2228,6 +2405,7 @@ internal object AotModuleClassEmitter {
             IrValType.I64 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false))
             IrValType.F32 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false))
             IrValType.F64 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false))
+            IrValType.V128 -> error("V128 boxing requires explicit V128Result construction")
             IrValType.FUNCREF, IrValType.EXTERNREF -> {}
         }
     }
@@ -2250,6 +2428,7 @@ internal object AotModuleClassEmitter {
                 insns.add(TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"))
                 insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "doubleValue", "()D", false))
             }
+            IrValType.V128 -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
             IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
             IrValType.EXTERNREF -> {}
         }
@@ -2287,6 +2466,7 @@ internal object AotModuleClassEmitter {
             IrValType.I64 -> Opcodes.LASTORE
             IrValType.F32 -> Opcodes.FASTORE
             IrValType.F64 -> Opcodes.DASTORE
+            IrValType.V128 -> error("V128 spill store requires two-long handling")
             IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.AASTORE
         }
         insns.add(VarInsnNode(AotNames.storeOpcode(vt), scratchSlot))
@@ -2303,6 +2483,7 @@ internal object AotModuleClassEmitter {
         IrValType.I64 -> Triple("i64", "[J", Opcodes.LALOAD)
         IrValType.F32 -> Triple("f32", "[F", Opcodes.FALOAD)
         IrValType.F64 -> Triple("f64", "[D", Opcodes.DALOAD)
+        IrValType.V128 -> error("V128 spill uses flattened 2-long indexing")
         IrValType.FUNCREF, IrValType.EXTERNREF -> Triple("refs", "[Ljava/lang/Object;", Opcodes.AALOAD)
     }
 

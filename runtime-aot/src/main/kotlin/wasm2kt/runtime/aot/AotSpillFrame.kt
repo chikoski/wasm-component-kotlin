@@ -13,12 +13,13 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
  * immediately upon return, avoiding per-call `long[]` allocations.
  */
 @InternalWasm2KtApi
-class AotSpillFrame(
+class AotSpillFrame @JvmOverloads constructor(
     i32Capacity: Int,
     i64Capacity: Int,
     f32Capacity: Int,
     f64Capacity: Int,
     refCapacity: Int,
+    v128Capacity: Int = 0,
 ) {
     @JvmField
     val i32: IntArray = if (i32Capacity > 0) IntArray(i32Capacity) else EMPTY_INT
@@ -34,6 +35,10 @@ class AotSpillFrame(
 
     @JvmField
     val refs: Array<Any?> = if (refCapacity > 0) arrayOfNulls<Any?>(refCapacity) else EMPTY_REF
+
+    /** Flattened `v128` spill slots (`lo` at `2 * index`, `hi` at `2 * index + 1`). */
+    @JvmField
+    val v128: LongArray = if (v128Capacity > 0) LongArray(v128Capacity * 2) else EMPTY_LONG
 
     private companion object {
         val EMPTY_INT = IntArray(0)

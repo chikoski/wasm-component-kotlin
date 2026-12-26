@@ -440,30 +440,32 @@ class WasmIrTest {
 
     @Test
     fun `reports structured UnsupportedWasmFeatureException for unsupported proposals`() {
-        // 1. SIMD128 instruction inside imported=1 + body=0 => functionIndex = 1, moduleIndex = 3
+        // 1. Unimplemented Phase 2 SIMD128 instruction (i8x16.swizzle = 0xFD 0x0E) inside
+        // imported=1 + body=0 => functionIndex = 1, moduleIndex = 3
         val simdMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             2 to importSection(funcImport("env", "imp", 0)),
             3 to funcSection(0),
             10 to codeSection(
-                codeBody(emptyList(), listOf(0xFD, 0x0C) + List(16) { 0 } + listOf(0x1A)),
+                codeBody(emptyList(), listOf(0xFD, 0x0E)),
             ),
         )
         val simdErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdMod, moduleIndex = 3) }
         assertEquals("simd128", simdErr.feature)
         assertEquals(3, simdErr.moduleIndex)
         assertEquals(1, simdErr.functionIndex)
-        assertEquals("V128_CONST", simdErr.instructionName)
+        assertEquals("I8X16_SWIZZLE", simdErr.instructionName)
         assertTrue("core module 3" in simdErr.message!!)
         assertTrue("function 1" in simdErr.message!!)
 
-        // 2. SIMD128 v128 param type
+        // 2. SIMD128 v128 param type is supported in Phase 1 and uses canonical type code 'X'
         val simdTypeMod = wasmModule(
-            1 to typeSection(funcType(listOf(0x7B), emptyList())),
+            1 to typeSection(funcType(listOf(0x7B), listOf(0x7B))),
         )
-        val simdTypeErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdTypeMod, moduleIndex = 4) }
-        assertEquals("simd128", simdTypeErr.feature)
-        assertEquals(4, simdTypeErr.moduleIndex)
+        val parsedSimdType = CoreWasmParser.parse(simdTypeMod, moduleIndex = 4)
+        assertEquals(listOf(IrValType.V128), parsedSimdType.types.single().params)
+        assertEquals(listOf(IrValType.V128), parsedSimdType.types.single().results)
+        assertEquals("(X)X", parsedSimdType.types.single().compactSignature)
 
         // 3. Exception handling (tag section)
         val ehMod = wasmModule(
@@ -930,6 +932,11 @@ class WasmIrTest {
     @Test
     fun `CoreWasmParser and CoreWasmFeatureScanner agree across all 0xFD fixed SIMD128 unassigned holes and Relaxed SIMD`() {
         val unassigned = setOf(154, 162, 165, 166, 175, 176, 178, 179, 180, 187, 194, 197, 198, 207, 208, 210, 211, 212, 226, 238)
+        val phase1Implemented = buildSet {
+            addAll(0x00..0x0C)
+            addAll(0x0F..0x22)
+            addAll(0x4D..0x5D)
+        }
         fun moduleWithSimdSubOp(subOp: Int): ByteArray = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
@@ -945,10 +952,17 @@ class WasmIrTest {
                 }
             } else {
                 fixedCount++
-                val err = assertThrows<UnsupportedWasmFeatureException>("Assigned 0xFD $subOp must report simd128") {
-                    CoreWasmParser.parse(bytes, moduleIndex = 0)
+                if (subOp in phase1Implemented) {
+                    // Phase 1 opcodes are decoded by CoreWasmParser (and fail stack/immediate validation on the bare opcode).
+                    assertThrows<IllegalArgumentException>("Phase 1 0xFD $subOp without immediates/operands must fail validation") {
+                        CoreWasmParser.parse(bytes, moduleIndex = 0)
+                    }
+                } else {
+                    val err = assertThrows<UnsupportedWasmFeatureException>("Unimplemented Phase 2 0xFD $subOp must report simd128") {
+                        CoreWasmParser.parse(bytes, moduleIndex = 0)
+                    }
+                    assertEquals("simd128", err.feature)
                 }
-                assertEquals("simd128", err.feature)
                 val scanned = CoreWasmFeatureScanner.scanCoreModule(bytes)
                 assertTrue(scanned.usesSimd128, "Scanner must detect fixed SIMD128 for 0xFD $subOp")
                 assertFalse(scanned.usesRelaxedSimd, "Scanner must not mark fixed SIMD128 0xFD $subOp as Relaxed SIMD")
@@ -966,6 +980,80 @@ class WasmIrTest {
             assertTrue(scanned.usesSimd128)
             assertTrue(scanned.usesRelaxedSimd, "Scanner must detect Relaxed SIMD for 0xFD $subOp")
         }
+    }
+
+    @Test
+    fun `CoreWasmParser validates v128 lane indices, SIMD memarg natural alignment, and v128 const expressions`() {
+        val V128 = 0x7B
+        // Valid v128 global with v128.const + function using select (untyped & typed) and Phase 1 ops
+        val validMod = wasmModule(
+            1 to typeSection(funcType(listOf(V128, V128, I32), listOf(V128))),
+            3 to funcSection(0),
+            6 to listOf(
+                1, // 1 global
+                V128, 0x00, // const v128
+                0xFD, 0x0C, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                0x0B,
+            ),
+            10 to codeSection(
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x1B, // untyped select on v128
+                        0x23, 0x00, 0x20, 0x02, 0x1C, 0x01, V128, // typed select (result v128)
+                    ),
+                ),
+            ),
+        )
+        val ir = CoreWasmParser.parse(validMod, moduleIndex = 0)
+        assertEquals(
+            listOf(IrConstOp.V128Const(0x0807_0605_0403_0201L, 0x100F_0E0D_0C0B_0A09L)),
+            ir.definedGlobals.single().initExpr.ops,
+        )
+        assertTrue(WasmIrDump.dump(ir).contains("v128.const"))
+
+        // Out-of-range lane index on i8x16.extract_lane_s (lane=16 >= 16)
+        val badExtractLane = wasmModule(
+            1 to typeSection(funcType(listOf(V128), listOf(I32))),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x15, 16))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badExtractLane, 0) }
+
+        // Out-of-range lane index on f64x2.replace_lane (lane=2 >= 2)
+        val badReplaceLane = wasmModule(
+            1 to typeSection(funcType(listOf(V128, F64), listOf(V128))),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0xFD, 0x22, 2))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badReplaceLane, 0) }
+
+        // Out-of-range lane index on v128.load32_lane (lane=4 >= 4)
+        val badLoadLane = wasmModule(
+            1 to typeSection(funcType(listOf(I32, V128), listOf(V128))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0xFD, 0x56, 2, 0, 4))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badLoadLane, 0) }
+
+        // Alignment larger than natural on v128.load (align=5 > 4)
+        val badV128LoadAlign = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(V128))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x00, 5, 0))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badV128LoadAlign, 0) }
+
+        // Alignment larger than natural on v128.load8_splat (align=1 > 0)
+        val badSplatAlign = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(V128))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x07, 1, 0))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badSplatAlign, 0) }
     }
 
     @Test

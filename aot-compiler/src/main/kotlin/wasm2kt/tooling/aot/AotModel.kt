@@ -4,6 +4,8 @@ package wasm2kt.tooling.aot
 
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
+import org.objectweb.asm.tree.InsnList
+import org.objectweb.asm.tree.VarInsnNode
 import wasm2kt.runtime.aot.WasmValKind
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.tooling.ir.IrExportKind
@@ -152,6 +154,9 @@ object AotNames {
     const val TRAP_SUPPORT_INTERNAL = "$RUNTIME_PACKAGE/AotTrapSupport"
     const val NUMERICS_INTERNAL = "$RUNTIME_PACKAGE/WasmNumerics"
     const val OPS_INTERNAL = "$RUNTIME_PACKAGE/AotOps"
+    const val V128_RESULT_INTERNAL = "$RUNTIME_PACKAGE/V128Result"
+    const val V128_RESULT_DESC = "L$V128_RESULT_INTERNAL;"
+    const val SIMD_MEM_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdMemOps"
 
     const val MAX_DIRECT_JVM_PARAM_SLOTS = 240
 
@@ -160,6 +165,7 @@ object AotNames {
         IrValType.I64 -> WasmValKind.I64
         IrValType.F32 -> WasmValKind.F32
         IrValType.F64 -> WasmValKind.F64
+        IrValType.V128 -> WasmValKind.V128
         IrValType.FUNCREF -> WasmValKind.FUNCREF
         IrValType.EXTERNREF -> WasmValKind.EXTERNREF
     }
@@ -171,21 +177,37 @@ object AotNames {
         IrValType.I64 -> Type.LONG_TYPE
         IrValType.F32 -> Type.FLOAT_TYPE
         IrValType.F64 -> Type.DOUBLE_TYPE
+        IrValType.V128 -> Type.getObjectType(V128_RESULT_INTERNAL)
         IrValType.FUNCREF -> Type.getObjectType(FUNC_REF_INTERNAL)
         IrValType.EXTERNREF -> Type.getType(Any::class.java)
     }
 
+    /** Single-field / scalar JVM descriptor (disallowed for [IrValType.V128], which splits into two `J` fields). */
     fun jvmDesc(t: IrValType): String = when (t) {
         IrValType.I32 -> "I"
         IrValType.I64 -> "J"
         IrValType.F32 -> "F"
         IrValType.F64 -> "D"
+        IrValType.V128 -> error("V128 has no single scalar JVM descriptor; use paramJvmDesc/singleReturnJvmDesc or lo/hi fields")
         IrValType.FUNCREF -> FUNC_REF_DESC
         IrValType.EXTERNREF -> "Ljava/lang/Object;"
     }
 
+    /** JVM parameter descriptor fragment (`v128` passes two `long`s: `lo`, `hi`). */
+    fun paramJvmDesc(t: IrValType): String = when (t) {
+        IrValType.V128 -> "JJ"
+        else -> jvmDesc(t)
+    }
+
+    /** JVM single-value return descriptor (`v128` returns reusable [wasm2kt.runtime.aot.V128Result]). */
+    fun singleReturnJvmDesc(t: IrValType): String = when (t) {
+        IrValType.V128 -> V128_RESULT_DESC
+        else -> jvmDesc(t)
+    }
+
     fun slotSize(t: IrValType): Int = when (t) {
         IrValType.I64, IrValType.F64 -> 2
+        IrValType.V128 -> 4
         else -> 1
     }
 
@@ -196,6 +218,7 @@ object AotNames {
         IrValType.I64 -> "$RUNTIME_PACKAGE/I64Global"
         IrValType.F32 -> "$RUNTIME_PACKAGE/F32Global"
         IrValType.F64 -> "$RUNTIME_PACKAGE/F64Global"
+        IrValType.V128 -> "$RUNTIME_PACKAGE/V128Global"
         IrValType.FUNCREF -> "$RUNTIME_PACKAGE/FuncRefGlobal"
         IrValType.EXTERNREF -> "$RUNTIME_PACKAGE/ExternRefGlobal"
     }
@@ -207,6 +230,7 @@ object AotNames {
         IrValType.I64 -> "setI64Global"
         IrValType.F32 -> "setF32Global"
         IrValType.F64 -> "setF64Global"
+        IrValType.V128 -> "setV128Global"
         IrValType.FUNCREF -> "setFuncRefGlobal"
         IrValType.EXTERNREF -> "setExternRefGlobal"
     }
@@ -216,6 +240,7 @@ object AotNames {
         IrValType.I64 -> Opcodes.LLOAD
         IrValType.F32 -> Opcodes.FLOAD
         IrValType.F64 -> Opcodes.DLOAD
+        IrValType.V128 -> error("V128 requires emitLoadLocal (two LLOADs)")
         IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ALOAD
     }
 
@@ -224,7 +249,26 @@ object AotNames {
         IrValType.I64 -> Opcodes.LSTORE
         IrValType.F32 -> Opcodes.FSTORE
         IrValType.F64 -> Opcodes.DSTORE
+        IrValType.V128 -> error("V128 requires emitStoreLocal (two LSTOREs)")
         IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ASTORE
+    }
+
+    fun emitLoadLocal(insns: InsnList, t: IrValType, slot: Int) {
+        if (t == IrValType.V128) {
+            insns.add(VarInsnNode(Opcodes.LLOAD, slot))
+            insns.add(VarInsnNode(Opcodes.LLOAD, slot + 2))
+        } else {
+            insns.add(VarInsnNode(loadOpcode(t), slot))
+        }
+    }
+
+    fun emitStoreLocal(insns: InsnList, t: IrValType, slot: Int) {
+        if (t == IrValType.V128) {
+            insns.add(VarInsnNode(Opcodes.LSTORE, slot + 2))
+            insns.add(VarInsnNode(Opcodes.LSTORE, slot))
+        } else {
+            insns.add(VarInsnNode(storeOpcode(t), slot))
+        }
     }
 
     fun returnOpcode(t: IrValType): Int = when (t) {
@@ -232,7 +276,7 @@ object AotNames {
         IrValType.I64 -> Opcodes.LRETURN
         IrValType.F32 -> Opcodes.FRETURN
         IrValType.F64 -> Opcodes.DRETURN
-        IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ARETURN
+        IrValType.V128, IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ARETURN
     }
 
     fun multiValueKey(results: List<IrValType>): String =
@@ -245,7 +289,7 @@ object AotNames {
 
     fun returnTypeDesc(instanceInternalName: String, results: List<IrValType>): String = when (results.size) {
         0 -> "V"
-        1 -> jvmDesc(results[0])
+        1 -> singleReturnJvmDesc(results[0])
         else -> "L${multiValueInternalName(instanceInternalName, results)};"
     }
 
@@ -256,7 +300,7 @@ object AotNames {
     ): String = buildString {
         append('(')
         for (i in 0 until directParamCount) {
-            append(jvmDesc(funcType.params[i]))
+            append(paramJvmDesc(funcType.params[i]))
         }
         append('L')
         append(instanceInternalName)
@@ -281,7 +325,7 @@ object AotNames {
         buildString {
             append('(')
             val direct = countDirectParams(params)
-            for (i in 0 until direct) append(jvmDesc(params[i]))
+            for (i in 0 until direct) append(paramJvmDesc(params[i]))
             if (direct < params.size) {
                 append(SPILL_FRAME_DESC)
             }
@@ -293,6 +337,8 @@ object AotNames {
     fun memoryDataFieldName(index: Int): String = "mem_${index}_data"
     fun tableFieldName(index: Int): String = "tab_$index"
     fun globalFieldName(index: Int): String = "glob_$index"
+    fun globalLoFieldName(index: Int): String = "glob_${index}_lo"
+    fun globalHiFieldName(index: Int): String = "glob_${index}_hi"
     fun funcMethodName(index: Int): String = "func_$index"
     fun importBridgeName(index: Int): String = "imp_$index"
 }

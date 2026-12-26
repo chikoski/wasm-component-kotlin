@@ -230,6 +230,8 @@ internal class WasmByteCursor(
         return v
     }
 
+    fun readI64LE(): Long = readF64Bits()
+
     fun readUtf8Name(): String {
         val len = readUleb32()
         if (len > limit - pos) {

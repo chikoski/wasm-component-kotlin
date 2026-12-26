@@ -19,6 +19,7 @@ enum class WasmValKind(val code: Char) {
     I64('J'),
     F32('F'),
     F64('D'),
+    V128('X'),
     FUNCREF('R'),
     EXTERNREF('E'),
 }
