@@ -228,12 +228,78 @@ sealed interface WasmOp {
         fun toDouble(): Double = Double.fromBits(rawBits)
     }
 
+    data class V128Const(val lo: Long, val hi: Long) : WasmOp {
+        override val mnemonic: String get() = "v128.const"
+    }
+
     // --- Numeric unary / binary ---
     data class Unary(val op: UnaryOp) : WasmOp {
         override val mnemonic: String get() = op.mnemonic
     }
 
     data class Binary(val op: BinaryOp) : WasmOp {
+        override val mnemonic: String get() = op.mnemonic
+    }
+
+    // --- SIMD128 ---
+    data class SimdLoad(
+        val kind: SimdLoadKind,
+        val memoryIndex: Int,
+        val align: Int,
+        val offset: Long,
+    ) : WasmOp {
+        override val mnemonic: String get() = kind.mnemonic
+    }
+
+    data class SimdStore(
+        val memoryIndex: Int,
+        val align: Int,
+        val offset: Long,
+    ) : WasmOp {
+        override val mnemonic: String get() = "v128.store"
+    }
+
+    data class SimdLoadLane(
+        val kind: SimdLaneMemKind,
+        val memoryIndex: Int,
+        val align: Int,
+        val offset: Long,
+        val lane: Int,
+    ) : WasmOp {
+        override val mnemonic: String get() = kind.loadMnemonic
+    }
+
+    data class SimdStoreLane(
+        val kind: SimdLaneMemKind,
+        val memoryIndex: Int,
+        val align: Int,
+        val offset: Long,
+        val lane: Int,
+    ) : WasmOp {
+        override val mnemonic: String get() = kind.storeMnemonic
+    }
+
+    data class SimdSplat(val kind: SimdSplatKind) : WasmOp {
+        override val mnemonic: String get() = kind.mnemonic
+    }
+
+    data class SimdExtractLane(val kind: SimdExtractKind, val lane: Int) : WasmOp {
+        override val mnemonic: String get() = kind.mnemonic
+    }
+
+    data class SimdReplaceLane(val kind: SimdReplaceKind, val lane: Int) : WasmOp {
+        override val mnemonic: String get() = kind.mnemonic
+    }
+
+    data class SimdUnary(val op: SimdUnaryOp) : WasmOp {
+        override val mnemonic: String get() = op.mnemonic
+    }
+
+    data class SimdBinary(val op: SimdBinaryOp) : WasmOp {
+        override val mnemonic: String get() = op.mnemonic
+    }
+
+    data class SimdTernary(val op: SimdTernaryOp) : WasmOp {
         override val mnemonic: String get() = op.mnemonic
     }
 }
@@ -451,4 +517,106 @@ enum class BinaryOp(
     F64_MIN("f64.min", IrValType.F64, IrValType.F64),
     F64_MAX("f64.max", IrValType.F64, IrValType.F64),
     F64_COPYSIGN("f64.copysign", IrValType.F64, IrValType.F64),
+}
+
+/** SIMD128 linear memory load variant with natural log2 alignment and mnemonic. */
+enum class SimdLoadKind(
+    val mnemonic: String,
+    val maxAlign: Int,
+) {
+    V128("v128.load", 4),
+    I8X8_S("v128.load8x8_s", 3),
+    I8X8_U("v128.load8x8_u", 3),
+    I16X4_S("v128.load16x4_s", 3),
+    I16X4_U("v128.load16x4_u", 3),
+    I32X2_S("v128.load32x2_s", 3),
+    I32X2_U("v128.load32x2_u", 3),
+    I8_SPLAT("v128.load8_splat", 0),
+    I16_SPLAT("v128.load16_splat", 1),
+    I32_SPLAT("v128.load32_splat", 2),
+    I64_SPLAT("v128.load64_splat", 3),
+    I32_ZERO("v128.load32_zero", 2),
+    I64_ZERO("v128.load64_zero", 3),
+}
+
+/** SIMD128 lane memory load/store variant with natural log2 alignment and valid lane count. */
+enum class SimdLaneMemKind(
+    val loadMnemonic: String,
+    val storeMnemonic: String,
+    val maxAlign: Int,
+    val laneCount: Int,
+) {
+    LANE_8("v128.load8_lane", "v128.store8_lane", 0, 16),
+    LANE_16("v128.load16_lane", "v128.store16_lane", 1, 8),
+    LANE_32("v128.load32_lane", "v128.store32_lane", 2, 4),
+    LANE_64("v128.load64_lane", "v128.store64_lane", 3, 2),
+}
+
+/** SIMD128 scalar-to-vector splat variant. */
+enum class SimdSplatKind(
+    val mnemonic: String,
+    val inputType: IrValType,
+) {
+    I8X16("i8x16.splat", IrValType.I32),
+    I16X8("i16x8.splat", IrValType.I32),
+    I32X4("i32x4.splat", IrValType.I32),
+    I64X2("i64x2.splat", IrValType.I64),
+    F32X4("f32x4.splat", IrValType.F32),
+    F64X2("f64x2.splat", IrValType.F64),
+}
+
+/** SIMD128 lane extraction variant. */
+enum class SimdExtractKind(
+    val mnemonic: String,
+    val resultType: IrValType,
+    val laneCount: Int,
+) {
+    I8X16_S("i8x16.extract_lane_s", IrValType.I32, 16),
+    I8X16_U("i8x16.extract_lane_u", IrValType.I32, 16),
+    I16X8_S("i16x8.extract_lane_s", IrValType.I32, 8),
+    I16X8_U("i16x8.extract_lane_u", IrValType.I32, 8),
+    I32X4("i32x4.extract_lane", IrValType.I32, 4),
+    I64X2("i64x2.extract_lane", IrValType.I64, 2),
+    F32X4("f32x4.extract_lane", IrValType.F32, 4),
+    F64X2("f64x2.extract_lane", IrValType.F64, 2),
+}
+
+/** SIMD128 lane replacement variant. */
+enum class SimdReplaceKind(
+    val mnemonic: String,
+    val laneType: IrValType,
+    val laneCount: Int,
+) {
+    I8X16("i8x16.replace_lane", IrValType.I32, 16),
+    I16X8("i16x8.replace_lane", IrValType.I32, 8),
+    I32X4("i32x4.replace_lane", IrValType.I32, 4),
+    I64X2("i64x2.replace_lane", IrValType.I64, 2),
+    F32X4("f32x4.replace_lane", IrValType.F32, 4),
+    F64X2("f64x2.replace_lane", IrValType.F64, 2),
+}
+
+/** SIMD128 unary vector operator (`v128 -> v128` or `v128 -> i32`). */
+enum class SimdUnaryOp(
+    val mnemonic: String,
+    val resultType: IrValType = IrValType.V128,
+) {
+    V128_NOT("v128.not"),
+    V128_ANY_TRUE("v128.any_true", IrValType.I32),
+}
+
+/** SIMD128 binary vector operator (`v128, v128 -> v128`). */
+enum class SimdBinaryOp(
+    val mnemonic: String,
+) {
+    V128_AND("v128.and"),
+    V128_ANDNOT("v128.andnot"),
+    V128_OR("v128.or"),
+    V128_XOR("v128.xor"),
+}
+
+/** SIMD128 ternary vector operator (`v128, v128, v128 -> v128`). */
+enum class SimdTernaryOp(
+    val mnemonic: String,
+) {
+    V128_BITSELECT("v128.bitselect"),
 }

@@ -183,8 +183,19 @@ object WasmIrDump {
         is WasmOp.I64Const -> "i64.const ${op.value}"
         is WasmOp.F32Const -> "f32.const bits=0x${op.rawBits.toUInt().toString(16)} (${op.toFloat()})"
         is WasmOp.F64Const -> "f64.const bits=0x${op.rawBits.toULong().toString(16)} (${op.toDouble()})"
+        is WasmOp.V128Const -> "v128.const lo=0x${op.lo.toULong().toString(16)} hi=0x${op.hi.toULong().toString(16)}"
         is WasmOp.Unary -> op.op.mnemonic
         is WasmOp.Binary -> op.op.mnemonic
+        is WasmOp.SimdLoad -> "${op.kind.mnemonic} mem=${op.memoryIndex} align=${op.align} offset=${op.offset}"
+        is WasmOp.SimdStore -> "v128.store mem=${op.memoryIndex} align=${op.align} offset=${op.offset}"
+        is WasmOp.SimdLoadLane -> "${op.kind.loadMnemonic} mem=${op.memoryIndex} align=${op.align} offset=${op.offset} lane=${op.lane}"
+        is WasmOp.SimdStoreLane -> "${op.kind.storeMnemonic} mem=${op.memoryIndex} align=${op.align} offset=${op.offset} lane=${op.lane}"
+        is WasmOp.SimdSplat -> op.kind.mnemonic
+        is WasmOp.SimdExtractLane -> "${op.kind.mnemonic} ${op.lane}"
+        is WasmOp.SimdReplaceLane -> "${op.kind.mnemonic} ${op.lane}"
+        is WasmOp.SimdUnary -> op.op.mnemonic
+        is WasmOp.SimdBinary -> op.op.mnemonic
+        is WasmOp.SimdTernary -> op.op.mnemonic
         WasmOp.Unreachable -> "unreachable"
         WasmOp.Nop -> "nop"
     }
@@ -219,6 +230,7 @@ object WasmIrDump {
                 is IrConstOp.I64Const -> "i64.const ${op.value}"
                 is IrConstOp.F32Const -> "f32.const bits=0x${op.rawBits.toUInt().toString(16)}"
                 is IrConstOp.F64Const -> "f64.const bits=0x${op.rawBits.toULong().toString(16)}"
+                is IrConstOp.V128Const -> "v128.const lo=0x${op.lo.toULong().toString(16)} hi=0x${op.hi.toULong().toString(16)}"
                 is IrConstOp.GlobalGet -> "global.get ${op.globalIndex}:${op.valType.mnemonic}"
                 is IrConstOp.RefNull -> "ref.null ${op.valType.mnemonic}"
                 is IrConstOp.RefFunc -> "ref.func ${op.funcIndex}"

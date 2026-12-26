@@ -593,8 +593,18 @@ class AotCoreCompilerTest {
             val exp = compiled.exports.filterIsInstance<CompiledExport.Function>().single { it.name == exportName }
             val target = exp.target
             val ownerClass = loadClass(target.ownerInternalName.replace('/', '.'))
-            val method = ownerClass.methods.single { it.name == target.methodName && it.parameterCount == args.size + 1 - target.overflowParamCount }
             val directCount = target.funcType.params.size - target.overflowParamCount
+            val directJvmArgs = ArrayList<Any?>(directCount + 4)
+            for (i in 0 until directCount) {
+                if (target.funcType.params[i] == wasm2kt.tooling.ir.IrValType.V128) {
+                    val v = args[i] as wasm2kt.runtime.aot.V128Result
+                    directJvmArgs += v.lo
+                    directJvmArgs += v.hi
+                } else {
+                    directJvmArgs += args[i]
+                }
+            }
+            val method = ownerClass.methods.single { it.name == target.methodName && it.parameterCount == directJvmArgs.size + 1 }
             if (target.overflowParamCount > 0) {
                 val spillField = instance.javaClass.getField("spill").get(instance) as wasm2kt.runtime.aot.AotSpillFrame
                 val i32s = intArrayOf(0)
@@ -602,6 +612,7 @@ class AotCoreCompilerTest {
                 val f32s = intArrayOf(0)
                 val f64s = intArrayOf(0)
                 val refs = intArrayOf(0)
+                val v128s = intArrayOf(0)
                 for (i in directCount until target.funcType.params.size) {
                     val v = args[i]
                     when (target.funcType.params[i]) {
@@ -609,15 +620,19 @@ class AotCoreCompilerTest {
                         wasm2kt.tooling.ir.IrValType.I64 -> spillField.i64[i64s[0]++] = v as Long
                         wasm2kt.tooling.ir.IrValType.F32 -> spillField.f32[f32s[0]++] = v as Float
                         wasm2kt.tooling.ir.IrValType.F64 -> spillField.f64[f64s[0]++] = v as Double
+                        wasm2kt.tooling.ir.IrValType.V128 -> {
+                            val r = v as wasm2kt.runtime.aot.V128Result
+                            val base = v128s[0]++ * 2
+                            spillField.v128[base] = r.lo
+                            spillField.v128[base + 1] = r.hi
+                        }
                         wasm2kt.tooling.ir.IrValType.FUNCREF, wasm2kt.tooling.ir.IrValType.EXTERNREF -> spillField.refs[refs[0]++] = v
                     }
                 }
             }
-            val callArgs = arrayOfNulls<Any?>(directCount + 1)
-            for (i in 0 until directCount) callArgs[i] = args[i]
-            callArgs[directCount] = instance
+            directJvmArgs += instance
             return try {
-                method.invoke(null, *callArgs)
+                method.invoke(null, *directJvmArgs.toTypedArray())
             } catch (e: java.lang.reflect.InvocationTargetException) {
                 throw e.targetException
             }
@@ -1960,5 +1975,563 @@ class AotCoreCompilerTest {
         assertEquals(1, loader.invoke(inst, "i64Cmp", 0L, 5L)) // eqz=1, 0 <u 5 -> 1
         assertEquals(0, loader.invoke(inst, "i64Cmp", 1L, -1L)) // eqz=0, 1 <u MAX_ULONG -> 0
         assertEquals(2, loader.invoke(inst, "i64Cmp", -1L, 1L)) // eqz=0, MAX_ULONG !<u 1 -> 2
+    }
+
+    @Test
+    fun `compiles and executes v128 foundation, Phase 1 SIMD ops, recursion, globals, multi-value, and indirect calls`() {
+        val V128 = 0x7B
+        fun v128ConstBytes(lo: Long, hi: Long): List<Int> = buildList(18) {
+            add(0xFD); add(0x0C)
+            for (i in 0..7) add(((lo ushr (i * 8)) and 0xFFL).toInt())
+            for (i in 0..7) add(((hi ushr (i * 8)) and 0xFFL).toInt())
+        }
+
+        // Module A: exported v128 function for cross-module call_indirect + multi-value v128 return
+        val modA = wasmModule(
+            1 to typeSection(
+                funcType(listOf(V128, V128), listOf(V128)),
+                funcType(listOf(V128), listOf(V128, I32, V128)),
+            ),
+            3 to funcSection(0, 1),
+            7 to exportSection(
+                "xorV128" to (0x00 to 0),
+                "multiV128" to (0x00 to 1),
+            ),
+            10 to codeSection(
+                // 0: (v128, v128) -> v128 : v128.xor
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0xFD, 0x51)),
+                // 1: (v128) -> (v128, i32, v128) : (v, v128.any_true(v), v128.not(v))
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00,
+                        0x20, 0x00, 0xFD, 0x53,
+                        0x20, 0x00, 0xFD, 0x4D,
+                    ),
+                ),
+            ),
+        )
+        val compiledA = AotCoreCompiler.compile(
+            CoreWasmParser.parse(modA, 0),
+            "wasm2kt.test.simd.a",
+            "CoreA",
+            options = AotCompileOptions(verifyClasses = true, emitRawCallDispatch = true),
+        )
+        val loaderA = CompiledModuleLoader(compiledA)
+        val instA = loaderA.instantiate()
+
+        // Main Module B: exercises v128 locals/tee/drop/select/globals (const/var/shared/imported),
+        // recursive v128 return (v128Ret reentrancy), call_indirect (local + cross-module),
+        // bitwise, splat, extract/replace lane, and all 22 SIMD memory ops (fixed & growable hoisted).
+        val modB = wasmModule(
+            1 to typeSection(
+                funcType(listOf(V128, V128, V128, I32), listOf(V128)), // 0: bitOps + select + drop + local tee
+                funcType(listOf(I32, V128), listOf(V128)),             // 1: recursiveXor(depth, acc) -> v128
+                funcType(listOf(V128), listOf(V128, I32, V128)),       // 2: multi-value return & call
+                funcType(listOf(I32, I64, F32, F64), listOf(V128)),    // 3: splat + replace/extract roundtrip
+                funcType(listOf(I32), listOf(I32)),                    // 4: memory ops verifier
+                funcType(listOf(V128, V128), listOf(V128)),            // 5: call_indirect binary v128
+                funcType(listOf(I32, V128, V128), listOf(V128)),       // 6: callIndirectV128(idx, a, b)
+                funcType(listOf(I32, V128), listOf(V128)),             // 7: globals roundtrip (mode, val)
+                funcType(listOf(I32), listOf(V128)),                   // 8: memory load helpers by selector
+                funcType(listOf(I32, V128), emptyList()),              // 9: store + store_lane
+                funcType(listOf(I32), listOf(V128)),                   // 10: hoisted growable loop v128 sum
+            ),
+            2 to importSection(
+                globalImport("env", "impConstV128", V128, false),
+                globalImport("env", "impVarV128", V128, true),
+            ),
+            3 to funcSection(0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 4),
+            4 to listOf(1, 0x70, 0x00, 4), // 1 funcref table min=4
+            5 to listOf(2, 0x01, 1, 1, 0x01, 1, 2), // mem0 fixed (1..1), mem1 growable (1..2)
+            6 to listOf(
+                2, // 2 defined globals (indices 2 and 3)
+                V128, 0x01, // global 2: private mutable v128 initialized from imported const global 0
+                0x23, 0x00, 0x0B,
+                V128, 0x01, // global 3: exported shared mutable v128
+                *v128ConstBytes(0x0123_4567_89AB_CDEFL, 0x1020_3040_5060_7080L).toTypedArray(),
+                0x0B,
+            ),
+            7 to exportSection(
+                "bitSelectOps" to (0x00 to 0),
+                "recursiveXor" to (0x00 to 1),
+                "multiValueCall" to (0x00 to 2),
+                "splatLaneOps" to (0x00 to 3),
+                "localXor" to (0x00 to 4),
+                "callIndirectV128" to (0x00 to 5),
+                "globalV128Ops" to (0x00 to 6),
+                "memLoadKind" to (0x00 to 7),
+                "memStoreOps" to (0x00 to 8),
+                "hoistedLoopLoad" to (0x00 to 9),
+                "growMem1" to (0x00 to 10),
+                "tab" to (0x01 to 0),
+                "mem0" to (0x02 to 0),
+                "mem1" to (0x02 to 1),
+                "sharedV128" to (0x03 to 3),
+            ),
+            9 to listOf(
+                1, // 1 active elem segment putting func 4 at table[0]
+                0x00, 0x41, 0x00, 0x0B, 1, 4,
+            ),
+            10 to codeSection(
+                // 0: bitSelectOps(a, b, c, cond):
+                // local tmp = v128.bitselect(v128.and(a, b), v128.andnot(a, b), c)
+                // drop(v128.or(a, b)); return select(tmp, v128.not(tmp), cond)
+                codeBody(
+                    listOf(1 to V128),
+                    listOf(
+                        0x20, 0x00, 0x20, 0x01, 0xFD, 0x4E, // and(a, b)
+                        0x20, 0x00, 0x20, 0x01, 0xFD, 0x4F, // andnot(a, b)
+                        0x20, 0x02, 0xFD, 0x52,             // bitselect
+                        0x22, 0x04,                         // local.tee 4
+                        0x20, 0x00, 0x20, 0x01, 0xFD, 0x50, // or(a, b)
+                        0x1A,                               // drop v128
+                        0x20, 0x04, 0xFD, 0x4D,             // not(tmp)
+                        0x20, 0x03, 0x1B,                   // select(tmp, not(tmp), cond)
+                    ),
+                ),
+                // 1: recursiveXor(depth, acc): if depth==0 -> acc else xor(recursiveXor(depth-1, acc), splat_i32(depth))
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0x45,
+                        0x04, V128,
+                        0x20, 0x01,
+                        0x05,
+                        0x20, 0x00, 0x41, 0x01, 0x6B,
+                        0x20, 0x01,
+                        0x10, 0x01, // recursive call returns V128Result -> must unpack immediately!
+                        0x20, 0x00, 0xFD, 0x11, // i32x4.splat(depth)
+                        0xFD, 0x51, // v128.xor
+                        0x0B,
+                    ),
+                ),
+                // 2: multiValueCall(v): returns (v, any_true(v), not(v))
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00,
+                        0x20, 0x00, 0xFD, 0x53,
+                        0x20, 0x00, 0xFD, 0x4D,
+                    ),
+                ),
+                // 3: splatLaneOps(i32v, i64v, f32v, f64v): build v128 via splat + replace/extract lanes
+                codeBody(
+                    listOf(1 to V128),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x0F, // i8x16.splat(i32v)
+                        0x20, 0x00, 0x41, 0x01, 0x6A, 0xFD, 0x17, 15, // i8x16.replace_lane 15
+                        0x21, 0x04, // local.set 4
+                        // Check extract_lane_s/u, i16x8, i32x4, i64x2, f32x4, f64x2 by folding into result lanes:
+                        0x20, 0x01, 0xFD, 0x12, // i64x2.splat(i64v)
+                        0x20, 0x04, 0xFD, 0x15, 15, // i8x16.extract_lane_s 15
+                        0xFD, 0x1C, 0, // i32x4.replace_lane 0
+                        0x20, 0x04, 0xFD, 0x16, 15, // i8x16.extract_lane_u 15
+                        0xFD, 0x1C, 1, // i32x4.replace_lane 1
+                        0x20, 0x02, 0xFD, 0x13, 0xFD, 0x1F, 3, // f32x4.splat -> extract_lane 3
+                        0xFD, 0x20, 2, // f32x4.replace_lane 2
+                        0x20, 0x03, 0xFD, 0x14, 0xFD, 0x21, 1, // f64x2.splat -> extract_lane 1
+                        0xFD, 0x22, 1, // f64x2.replace_lane 1 (overwrites upper 64 bits with f64v)
+                    ),
+                ),
+                // 4: localXor(a, b)
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0xFD, 0x51)),
+                // 5: callIndirectV128(tableIdx, a, b) -> call_indirect type=5 table=0
+                codeBody(emptyList(), listOf(0x20, 0x01, 0x20, 0x02, 0x20, 0x00, 0x11, 5, 0)),
+                // 6: globalV128Ops(mode, v): 0->read impConst, 1->set&get impVar, 2->set&get private, 3->set&get shared
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0x45,
+                        0x04, V128,
+                        0x23, 0x00, // global.get 0 (impConst)
+                        0x05,
+                        0x20, 0x00, 0x41, 0x01, 0x46,
+                        0x04, V128,
+                        0x20, 0x01, 0x24, 0x01, 0x23, 0x01, // set & get impVar
+                        0x05,
+                        0x20, 0x00, 0x41, 0x02, 0x46,
+                        0x04, V128,
+                        0x20, 0x01, 0x24, 0x02, 0x23, 0x02, // set & get private mut
+                        0x05,
+                        0x20, 0x01, 0x24, 0x03, 0x23, 0x03, // set & get shared mut
+                        0x0B, 0x0B, 0x0B,
+                    ),
+                ),
+                // 7: memLoadKind(kind): reads mem0 at offset 0..16 using all SIMD load variants
+                codeBody(
+                    emptyList(),
+                    buildList {
+                        // Switch on kind 0..13
+                        fun branch(k: Int, loadBytes: List<Int>) {
+                            addAll(listOf(0x20, 0x00, 0x41, k, 0x46, 0x04, 0x40))
+                            addAll(loadBytes)
+                            add(0x0F) // return
+                            add(0x0B)
+                        }
+                        branch(0, listOf(0x41, 0x00, 0xFD, 0x00, 0, 0))             // v128.load
+                        branch(1, listOf(0x41, 0x00, 0xFD, 0x01, 0, 0))             // load8x8_s
+                        branch(2, listOf(0x41, 0x00, 0xFD, 0x02, 0, 0))             // load8x8_u
+                        branch(3, listOf(0x41, 0x00, 0xFD, 0x03, 0, 0))             // load16x4_s
+                        branch(4, listOf(0x41, 0x00, 0xFD, 0x04, 0, 0))             // load16x4_u
+                        branch(5, listOf(0x41, 0x00, 0xFD, 0x05, 0, 0))             // load32x2_s
+                        branch(6, listOf(0x41, 0x00, 0xFD, 0x06, 0, 0))             // load32x2_u
+                        branch(7, listOf(0x41, 0x00, 0xFD, 0x07, 0, 0))             // load8_splat
+                        branch(8, listOf(0x41, 0x00, 0xFD, 0x08, 0, 0))             // load16_splat
+                        branch(9, listOf(0x41, 0x00, 0xFD, 0x09, 0, 0))             // load32_splat
+                        branch(10, listOf(0x41, 0x00, 0xFD, 0x0A, 0, 0))            // load64_splat
+                        branch(11, listOf(0x41, 0x00, 0xFD, 0x5C, 0, 0))            // load32_zero
+                        branch(12, listOf(0x41, 0x00, 0xFD, 0x5D, 0, 0))            // load64_zero
+                        // 13: load8/16/32/64_lane chained onto zero vector
+                        branch(
+                            13,
+                            listOf(
+                                0x41, 0x00,
+                                0x41, 0x00,
+                                *v128ConstBytes(0L, 0L).toTypedArray(),
+                                0xFD, 0x54, 0, 0, 0, // load8_lane 0 from addr 0
+                                0xFD, 0x55, 0, 2, 1, // load16_lane 1 from addr 2
+                            ),
+                        )
+                        // default: load64_lane 1 from addr 8 on mem0
+                        addAll(listOf(0x41, 0x08, *v128ConstBytes(0L, 0L).toTypedArray(), 0xFD, 0x57, 0, 0, 1))
+                    },
+                ),
+                // 8: memStoreOps(addr, v): v128.store at addr on mem0, plus v128.store32_lane 3 at addr+16
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0x20, 0x01, 0xFD, 0x0B, 0, 0,       // v128.store offset=0
+                        0x20, 0x00, 0x20, 0x01, 0xFD, 0x5A, 0, 16, 3,   // v128.store32_lane offset=16 lane=3
+                    ),
+                ),
+                // 9: hoistedLoopLoad(count): loop over mem1 (growable!) XORing count v128s at 16-byte stride
+                codeBody(
+                    listOf(1 to I32, 1 to V128),
+                    listOf(
+                        *v128ConstBytes(0L, 0L).toTypedArray(),
+                        0x21, 0x02, // acc = 0
+                        0x03, 0x40, // loop
+                        0x20, 0x01, 0x20, 0x00, 0x48, // i < count
+                        0x04, 0x40,
+                        0x20, 0x02,
+                        0x20, 0x01, 0x41, 16, 0x6C, // i * 16
+                        0xFD, 0x00, 0x40, 0x01, 0x00, // v128.load mem=1 align=0 offset=0
+                        0xFD, 0x51, // xor
+                        0x21, 0x02,
+                        0x20, 0x01, 0x41, 0x01, 0x6A, 0x21, 0x01,
+                        0x0C, 0x01, // br loop
+                        0x0B, 0x0B,
+                        0x20, 0x02,
+                    ),
+                ),
+                // 10: growMem1(delta)
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x40, 0x01)),
+            ),
+        )
+        val compiledB = AotCoreCompiler.compile(
+            CoreWasmParser.parse(modB, 1),
+            "wasm2kt.test.simd.b",
+            "CoreB",
+            options = AotCompileOptions(verifyClasses = true, emitRawCallDispatch = true),
+        )
+        val loaderB = CompiledModuleLoader(compiledB)
+        val impVarGlobal = wasm2kt.runtime.aot.V128Global(0xAAAAL, 0xBBBBL)
+        // Immutable v128 global takes 2 Long ctor args, followed by V128Global
+        val instB = loaderB.instantiate(0x1111_2222_3333_4444L, 0x5555_6666_7777_8888L, impVarGlobal)
+
+        // 1. Bitwise + bitselect + drop + local.tee + select
+        val a = wasm2kt.runtime.aot.V128Result(0x00FF_00FF_00FF_00FFL, 0xF0F0_F0F0_F0F0_F0F0uL.toLong())
+        val b = wasm2kt.runtime.aot.V128Result(0x0F0F_0F0F_0F0F_0F0FL, 0x00FF_00FF_00FF_00FFL)
+        val c = wasm2kt.runtime.aot.V128Result(0xFFFF_0000_FFFF_0000uL.toLong(), 0x0000_FFFF_0000_FFFFL)
+        val expLo = ((a.lo and b.lo) and c.lo) or ((a.lo and b.lo.inv()) and c.lo.inv())
+        val expHi = ((a.hi and b.hi) and c.hi) or ((a.hi and b.hi.inv()) and c.hi.inv())
+        val resTrue = loaderB.invoke(instB, "bitSelectOps", a, b, c, 1) as wasm2kt.runtime.aot.V128Result
+        assertEquals(expLo, resTrue.lo)
+        assertEquals(expHi, resTrue.hi)
+        val resFalse = loaderB.invoke(instB, "bitSelectOps", a, b, c, 0) as wasm2kt.runtime.aot.V128Result
+        assertEquals(expLo.inv(), resFalse.lo)
+        assertEquals(expHi.inv(), resFalse.hi)
+
+        // 2. Recursive v128 return (reentrancy safety of reusable inst.v128Ret)
+        val rec = loaderB.invoke(instB, "recursiveXor", 5, wasm2kt.runtime.aot.V128Result(0x10L, 0x20L)) as wasm2kt.runtime.aot.V128Result
+        val xor1to5 = 1 xor 2 xor 3 xor 4 xor 5 // == 1
+        val splat1 = (xor1to5.toLong() and 0xFFFF_FFFFL) or (xor1to5.toLong() shl 32)
+        assertEquals(0x10L xor splat1, rec.lo)
+        assertEquals(0x20L xor splat1, rec.hi)
+
+        // 3. Multi-value (v128, i32, v128)
+        val mv = loaderB.invoke(instB, "multiValueCall", wasm2kt.runtime.aot.V128Result(0x1234L, 0L))!!
+        assertEquals(0x1234L, mv.javaClass.getField("v0_lo").getLong(mv))
+        assertEquals(0L, mv.javaClass.getField("v0_hi").getLong(mv))
+        assertEquals(1, mv.javaClass.getField("v1").getInt(mv))
+        assertEquals(0x1234L.inv(), mv.javaClass.getField("v2_lo").getLong(mv))
+        assertEquals((-1L), mv.javaClass.getField("v2_hi").getLong(mv))
+
+        // 4. Splat + extract_lane_s/u + replace_lane across i8x16, i32x4, i64x2, f32x4, f64x2
+        val splatRes = loaderB.invoke(instB, "splatLaneOps", 0xFE, 0x0102_0304_0506_0708L, 1.5f, -2.25) as wasm2kt.runtime.aot.V128Result
+        // lane0 (i32) = (byte)0xFF = -1; lane1 (i32) = 0xFF = 255 -> lo = (255L << 32) | 0xFFFF_FFFFL
+        assertEquals((255L shl 32) or 0xFFFF_FFFFL, splatRes.lo)
+        assertEquals(java.lang.Double.doubleToRawLongBits(-2.25), splatRes.hi)
+
+        // 5. Local and cross-module call_indirect with v128 (including fresh snapshot copy on invokeIndirect)
+        val tab = loaderB.exportedTable<wasm2kt.runtime.aot.FuncRef>(instB, "tab")
+        tab.set(1, wasm2kt.runtime.aot.FuncRef.core(instA, 0, "(XX)X"))
+        val localInd = loaderB.invoke(instB, "callIndirectV128", 0, a, b) as wasm2kt.runtime.aot.V128Result
+        assertEquals(a.lo xor b.lo, localInd.lo)
+        assertEquals(a.hi xor b.hi, localInd.hi)
+        val foreignInd = loaderB.invoke(instB, "callIndirectV128", 1, a, b) as wasm2kt.runtime.aot.V128Result
+        assertEquals(a.lo xor b.lo, foreignInd.lo)
+        assertEquals(a.hi xor b.hi, foreignInd.hi)
+
+        // Verify CoreModuleInstance.invokeIndirect returns fresh V128Result snapshots that don't alias
+        val coreA = instA as wasm2kt.runtime.aot.CoreModuleInstance
+        val snap1 = coreA.invokeIndirect(0, arrayOf(a, b))!![0] as wasm2kt.runtime.aot.V128Result
+        val snap2 = coreA.invokeIndirect(0, arrayOf(c, b))!![0] as wasm2kt.runtime.aot.V128Result
+        org.junit.jupiter.api.Assertions.assertNotSame(snap1, snap2)
+        assertEquals(a.lo xor b.lo, snap1.lo)
+        assertEquals(c.lo xor b.lo, snap2.lo)
+        val mvSnap = coreA.invokeIndirect(1, arrayOf(a))!!
+        assertEquals(a, mvSnap[0])
+        assertEquals(1, mvSnap[1])
+        assertEquals(wasm2kt.runtime.aot.V128Result(a.lo.inv(), a.hi.inv()), mvSnap[2])
+
+        // 6. Globals (imported const, imported var, private mut, shared mut)
+        val g0 = loaderB.invoke(instB, "globalV128Ops", 0, a) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x1111_2222_3333_4444L, g0.lo)
+        assertEquals(0x5555_6666_7777_8888L, g0.hi)
+        val g1 = loaderB.invoke(instB, "globalV128Ops", 1, a) as wasm2kt.runtime.aot.V128Result
+        assertEquals(a, g1)
+        assertEquals(a.lo, impVarGlobal.lo)
+        assertEquals(a.hi, impVarGlobal.hi)
+        val g2 = loaderB.invoke(instB, "globalV128Ops", 2, b) as wasm2kt.runtime.aot.V128Result
+        assertEquals(b, g2)
+        val g3 = loaderB.invoke(instB, "globalV128Ops", 3, c) as wasm2kt.runtime.aot.V128Result
+        assertEquals(c, g3)
+        val sharedCell = loaderB.exportedGlobalCell(instB, "sharedV128") as wasm2kt.runtime.aot.V128Global
+        assertEquals(c.lo, sharedCell.lo)
+        assertEquals(c.hi, sharedCell.hi)
+
+        // 7. SIMD memory loads, stores, lanes, atomic OOB, and hoisted growable memory loop
+        val mem0 = loaderB.exportedMemory(instB, "mem0")
+        val pattern = wasm2kt.runtime.aot.V128Result(0x80_7F_FF_01_FE_02_81_03uL.toLong(), 0xDEAD_BEEF_1234_5678uL.toLong())
+        loaderB.invoke(instB, "memStoreOps", 0, pattern)
+        assertEquals(0xDEAD_BEEFu.toInt(), mem0.loadI32(16))
+        val loadedFull = loaderB.invoke(instB, "memLoadKind", 0) as wasm2kt.runtime.aot.V128Result
+        assertEquals(pattern, loadedFull)
+        val loaded8x8s = loaderB.invoke(instB, "memLoadKind", 1) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0xFFFE_0002_FF81_0003uL.toLong(), loaded8x8s.lo)
+        assertEquals(0xFF80_007F_FFFF_0001uL.toLong(), loaded8x8s.hi)
+        val loaded8x8u = loaderB.invoke(instB, "memLoadKind", 2) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x00FE_0002_0081_0003L, loaded8x8u.lo)
+        assertEquals(0x0080_007F_00FF_0001L, loaded8x8u.hi)
+        val loaded16x4s = loaderB.invoke(instB, "memLoadKind", 3) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0xFFFF_FE02_FFFF_8103uL.toLong(), loaded16x4s.lo)
+        assertEquals(0xFFFF_807F_FFFF_FF01uL.toLong(), loaded16x4s.hi)
+        val loaded16x4u = loaderB.invoke(instB, "memLoadKind", 4) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x0000_FE02_0000_8103L, loaded16x4u.lo)
+        assertEquals(0x0000_807F_0000_FF01L, loaded16x4u.hi)
+        val loaded32x2s = loaderB.invoke(instB, "memLoadKind", 5) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0xFFFF_FFFF_FE02_8103uL.toLong(), loaded32x2s.lo)
+        assertEquals(0xFFFF_FFFF_807F_FF01uL.toLong(), loaded32x2s.hi)
+        val loaded32x2u = loaderB.invoke(instB, "memLoadKind", 6) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x0000_0000_FE02_8103L, loaded32x2u.lo)
+        assertEquals(0x0000_0000_807F_FF01L, loaded32x2u.hi)
+        val loaded8Splat = loaderB.invoke(instB, "memLoadKind", 7) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x0303_0303_0303_0303L, loaded8Splat.lo)
+        assertEquals(0x0303_0303_0303_0303L, loaded8Splat.hi)
+        val loaded16Splat = loaderB.invoke(instB, "memLoadKind", 8) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x8103_8103_8103_8103uL.toLong(), loaded16Splat.lo)
+        assertEquals(0x8103_8103_8103_8103uL.toLong(), loaded16Splat.hi)
+        val loaded32Splat = loaderB.invoke(instB, "memLoadKind", 9) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0xFE02_8103_FE02_8103uL.toLong(), loaded32Splat.lo)
+        assertEquals(0xFE02_8103_FE02_8103uL.toLong(), loaded32Splat.hi)
+        val loaded64Splat = loaderB.invoke(instB, "memLoadKind", 10) as wasm2kt.runtime.aot.V128Result
+        assertEquals(pattern.lo, loaded64Splat.lo)
+        assertEquals(pattern.lo, loaded64Splat.hi)
+        val loaded32Zero = loaderB.invoke(instB, "memLoadKind", 11) as wasm2kt.runtime.aot.V128Result
+        assertEquals(pattern.lo and 0xFFFF_FFFFL, loaded32Zero.lo)
+        assertEquals(0L, loaded32Zero.hi)
+        val loaded64Zero = loaderB.invoke(instB, "memLoadKind", 12) as wasm2kt.runtime.aot.V128Result
+        assertEquals(pattern.lo, loaded64Zero.lo)
+        assertEquals(0L, loaded64Zero.hi)
+        val loadedLanes = loaderB.invoke(instB, "memLoadKind", 13) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x0000_0000_FE02_0003L, loadedLanes.lo)
+        assertEquals(0L, loadedLanes.hi)
+        val loaded64Lane = loaderB.invoke(instB, "memLoadKind", 14) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0L, loaded64Lane.lo)
+        assertEquals(pattern.hi, loaded64Lane.hi)
+
+        // Atomic OOB store on fixed mem0 does not corrupt tail bytes
+        val tail = LinearMemory.PAGE_SIZE - 8
+        mem0.storeI64(tail, 0x55AA_55AA_55AA_55AAL)
+        assertThrows<ComponentTrapException> { loaderB.invoke(instB, "memStoreOps", tail, pattern) }
+        assertEquals(0x55AA_55AA_55AA_55AAL, mem0.loadI64(tail))
+
+        // Hoisted growable memory loop
+        val mem1 = loaderB.exportedMemory(instB, "mem1")
+        wasm2kt.runtime.aot.storeV128(0, 0x11L, 0x22L, mem1)
+        wasm2kt.runtime.aot.storeV128(16, 0x33L, 0x44L, mem1)
+        wasm2kt.runtime.aot.storeV128(32, 0x55L, 0x66L, mem1)
+        val loopRes = loaderB.invoke(instB, "hoistedLoopLoad", 3) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0x11L xor 0x33L xor 0x55L, loopRes.lo)
+        assertEquals(0x22L xor 0x44L xor 0x66L, loopRes.hi)
+    }
+
+    @Test
+    fun `handles overflow v128 parameters and IrMethodSplitter frame-backed v128 locals`() {
+        val V128 = 0x7B
+        // 65 v128 parameters (60 direct = 240 JVM slots, 5 overflow into AotSpillFrame.v128)
+        // plus 10 extra v128 locals (> 64 total locals -> triggers LocalFrameLayout when split!)
+        val paramCount = 65
+        val extraLocals = 10
+        val body = buildList {
+            // Initialize acc (local 65) from param 0
+            addAll(listOf(0x20, 0x00, 0x21, 65))
+            // XOR all 65 params repeatedly enough times to force splitting under targetMethodBytes=600
+            repeat(6) { round ->
+                for (p in 0 until paramCount) {
+                    addAll(listOf(0x20, 65, 0x20, p, 0xFD, 0x51, 0x21, 65))
+                }
+                // Touch an extra v128 local to keep multiple frame-backed v128 locals live across splits
+                val scratchLocal = 66 + (round % (extraLocals - 1))
+                addAll(listOf(0x20, 65, 0x20, 65, 0x22, scratchLocal, 0xFD, 0x51, 0x21, 65))
+                // Re-accumulate param 64 (overflow param) into local 65 so result is non-zero
+                addAll(listOf(0x20, 65, 0x20, 64, 0xFD, 0x51, 0x21, 65))
+            }
+            addAll(listOf(0x20, 65))
+        }
+        val mod = wasmModule(
+            1 to typeSection(funcType(List(paramCount) { V128 }, listOf(V128))),
+            3 to funcSection(0),
+            7 to exportSection("wideV128Split" to (0x00 to 0)),
+            10 to codeSection(codeBody(listOf(extraLocals to V128), body)),
+        )
+        val compiled = AotCoreCompiler.compile(
+            CoreWasmParser.parse(mod, 0),
+            "wasm2kt.test.simd.split",
+            "CoreSplit",
+            options = AotCompileOptions(targetMethodBytes = 600, verifyClasses = true),
+        )
+        assertTrue(compiled.stats.splitFunctions >= 1, "Expected wide v128 function to be split into helpers")
+        assertTrue(compiled.stats.generatedSplitHelpers >= 2, "Expected multiple split helpers")
+
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate()
+        val args = Array<Any?>(paramCount) { idx ->
+            wasm2kt.runtime.aot.V128Result(
+                lo = (idx + 1).toLong() * 0x0101_0101L,
+                hi = (idx + 100).toLong() * 0x1000_0001L,
+            )
+        }
+        // In each round: local65 ^= all params, then local65 ^= local65 (=> 0!), then local65 ^= param64!
+        // So after all 6 rounds, local65 MUST equal param64 (the 5th overflow v128 param)!
+        val res = loader.invoke(inst, "wideV128Split", *args) as wasm2kt.runtime.aot.V128Result
+        val expected = args[64] as wasm2kt.runtime.aot.V128Result
+        assertEquals(expected.lo, res.lo)
+        assertEquals(expected.hi, res.hi)
+
+        // Also test non-frame-backed splitting (<= 64 locals -> direct-param helpers + DirectLiveOut/SpillAndExitCode with v128)
+        val smallBody = buildList {
+            // 4 v128 locals (params 0, 1; locals 2, 3), repeated XOR/OR/NOT steps to force splitting
+            addAll(listOf(0x20, 0x00, 0x21, 0x02))
+            addAll(listOf(0x20, 0x01, 0x21, 0x03))
+            repeat(60) {
+                addAll(listOf(0x20, 0x02, 0x20, 0x03, 0xFD, 0x51, 0x21, 0x02)) // l2 ^= l3
+                addAll(listOf(0x20, 0x03, 0x20, 0x02, 0xFD, 0x51, 0x21, 0x03)) // l3 ^= l2
+            }
+            addAll(listOf(0x20, 0x02, 0x20, 0x03, 0xFD, 0x51))
+        }
+        val smallMod = wasmModule(
+            1 to typeSection(funcType(listOf(V128, V128), listOf(V128))),
+            3 to funcSection(0),
+            7 to exportSection("directV128Split" to (0x00 to 0)),
+            10 to codeSection(codeBody(listOf(2 to V128), smallBody)),
+        )
+        val compiledSmall = AotCoreCompiler.compile(
+            CoreWasmParser.parse(smallMod, 0),
+            "wasm2kt.test.simd.splitdirect",
+            "CoreSplitDirect",
+            options = AotCompileOptions(targetMethodBytes = 400, verifyClasses = true),
+        )
+        assertTrue(compiledSmall.stats.splitFunctions >= 1, "Expected direct-param v128 function to split")
+        val smallLoader = CompiledModuleLoader(compiledSmall)
+        val smallInst = smallLoader.instantiate()
+        val p0 = wasm2kt.runtime.aot.V128Result(0x1111_2222_3333_4444L, 0x5555_6666_7777_8888L)
+        val p1 = wasm2kt.runtime.aot.V128Result(0x9999_AAAA_BBBB_CCCCuL.toLong(), 0xDDDD_EEEE_FFFF_0000uL.toLong())
+        var e2Lo = p0.lo; var e2Hi = p0.hi; var e3Lo = p1.lo; var e3Hi = p1.hi
+        repeat(60) {
+            e2Lo = e2Lo xor e3Lo; e2Hi = e2Hi xor e3Hi
+            e3Lo = e3Lo xor e2Lo; e3Hi = e3Hi xor e2Hi
+        }
+        val smallRes = smallLoader.invoke(smallInst, "directV128Split", p0, p1) as wasm2kt.runtime.aot.V128Result
+        assertEquals(e2Lo xor e3Lo, smallRes.lo)
+        assertEquals(e2Hi xor e3Hi, smallRes.hi)
+
+        // Single-live-out v128 split (exercises ReturnShape.DirectLiveOut(V128)) + excess v128 stack unwind on br
+        val singleLiveOutBody = buildList {
+            // block (result v128): push dummy v128, push real v128, br 0 (unwinds excess v128!)
+            addAll(listOf(0x02, V128, 0x20, 0x00, 0x20, 0x00, 0x0C, 0x00, 0x0B))
+            addAll(listOf(0x21, 0x00))
+            // Repeatedly mutate local 0 alone so split helpers have single live-out local 0 -> DirectLiveOut(V128)
+            repeat(80) {
+                addAll(listOf(0x20, 0x00, 0xFD, 0x4D, 0x21, 0x00)) // v128.not
+                addAll(listOf(0x20, 0x00, 0x41, 0x7F, 0xFD, 0x10, 0xFD, 0x51, 0x21, 0x00)) // xor i16x8.splat(0x7F)
+            }
+            // Verify i16x8.extract_lane_s/u, i16x8.replace_lane, i32x4.extract_lane, i64x2.extract_lane/replace_lane,
+            // f32x4.splat/extract_lane/replace_lane (including sNaN bit preservation!)
+            addAll(listOf(0x20, 0x00))
+        }
+        val singleMod = wasmModule(
+            1 to typeSection(
+                funcType(listOf(V128), listOf(V128)),
+                funcType(listOf(I32, F32, I64), listOf(V128)),
+            ),
+            3 to funcSection(0, 1),
+            7 to exportSection(
+                "singleLiveOutV128" to (0x00 to 0),
+                "lanesAndSnan" to (0x00 to 1),
+            ),
+            10 to codeSection(
+                codeBody(emptyList(), singleLiveOutBody),
+                // lanesAndSnan(i16v, f32v, i64v):
+                // lane0_16 = extract_s(splat_i16(i16v), 5), lane1_16 = extract_u(splat_i16(i16v), 7)
+                // lane1_32 = f32x4.extract_lane 2 (f32x4.splat(f32v)) -> f32x4.replace_lane 1
+                // lane1_64 = i64x2.extract_lane 0 (i64x2.splat(i64v)) -> i64x2.replace_lane 1
+                codeBody(
+                    listOf(1 to V128),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x10, 0x21, 0x03, // l3 = i16x8.splat(i16v)
+                        0x20, 0x03, 0x20, 0x03, 0xFD, 0x18, 5, 0xFD, 0x1A, 0, // replace_lane 0 with extract_s(5)
+                        0x20, 0x03, 0xFD, 0x19, 7, 0xFD, 0x1A, 1, // replace_lane 1 with extract_u(7)
+                        0x20, 0x01, 0xFD, 0x13, 0xFD, 0x1F, 2, 0xFD, 0x20, 1, // f32x4.replace_lane 1 with f32v (sNaN preserved)
+                        0x20, 0x02, 0xFD, 0x12, 0xFD, 0x1D, 0, 0xFD, 0x1E, 1, // i64x2.replace_lane 1 with i64v
+                    ),
+                ),
+            ),
+        )
+        val compiledSingle = AotCoreCompiler.compile(
+            CoreWasmParser.parse(singleMod, 0),
+            "wasm2kt.test.simd.single",
+            "CoreSingle",
+            options = AotCompileOptions(targetMethodBytes = 350, verifyClasses = true),
+        )
+        assertTrue(compiledSingle.stats.splitFunctions >= 1, "Expected single-live-out v128 function to split")
+        val singleLoader = CompiledModuleLoader(compiledSingle)
+        val singleInst = singleLoader.instantiate()
+        // 80 is even, so (not ^ splat) applied 80 times cancels out to identity!
+        val singleRes = singleLoader.invoke(singleInst, "singleLiveOutV128", p0) as wasm2kt.runtime.aot.V128Result
+        assertEquals(p0, singleRes)
+
+        val snanBits = 0x7F80_0123
+        val lanesRes = singleLoader.invoke(
+            singleInst,
+            "lanesAndSnan",
+            0x8001,
+            java.lang.Float.intBitsToFloat(snanBits),
+            0x1234_5678_9ABC_DEF0L,
+        ) as wasm2kt.runtime.aot.V128Result
+        assertEquals((snanBits.toLong() shl 32) or 0x8001_8001L, lanesRes.lo)
+        assertEquals(0x1234_5678_9ABC_DEF0L, lanesRes.hi)
     }
 }

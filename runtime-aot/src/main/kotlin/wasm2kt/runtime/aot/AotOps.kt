@@ -305,4 +305,5 @@ object AotOps {
     @JvmStatic fun setF64Global(value: Double, global: F64Global) { global.value = value }
     @JvmStatic fun setFuncRefGlobal(value: FuncRef?, global: FuncRefGlobal) { global.value = value }
     @JvmStatic fun setExternRefGlobal(value: Any?, global: ExternRefGlobal) { global.value = value }
+    @JvmStatic fun setV128Global(lo: Long, hi: Long, global: V128Global) { global.lo = lo; global.hi = hi }
 }

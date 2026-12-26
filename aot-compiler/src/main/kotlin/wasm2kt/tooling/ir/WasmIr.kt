@@ -11,6 +11,7 @@ enum class IrValType(
     I64("i64", 'J'),
     F32("f32", 'F'),
     F64("f64", 'D'),
+    V128("v128", 'X'),
     FUNCREF("funcref", 'R'),
     EXTERNREF("externref", 'E'),
 }
@@ -203,6 +204,7 @@ sealed interface IrConstOp {
     data class I64Const(val value: Long) : IrConstOp
     data class F32Const(val rawBits: Int) : IrConstOp
     data class F64Const(val rawBits: Long) : IrConstOp
+    data class V128Const(val lo: Long, val hi: Long) : IrConstOp
     data class GlobalGet(val globalIndex: Int, val valType: IrValType) : IrConstOp
     data class RefNull(val valType: IrValType) : IrConstOp
     data class RefFunc(val funcIndex: Int) : IrConstOp

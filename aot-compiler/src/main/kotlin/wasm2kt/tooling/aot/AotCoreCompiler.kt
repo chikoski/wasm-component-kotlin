@@ -380,7 +380,7 @@ object AotCoreCompiler {
                 val direct = AotNames.countDirectParams(funcType.params)
                 val desc = buildString {
                     append('(')
-                    for (i in 0 until direct) append(AotNames.jvmDesc(funcType.params[i]))
+                    for (i in 0 until direct) append(AotNames.paramJvmDesc(funcType.params[i]))
                     append('I').append(AotNames.WASM_TABLE_DESC).append('L').append(instanceInternalName).append(';').append(')')
                     append(AotNames.returnTypeDesc(instanceInternalName, funcType.results))
                 }

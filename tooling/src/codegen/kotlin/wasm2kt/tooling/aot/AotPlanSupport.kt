@@ -22,6 +22,7 @@ import wasm2kt.runtime.aot.AotResourceTableDesc
 import wasm2kt.runtime.aot.AotSpillFrame
 import wasm2kt.runtime.aot.FuncRef
 import wasm2kt.runtime.aot.HostTrampoline
+import wasm2kt.runtime.aot.V128Result
 import wasm2kt.runtime.canonical.CanonicalAbi
 import wasm2kt.runtime.canonical.FuncType
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
@@ -164,26 +165,42 @@ internal class AotPlanEmissionHelper(
         for (g in ir.importedGlobals) {
             val arg = popInstantiateArg(argQueues, "global", g.module, g.name, init)
             val expectsVar = g.globalType.mutability == IrMutability.VAR
-            ctorArgs += when (val d = arg.def) {
-                is BuildCoreDef.InstanceFlags -> if (expectsVar) {
-                    CodeBlock.of("flags_%L", d.index)
-                } else {
-                    CodeBlock.of("flags_%L.value", d.index)
-                }
-                is BuildCoreDef.TaskMayBlock -> if (expectsVar) {
-                    CodeBlock.of("taskMayBlock")
-                } else {
-                    CodeBlock.of("taskMayBlock.value")
-                }
-                is BuildCoreDef.Export -> {
+            if (!expectsVar && g.globalType.valueType == IrValType.V128) {
+                val d = arg.def
+                if (d is BuildCoreDef.Export) {
                     val exp = globExport(d.ref)
-                    if (!expectsVar && exp.isBoxedCell) {
-                        CodeBlock.of("inst_%L.%L.value", d.ref.instance, exp.fieldName)
+                    if (exp.isBoxedCell) {
+                        ctorArgs += CodeBlock.of("inst_%L.%L.lo", d.ref.instance, exp.fieldName)
+                        ctorArgs += CodeBlock.of("inst_%L.%L.hi", d.ref.instance, exp.fieldName)
                     } else {
-                        CodeBlock.of("inst_%L.%L", d.ref.instance, exp.fieldName)
+                        ctorArgs += CodeBlock.of("inst_%L.%L_lo", d.ref.instance, exp.fieldName)
+                        ctorArgs += CodeBlock.of("inst_%L.%L_hi", d.ref.instance, exp.fieldName)
                     }
+                } else {
+                    error("Core module ${init.module} v128 global import ${g.module}::${g.name} has unsupported def $d")
                 }
-                else -> error("Core module ${init.module} global import ${g.module}::${g.name} has unsupported def $d")
+            } else {
+                ctorArgs += when (val d = arg.def) {
+                    is BuildCoreDef.InstanceFlags -> if (expectsVar) {
+                        CodeBlock.of("flags_%L", d.index)
+                    } else {
+                        CodeBlock.of("flags_%L.value", d.index)
+                    }
+                    is BuildCoreDef.TaskMayBlock -> if (expectsVar) {
+                        CodeBlock.of("taskMayBlock")
+                    } else {
+                        CodeBlock.of("taskMayBlock.value")
+                    }
+                    is BuildCoreDef.Export -> {
+                        val exp = globExport(d.ref)
+                        if (!expectsVar && exp.isBoxedCell) {
+                            CodeBlock.of("inst_%L.%L.value", d.ref.instance, exp.fieldName)
+                        } else {
+                            CodeBlock.of("inst_%L.%L", d.ref.instance, exp.fieldName)
+                        }
+                    }
+                    else -> error("Core module ${init.module} global import ${g.module}::${g.name} has unsupported def $d")
+                }
             }
         }
 
@@ -205,7 +222,11 @@ internal class AotPlanEmissionHelper(
                 var sigIdx = 0
                 for (p in 0 until directCount) {
                     if (sigIdx > 0) importsObj.add(", ")
-                    importsObj.add("p%L: %T", p, kotlinTypeForVal(ft.params[p]))
+                    if (ft.params[p] == IrValType.V128) {
+                        importsObj.add("p%L_lo: %T, p%L_hi: %T", p, LONG, p, LONG)
+                    } else {
+                        importsObj.add("p%L: %T", p, kotlinTypeForVal(ft.params[p]))
+                    }
                     sigIdx++
                 }
                 if (directCount < ft.params.size) {
@@ -219,21 +240,34 @@ internal class AotPlanEmissionHelper(
                 importsObj.add(" {\n").indent()
 
                 val paramExprs = ArrayList<CodeBlock>(ft.params.size)
+                val v128Args = HashMap<Int, Pair<CodeBlock, CodeBlock>>()
                 for (p in 0 until directCount) {
-                    paramExprs += CodeBlock.of("p%L", p)
+                    if (ft.params[p] == IrValType.V128) {
+                        v128Args[p] = CodeBlock.of("p%L_lo", p) to CodeBlock.of("p%L_hi", p)
+                        paramExprs += CodeBlock.of("p%L_lo", p)
+                    } else {
+                        paramExprs += CodeBlock.of("p%L", p)
+                    }
                 }
                 if (directCount < ft.params.size) {
                     val spillCounter = SpillSlotCounter()
                     for (p in directCount until ft.params.size) {
                         val vt = ft.params[p]
                         val sIdx = spillCounter.next(vt)
-                        val opVar = "op_$p"
-                        val field = spillArrayField(vt)
-                        when (vt) {
-                            IrValType.FUNCREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, FuncRef::class)
-                            else -> importsObj.addStatement("val %L = spill.%L[%L]", opVar, field, sIdx)
+                        if (vt == IrValType.V128) {
+                            importsObj.addStatement("val op_%L_lo = spill.v128[%L]", p, sIdx * 2)
+                            importsObj.addStatement("val op_%L_hi = spill.v128[%L]", p, sIdx * 2 + 1)
+                            v128Args[p] = CodeBlock.of("op_%L_lo", p) to CodeBlock.of("op_%L_hi", p)
+                            paramExprs += CodeBlock.of("op_%L_lo", p)
+                        } else {
+                            val opVar = "op_$p"
+                            val field = spillArrayField(vt)
+                            when (vt) {
+                                IrValType.FUNCREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, FuncRef::class)
+                                else -> importsObj.addStatement("val %L = spill.%L[%L]", opVar, field, sIdx)
+                            }
+                            paramExprs += CodeBlock.of("%L", opVar)
                         }
-                        paramExprs += CodeBlock.of("%L", opVar)
                     }
                 }
 
@@ -250,6 +284,7 @@ internal class AotPlanEmissionHelper(
                     resultTypes = ft.results,
                     rawArgsVar = null,
                     returnStyle = ReturnStyle.DIRECT(dstMvClass),
+                    v128Args = v128Args,
                 )
                 importsObj.unindent().add("}\n")
             }
@@ -312,9 +347,10 @@ internal class AotPlanEmissionHelper(
         resultTypes: List<IrValType>,
         rawArgsVar: String?,
         returnStyle: ReturnStyle,
+        v128Args: Map<Int, Pair<CodeBlock, CodeBlock>> = emptyMap(),
     ) {
         when (def) {
-            is BuildCoreDef.Export -> emitExportDefCall(out, def, paramExprs, returnStyle)
+            is BuildCoreDef.Export -> emitExportDefCall(out, def, paramExprs, returnStyle, v128Args)
             is BuildCoreDef.Trampoline -> emitTrampolineDefCall(
                 out,
                 def.index,
@@ -349,6 +385,7 @@ internal class AotPlanEmissionHelper(
         def: BuildCoreDef.Export,
         paramExprs: List<CodeBlock>,
         returnStyle: ReturnStyle,
+        v128Args: Map<Int, Pair<CodeBlock, CodeBlock>> = emptyMap(),
     ) {
         val exp = funcExport(def.ref)
         val target = exp.target
@@ -361,9 +398,15 @@ internal class AotPlanEmissionHelper(
             for (p in directCount until ft.params.size) {
                 val vt = ft.params[p]
                 val sIdx = spillCounter.next(vt)
-                out.add("%L.spill.%L[%L] = ", targetInstVar, spillArrayField(vt), sIdx)
-                    .add(paramExprs[p])
-                    .add("\n")
+                if (vt == IrValType.V128) {
+                    val (loExpr, hiExpr) = v128Args.getValue(p)
+                    out.add("%L.spill.v128[%L] = ", targetInstVar, sIdx * 2).add(loExpr).add("\n")
+                    out.add("%L.spill.v128[%L] = ", targetInstVar, sIdx * 2 + 1).add(hiExpr).add("\n")
+                } else {
+                    out.add("%L.spill.%L[%L] = ", targetInstVar, spillArrayField(vt), sIdx)
+                        .add(paramExprs[p])
+                        .add("\n")
+                }
             }
         }
 
@@ -371,7 +414,12 @@ internal class AotPlanEmissionHelper(
         val call = CodeBlock.builder()
         call.add("%T.%L(", ownerClass, target.methodName)
         for (p in 0 until directCount) {
-            call.add(paramExprs[p]).add(", ")
+            if (ft.params[p] == IrValType.V128) {
+                val (loExpr, hiExpr) = v128Args.getValue(p)
+                call.add(loExpr).add(", ").add(hiExpr).add(", ")
+            } else {
+                call.add(paramExprs[p]).add(", ")
+            }
         }
         call.add("%L)", targetInstVar)
         val callCode = call.build()
@@ -413,7 +461,12 @@ internal class AotPlanEmissionHelper(
                             out.add("val mv = ").add(callCode).add("\n")
                             out.addStatement("val res = %T()", dstMvClass)
                             for (rIdx in ft.results.indices) {
-                                out.addStatement("res.v%L = mv.v%L", rIdx, rIdx)
+                                if (ft.results[rIdx] == IrValType.V128) {
+                                    out.addStatement("res.v%L_lo = mv.v%L_lo", rIdx, rIdx)
+                                    out.addStatement("res.v%L_hi = mv.v%L_hi", rIdx, rIdx)
+                                } else {
+                                    out.addStatement("res.v%L = mv.v%L", rIdx, rIdx)
+                                }
                             }
                             out.addStatement("return res")
                         }
@@ -683,6 +736,7 @@ internal class AotPlanEmissionHelper(
             UnsupportedOperationException::class,
             "Cannot marshal non-null externref across LongArray boundary",
         )
+        IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
     }
 
     fun packToLong(expr: CodeBlock, vt: IrValType, packFuncRef: Boolean = false): CodeBlock = when (vt) {
@@ -700,6 +754,7 @@ internal class AotPlanEmissionHelper(
         IrValType.EXTERNREF -> CodeBlock.builder()
             .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null externref across LongArray boundary")
             .build()
+        IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
     }
 
     fun funcExport(ref: BuildCoreExportRef): CompiledExport.Function =
@@ -729,6 +784,7 @@ internal class AotPlanEmissionHelper(
         IrValType.I64 -> LONG
         IrValType.F32 -> FLOAT
         IrValType.F64 -> DOUBLE
+        IrValType.V128 -> V128Result::class.asTypeName()
         IrValType.FUNCREF -> FuncRef::class.asTypeName().copy(nullable = true)
         IrValType.EXTERNREF -> Any::class.asTypeName().copy(nullable = true)
     }
@@ -745,6 +801,7 @@ internal class AotPlanEmissionHelper(
         IrValType.F32 -> "f32"
         IrValType.F64 -> "f64"
         IrValType.FUNCREF, IrValType.EXTERNREF -> "refs"
+        IrValType.V128 -> "v128"
     }
 
     fun classNameFromInternal(internalName: String): ClassName {
@@ -786,7 +843,7 @@ internal class ModuleExportIndex(mod: CompiledAotModule) {
 }
 
 internal class SpillSlotCounter {
-    private val counts = IntArray(5)
+    private val counts = IntArray(6)
 
     fun next(vt: IrValType): Int {
         val k = when (vt) {
@@ -795,6 +852,7 @@ internal class SpillSlotCounter {
             IrValType.F32 -> 2
             IrValType.F64 -> 3
             IrValType.FUNCREF, IrValType.EXTERNREF -> 4
+            IrValType.V128 -> 5
         }
         return counts[k]++
     }

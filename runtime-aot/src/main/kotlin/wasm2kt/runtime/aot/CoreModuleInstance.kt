@@ -105,6 +105,7 @@ object AotDispatchSupport {
                             if (args[i] == null) 0L
                             else error("HostTrampoline cannot marshal non-null reference arguments for signature '$sig'")
                         }
+                        'X' -> error("HostTrampoline cannot marshal v128 arguments across LongArray boundary for signature '$sig'")
                         else -> error("Unsupported parameter signature code '${paramCodes[i].toInt().toChar()}' in '$sig'")
                     }
                 }
@@ -123,6 +124,7 @@ object AotDispatchSupport {
                 'F' -> java.lang.Float.intBitsToFloat(rawResults[i].toInt())
                 'D' -> java.lang.Double.longBitsToDouble(rawResults[i])
                 'R', 'E' -> if (rawResults[i] == 0L) null else error("HostTrampoline cannot return non-null references")
+                'X' -> error("HostTrampoline cannot return v128 across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported result signature code '${resultCodes[i].toInt().toChar()}' in '$sig'")
             }
         }
@@ -152,6 +154,7 @@ object AotDispatchSupport {
                         'F' -> java.lang.Float.intBitsToFloat(args[i].toInt())
                         'D' -> java.lang.Double.longBitsToDouble(args[i])
                         'R', 'E' -> if (args[i] == 0L) null else error("Cannot marshal non-null reference arguments across LongArray boundary for signature '$sig'")
+                        'X' -> error("Cannot marshal v128 arguments across LongArray boundary for signature '$sig'")
                         else -> error("Unsupported parameter signature code '${paramCodes[i].toInt().toChar()}' in '$sig'")
                     }
                 }
@@ -170,6 +173,7 @@ object AotDispatchSupport {
                 'F' -> java.lang.Float.floatToRawIntBits(res[i] as Float).toLong()
                 'D' -> java.lang.Double.doubleToRawLongBits(res[i] as Double)
                 'R', 'E' -> if (res[i] == null) 0L else error("Cannot marshal non-null reference results across LongArray boundary for signature '$sig'")
+                'X' -> error("Cannot marshal v128 results across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported result signature code '${resultCodes[i].toInt().toChar()}' in '$sig'")
             }
         }
@@ -213,5 +217,5 @@ object AotDispatchSupport {
     }
 
     private fun isSupportedCode(c: Char): Boolean =
-        c == 'I' || c == 'J' || c == 'F' || c == 'D' || c == 'R' || c == 'E'
+        c == 'I' || c == 'J' || c == 'F' || c == 'D' || c == 'X' || c == 'R' || c == 'E'
 }
