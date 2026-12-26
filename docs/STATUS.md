@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-25。対象ブランチは `fix/315-component-model-async-spec`。主な変更点は、Issue #315 に伴う Component Model Async 仕様改訂への追従、公式適合テストスイートの `5a1a972d` への更新、および再入 30 件と `outer` エイリアス検証に関する ADR-0010 との整理です。
+> 最終更新: 2026-12-26。対象ブランチは `fix/316-wasi-stream-unread-drop-future`。主な変更点は、Issue #316 に伴う `WasiPathDescriptor` の読み取り開始前ドロップ時 `Future` 完了修正と、`wasi:filesystem` シンボリックリンク仕様差分の明文化です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -125,6 +125,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #316 の `WasiPathDescriptor` `readViaStream` と `readDirectory` における読み取り開始前ドロップ時 `Future` 完了修正およびシンボリックリンク仕様差分の文書化
 * Issue #315 の Component Model Async 仕様改訂への追従と公式適合テストスイートの `5a1a972d` への更新
 * ADR-0027 Phase 5 ADR-0025 再評価と実行時構造・命名・アーキテクチャ文書の整理
 * ADR-0027 Phase 4 `:aot-compiler` 分離と `decomposer` セルフホスト化

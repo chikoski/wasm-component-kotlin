@@ -510,20 +510,47 @@ class WasiFilesystemModelTest {
 
         val root = WasiPathDescriptor.createRoot(sandbox, readOnly = false)
         try {
-            // 1. Mid-stream cancellation of readViaStream and readDirectory releases descriptors cleanly.
+            // 1. Pre-start close and mid-stream cancellation of readViaStream and readDirectory
+            //    complete result futures and release descriptors cleanly.
             val readDesc = root.openAt(PathFlags.NONE, "big.bin", OpenFlags.NONE, DescriptorFlags.READ).getOrThrow()
             readDesc.use { d ->
                 assertEquals(WitResult.Ok(Unit), d.advise(0uL, 1uL, Advice.NORMAL))
+                val (unreadStream, unreadDone) = d.readViaStream(0uL)
+                assertTrue(unreadStream is AutoCloseable)
+                (unreadStream as AutoCloseable).close()
+                unreadStream.close()
+                assertEquals(WitResult.Ok(Unit), withTimeout(5_000) { unreadDone.await() })
+
+                val (overflowStream, overflowDone) = d.readViaStream(Long.MAX_VALUE.toULong() + 1uL)
+                (overflowStream as AutoCloseable).close()
+                assertEquals(WitResult.Err(ErrorCode.Overflow), withTimeout(5_000) { overflowDone.await() })
+
                 val (stream, done) = d.readViaStream(0uL)
                 assertEquals(1, stream.take(1).toList().size)
                 assertEquals(WitResult.Ok(Unit), done.await())
+
+                val (fileReadDir, fileReadDirDone) = d.readDirectory()
+                (fileReadDir as AutoCloseable).close()
+                assertEquals(ErrorCode.NotDirectory, withTimeout(5_000) { fileReadDirDone.await() }.errorOrNull())
             }
+            val (closedReadStream, closedReadDone) = readDesc.readViaStream(0uL)
+            (closedReadStream as AutoCloseable).close()
+            assertEquals(ErrorCode.BadDescriptor, withTimeout(5_000) { closedReadDone.await() }.errorOrNull())
             assertEquals(ErrorCode.BadDescriptor, readDesc.advise(0uL, 1uL, Advice.NORMAL).errorOrNull())
             assertEquals(WitResult.Ok(Unit), root.unlinkFileAt("big.bin"))
             assertFalse(Files.exists(bigFile))
 
+            val (dirReadViaStream, dirReadViaDone) = root.readViaStream(0uL)
+            (dirReadViaStream as AutoCloseable).close()
+            assertEquals(ErrorCode.IsDirectory, withTimeout(5_000) { dirReadViaDone.await() }.errorOrNull())
+
             val dirDesc = root.openAt(PathFlags.NONE, "many", OpenFlags.DIRECTORY, DescriptorFlags.READ).getOrThrow()
             dirDesc.use { d ->
+                val (unreadDirStream, unreadDirDone) = d.readDirectory()
+                assertTrue(unreadDirStream is AutoCloseable)
+                (unreadDirStream as AutoCloseable).close()
+                assertEquals(WitResult.Ok(Unit), withTimeout(5_000) { unreadDirDone.await() })
+
                 val (dirStream, done) = d.readDirectory()
                 assertEquals(5, dirStream.take(5).toList().size)
                 assertEquals(WitResult.Ok(Unit), done.await())
