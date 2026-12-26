@@ -36,3 +36,5 @@
 | [0026](0026-map-type-support.md) | Component Model の `map<K, V>` 型サポート設計 | 承認 |
 | [0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) | AOT 専用アーキテクチャへの一本化、記録型 Wasmtime オラクル、および decomposer のセルフホスト化 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028 |
 | [0028](0028-relaxed-simd-android-api-33-requirement.md) | Relaxed SIMD 利用時に限った Android API 33 要件と Math.fma の隔離設計 | 承認 |
+| [0029](0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) | Core Wasm SIMD128 および Relaxed SIMD の AOT コンパイラとランタイム設計 | 提案 |
+| [0030](0030-self-contained-core-wasm-binary-parser.md) | chicory-wasm を置き換える自前 Kotlin Core Wasm バイナリパーサーの設計 | 提案 |
