@@ -80,7 +80,11 @@ pub fn decompose(component_bytes: &[u8]) -> Result<(Value, ModuleFiles)> {
     // copies a string or list imports both components' memories (#47).
     // Relaxed SIMD is enabled alongside WASM2 so components using `0xFD 0x100..0x113` can be
     // decomposed and inspected by the Gradle plugin's per-variant Android API 33 check (ADR-0028).
+    // Extended-const enables `i32`/`i64` `{add,sub,mul}` in constant expressions (#339).
+    // Note: wasmparser 0.254 still gates `global.get` of locally defined globals behind
+    // `WasmFeatures::GC`, which intentionally stays disabled until Wasm GC is supported.
     let features = (WasmFeatures::WASM2
+        | WasmFeatures::EXTENDED_CONST
         | WasmFeatures::RELAXED_SIMD
         | WasmFeatures::COMPONENT_MODEL
         | WasmFeatures::MULTI_MEMORY
@@ -1947,6 +1951,59 @@ mod tests {
             0x02, 0xfd, 0x85, 0x02, 0x0b,
         ];
         let (_plan, modules) = decompose(component).expect("Relaxed SIMD component should decompose (ADR-0028)");
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "core0.wasm");
+    }
+
+    #[test]
+    fn extended_const_component_decomposes() {
+        // Minimal valid component wrapping one core module whose globals, active data offset,
+        // and active elem offset use extended constant expressions (`i32.{add,sub,mul}` and
+        // `i64.{add,sub,mul}`).
+        let mut core_mod = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        fn push_sec(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+            out.push(id);
+            let mut n = payload.len();
+            loop {
+                let b = (n & 0x7f) as u8;
+                n >>= 7;
+                out.push(if n == 0 { b } else { b | 0x80 });
+                if n == 0 {
+                    break;
+                }
+            }
+            out.extend_from_slice(payload);
+        }
+        // type 0: () -> ()
+        push_sec(&mut core_mod, 1, &[0x01, 0x60, 0x00, 0x00]);
+        // func 0: type 0
+        push_sec(&mut core_mod, 3, &[0x01, 0x00]);
+        // table 0: funcref min=8
+        push_sec(&mut core_mod, 4, &[0x01, 0x70, 0x00, 0x08]);
+        // memory 0: min=1
+        push_sec(&mut core_mod, 5, &[0x01, 0x00, 0x01]);
+        // globals:
+        //   g0: const i32 = (10 + 5) * 2 - 4
+        //   g1: const i64 = (20 - 6) * 3 + 1
+        push_sec(
+            &mut core_mod,
+            6,
+            &[
+                0x02, // count = 2
+                0x7f, 0x00, 0x41, 0x0a, 0x41, 0x05, 0x6a, 0x41, 0x02, 0x6c, 0x41, 0x04, 0x6b, 0x0b,
+                0x7e, 0x00, 0x42, 0x14, 0x42, 0x06, 0x7d, 0x42, 0x03, 0x7e, 0x42, 0x01, 0x7c, 0x0b,
+            ],
+        );
+        // elem 0: active table 0 offset (1 + 2) [func 0]
+        push_sec(&mut core_mod, 9, &[0x01, 0x00, 0x41, 0x01, 0x41, 0x02, 0x6a, 0x0b, 0x01, 0x00]);
+        // code 0: empty body
+        push_sec(&mut core_mod, 10, &[0x01, 0x02, 0x00, 0x0b]);
+        // data 0: active mem 0 offset (4 * 4) "ok"
+        push_sec(&mut core_mod, 11, &[0x01, 0x00, 0x41, 0x04, 0x41, 0x04, 0x6c, 0x0b, 0x02, b'o', b'k']);
+
+        let mut component = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        push_sec(&mut component, 1, &core_mod);
+        let (_plan, modules) = decompose(&component).expect("Extended-const component should decompose (#339)");
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].0, "core0.wasm");
     }

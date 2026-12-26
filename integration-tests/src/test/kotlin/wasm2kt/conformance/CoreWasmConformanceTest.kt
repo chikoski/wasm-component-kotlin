@@ -115,6 +115,99 @@ class CoreWasmConformanceTest {
         }
     }
 
+    @TestFactory
+    fun `core wasm 3_0 extended-const and module-defined immutable global conformance tests`(): List<DynamicNode> {
+        val customDir = work.resolve("_custom")
+        Files.createDirectories(customDir)
+        val wastFile = customDir.resolve("extended_const_defined_globals.wast")
+        Files.writeString(
+            wastFile,
+            """
+            ;; WebAssembly 3.0 extended-const and module-defined immutable globals in constant expressions (#339).
+            (module
+              (import "spectest" "global_i32" (global ${'$'}imp32 i32))
+              (import "spectest" "global_i64" (global ${'$'}imp64 i64))
+
+              (global ${'$'}g0 i32 (i32.const 10))
+              (global ${'$'}g1 i32 (i32.add (global.get ${'$'}g0) (i32.const 5)))
+              (global ${'$'}g2 i32 (i32.sub (i32.mul (global.get ${'$'}g1) (i32.const 4)) (global.get ${'$'}g0)))
+              (global ${'$'}g3 i32 (i32.add (global.get ${'$'}imp32) (global.get ${'$'}g2)))
+              (global ${'$'}gmut (mut i32) (i32.add (global.get ${'$'}g2) (i32.const 1)))
+
+              (global ${'$'}l0 i64 (i64.const 20))
+              (global ${'$'}l1 i64 (i64.sub (i64.mul (global.get ${'$'}l0) (i64.const 3)) (i64.const 7)))
+              (global ${'$'}l2 i64 (i64.add (global.get ${'$'}imp64) (global.get ${'$'}l1)))
+
+              (global ${'$'}f0 funcref (ref.func ${'$'}answer))
+              (global ${'$'}f1 funcref (global.get ${'$'}f0))
+
+              (table ${'$'}t 16 funcref)
+              (memory ${'$'}m0 1)
+              (memory ${'$'}m1 1)
+
+              ;; Active elem using defined immutable global arithmetic offset and defined funcref global item.
+              (elem (table ${'$'}t) (offset (i32.sub (global.get ${'$'}g1) (global.get ${'$'}g0))) funcref (item (global.get ${'$'}f1)))
+              ;; Passive elem using defined funcref global item.
+              (elem ${'$'}passive funcref (item (global.get ${'$'}f1)))
+
+              ;; Active data segments using defined immutable global arithmetic offsets across multiple memories.
+              (data (memory ${'$'}m0) (offset (i32.add (global.get ${'$'}g0) (global.get ${'$'}g1))) "\2a\2b")
+              (data (memory ${'$'}m1) (offset (i32.mul (global.get ${'$'}g0) (i32.const 3))) "\55\aa")
+
+              (func ${'$'}answer (result i32) (i32.const 42))
+
+              (func (export "get-g2") (result i32) (global.get ${'$'}g2))
+              (func (export "get-g3") (result i32) (global.get ${'$'}g3))
+              (func (export "get-gmut") (result i32) (global.get ${'$'}gmut))
+              (func (export "get-l2") (result i64) (global.get ${'$'}l2))
+              (func (export "call-active-elem") (result i32)
+                (call_indirect ${'$'}t (result i32) (i32.const 5))
+              )
+              (func (export "call-passive-elem") (result i32)
+                (table.init ${'$'}t ${'$'}passive (i32.const 9) (i32.const 0) (i32.const 1))
+                (call_indirect ${'$'}t (result i32) (i32.const 9))
+              )
+              (func (export "read-m0") (result i32) (i32.load8_u ${'$'}m0 (i32.const 25)))
+              (func (export "read-m1") (result i32) (i32.load8_u ${'$'}m1 (i32.const 31)))
+            )
+
+            (assert_return (invoke "get-g2") (i32.const 50))
+            (assert_return (invoke "get-g3") (i32.const 716))
+            (assert_return (invoke "get-gmut") (i32.const 51))
+            (assert_return (invoke "get-l2") (i64.const 719))
+            (assert_return (invoke "call-active-elem") (i32.const 42))
+            (assert_return (invoke "call-passive-elem") (i32.const 42))
+            (assert_return (invoke "read-m0") (i32.const 0x2a))
+            (assert_return (invoke "read-m1") (i32.const 0xaa))
+
+            ;; Self-reference, forward reference, and mutable defined globals remain invalid.
+            (assert_invalid
+              (module (global i32 (global.get 0)))
+              "unknown global"
+            )
+            (assert_invalid
+              (module (global i32 (global.get 1)) (global i32 (i32.const 0)))
+              "unknown global"
+            )
+            (assert_invalid
+              (module (global (mut i32) (i32.const 0)) (global i32 (global.get 0)))
+              "constant expression required"
+            )
+            (assert_invalid
+              (module (table 1 funcref) (global (mut i32) (i32.const 0)) (elem (global.get 0) ${'$'}f) (func ${'$'}f))
+              "constant expression required"
+            )
+            (assert_invalid
+              (module (memory 1) (global (mut i32) (i32.const 0)) (data (global.get 0) "a"))
+              "constant expression required"
+            )
+            """.trimIndent(),
+        )
+        val rel = "_custom/extended_const_defined_globals.wast"
+        val run = WastRun(wastFile, rel).also { activeRuns.add(it) }
+        return listOf(DynamicContainer.dynamicContainer(rel, run.tests()))
+    }
+
     private class LinkageException(message: String) : RuntimeException(message)
 
     private data class ExternHostRef(val id: String) {

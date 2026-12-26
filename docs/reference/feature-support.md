@@ -35,6 +35,7 @@ WIT・Canonical ABI・Component Model の各機能について、バックエン
 | 実行時間・メモリの上限と強制中断 | 未対応 | 未対応 | [#77](https://github.com/chikoski/wasm-component-kotlin/issues/77)。信頼できるコンポーネントのみを実行する前提 |
 | Core Wasm 固定長 SIMD128 | 対応 | — | 全 236 命令を 2 本の `long` 表現と静的ヘルパーで実装し、Android API 26 互換を維持しています。詳細は [#326](https://github.com/chikoski/wasm-component-kotlin/issues/326) と [ADR-0029](../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) を参照してください |
 | Core Wasm 3.0 Relaxed SIMD | 対応 | — | 全 20 命令を実装しました。16 命令は WebAssembly 3.0 決定論プロファイルに適合し、`Math.fma` を用いる FMA 4 命令は単一丸めによる Full Profile 適合です。FMA 4 命令は `:runtime-aot-relaxed-simd` へ隔離し、Relaxed SIMD 利用時に限りビルド時に Android `minSdk` 33 以上を要求します。詳細は [#345](https://github.com/chikoski/wasm-component-kotlin/issues/345)、[ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md)、および [ADR-0029](../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) を参照してください |
+| Core Wasm 3.0 Extended Constant Expressions | 対応 | — | `CoreWasmParser` と `AotModuleClassEmitter` は `i32`・`i64` の `add`・`sub`・`mul` と同一モジュール内の先行定義不変グローバルへの `global.get` に対応しています。`decomposer` では `WasmFeatures::EXTENDED_CONST` を有効化しています。ただし、`decomposer` の `wasmparser` 0.254 ではモジュール内定義グローバルへの `global.get` が `WasmFeatures::GC` 依存のため、コンポーネント分解段階での拡張定数式の対応範囲は `i32`・`i64` の算術演算までとなります。詳細は [#339](https://github.com/chikoski/wasm-component-kotlin/issues/339) を参照してください |
 
 ## 4. 公式テストスイート
 

@@ -17,3 +17,11 @@ imports.wast:492  # ADR-0013 / ADR-0023: multi-memory allows multiple memories p
 imports.wast:496  # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
 memory.wast:10    # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
 memory.wast:11    # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
+
+# Pre-WebAssembly 3.0 assertions contradicted by #339 (module-defined immutable globals in constant expressions).
+data.wast:89      # #339: WebAssembly 3.0 allows module-defined immutable globals in data offset constant expressions
+data.wast:93      # #339: WebAssembly 3.0 allows module-defined immutable globals in data offset constant expressions
+elem.wast:171     # #339: WebAssembly 3.0 allows module-defined immutable globals in elem offset constant expressions
+elem.wast:175     # #339: WebAssembly 3.0 allows module-defined immutable globals in elem offset constant expressions
+global.wast:352   # #339: WebAssembly 3.0 allows previously defined immutable globals in global constant initializers
+global.wast:356   # #339: WebAssembly 3.0 allows previously defined immutable globals in global constant initializers
