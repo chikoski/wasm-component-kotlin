@@ -24,6 +24,7 @@ import wasm2kt.runtime.aot.HostTrampoline
 import wasm2kt.runtime.aot.I32Global
 import wasm2kt.runtime.aot.I64Global
 import wasm2kt.runtime.aot.LinearMemory
+import wasm2kt.runtime.aot.V128Global
 import wasm2kt.runtime.aot.V128Result
 import wasm2kt.runtime.aot.WasmTable
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
@@ -50,7 +51,7 @@ import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 
 /**
- * Core WebAssembly 2.0 specification reference test runner (`conformance/core-wasm/spec`, excluding
+ * Core WebAssembly 2.0 specification reference test runner (`conformance/core-wasm/spec`, including
  * `simd/`).
  *
  * Each `.wast` file is lowered via `wasm-tools json-from-wast`; every binary module is lowered
@@ -97,8 +98,10 @@ class CoreWasmConformanceTest {
 
     @TestFactory
     fun `core wasm 2_0 spec conformance tests on AOT bytecode compiler`(): List<DynamicNode> {
-        val wastFiles = Files.list(suite).use { s ->
-            s.filter { it.name.endsWith(".wast") }.sorted().toList()
+        val wastFiles = Files.walk(suite).use { s ->
+            s.filter { Files.isRegularFile(it) && it.name.endsWith(".wast") }
+                .sorted(Comparator.comparing { suite.relativize(it).invariantSeparatorsPathString })
+                .toList()
         }
         return wastFiles.map { wast ->
             val rel = suite.relativize(wast).invariantSeparatorsPathString
@@ -459,7 +462,15 @@ class CoreWasmConformanceTest {
             val ctorArgs = ArrayList<Any?>()
             for (m in resolvedMemories) ctorArgs += m.memory
             for (t in resolvedTables) ctorArgs += t.table
-            for (g in resolvedGlobals) ctorArgs += g.importArgValue
+            for (g in resolvedGlobals) {
+                if (g.valType == IrValType.V128 && g.mutability == IrMutability.CONST) {
+                    val v = g.importArgValue as V128Result
+                    ctorArgs += v.lo
+                    ctorArgs += v.hi
+                } else {
+                    ctorArgs += g.importArgValue
+                }
+            }
 
             val importsInterface = compiled.importsInterfaceInternalName?.let { internal ->
                 val ifaceClass = loader.loadClass(internal.replace('/', '.'))
@@ -583,12 +594,25 @@ class CoreWasmConformanceTest {
             val params = ft.params
             val argsList = rawArgs ?: EMPTY_ARGS
             val hasSpill = method.parameterTypes.lastOrNull() == AotSpillFrame::class.java
+            val directWasmArgs = ArrayList<Any?>(params.size)
+            val directJvmCount = if (hasSpill) argsList.size - 1 else argsList.size
+            var jvmIdx = 0
+            var wasmIdx = 0
+            while (jvmIdx < directJvmCount) {
+                if (params[wasmIdx] == IrValType.V128) {
+                    val lo = argsList[jvmIdx++] as Long
+                    val hi = argsList[jvmIdx++] as Long
+                    directWasmArgs += V128Result(lo, hi)
+                } else {
+                    directWasmArgs += argsList[jvmIdx++]
+                }
+                wasmIdx++
+            }
             val wasmArgs: Array<Any?> = if (!hasSpill) {
-                argsList
+                directWasmArgs.toTypedArray()
             } else {
-                val directCount = method.parameterCount - 1
                 val spill = argsList.last() as AotSpillFrame
-                unpackSpilledArgs(params, argsList, directCount, spill)
+                unpackSpilledArgs(params, directWasmArgs.toTypedArray(), wasmIdx, spill)
             }
             val results = target.invoker(wasmArgs)
             return when (ft.results.size) {
@@ -597,7 +621,17 @@ class CoreWasmConformanceTest {
                 else -> {
                     val tupleClass = method.returnType
                     val tupleCtor = tupleClass.constructors.single()
-                    tupleCtor.newInstance(*results)
+                    val ctorArgs = ArrayList<Any?>(ft.results.size + 4)
+                    for (i in ft.results.indices) {
+                        if (ft.results[i] == IrValType.V128) {
+                            val v = results[i] as V128Result
+                            ctorArgs += v.lo
+                            ctorArgs += v.hi
+                        } else {
+                            ctorArgs += results[i]
+                        }
+                    }
+                    tupleCtor.newInstance(*ctorArgs.toTypedArray())
                 }
             }
         }
@@ -625,18 +659,31 @@ class CoreWasmConformanceTest {
                     is CompiledExport.Function -> {
                         val target = exp.target
                         val ownerClass = loader.loadClass(target.ownerInternalName.replace('/', '.'))
-                        val directCount = target.funcType.params.size - target.overflowParamCount
+                        val params = target.funcType.params
+                        val directCount = params.size - target.overflowParamCount
+                        val jvmDirectCount = (0 until directCount).sumOf {
+                            if (params[it] == IrValType.V128) 2 else 1
+                        }
                         val method = ownerClass.methods.single {
-                            it.name == target.methodName && it.parameterCount == directCount + 1
+                            it.name == target.methodName && it.parameterCount == jvmDirectCount + 1
                         }
                         val invoker: (Array<Any?>) -> Array<Any?> = { wasmArgs ->
                             if (target.overflowParamCount > 0) {
                                 val spill = instance.javaClass.getField("spill").get(instance) as AotSpillFrame
-                                packSpilledArgs(target.funcType.params, wasmArgs, directCount, spill)
+                                packSpilledArgs(params, wasmArgs, directCount, spill)
                             }
-                            val callArgs = arrayOfNulls<Any?>(directCount + 1)
-                            for (i in 0 until directCount) callArgs[i] = wasmArgs[i]
-                            callArgs[directCount] = instance
+                            val callArgs = arrayOfNulls<Any?>(jvmDirectCount + 1)
+                            var jvmIdx = 0
+                            for (i in 0 until directCount) {
+                                if (params[i] == IrValType.V128) {
+                                    val v = wasmArgs[i] as V128Result
+                                    callArgs[jvmIdx++] = v.lo
+                                    callArgs[jvmIdx++] = v.hi
+                                } else {
+                                    callArgs[jvmIdx++] = wasmArgs[i]
+                                }
+                            }
+                            callArgs[jvmDirectCount] = instance
                             val rawRet = try {
                                 method.invoke(null, *callArgs)
                             } catch (e: InvocationTargetException) {
@@ -677,25 +724,47 @@ class CoreWasmConformanceTest {
                         )
                     }
                     is CompiledExport.Global -> {
-                        val field = instance.javaClass.getField(exp.fieldName)
-                        val rawVal = field.get(instance)
                         val existing = globByIndex[exp.index]
-                        map[exp.name] = existing ?: if (exp.isBoxedCell) {
-                            val cell = rawVal!!
-                            val valueField = cell.javaClass.getField("value")
-                            ExportedItem.Global(
-                                valType = exp.globalType.valueType,
-                                mutability = exp.globalType.mutability,
-                                reader = { valueField.get(cell) },
-                                importArgValue = cell,
-                            )
+                        map[exp.name] = existing ?: if (exp.globalType.valueType == IrValType.V128) {
+                            if (exp.isBoxedCell) {
+                                val cell = instance.javaClass.getField(exp.fieldName).get(instance) as V128Global
+                                ExportedItem.Global(
+                                    valType = exp.globalType.valueType,
+                                    mutability = exp.globalType.mutability,
+                                    reader = { V128Result(cell.lo, cell.hi) },
+                                    importArgValue = cell,
+                                )
+                            } else {
+                                val loField = instance.javaClass.getField("${exp.fieldName}_lo")
+                                val hiField = instance.javaClass.getField("${exp.fieldName}_hi")
+                                val initVal = V128Result(loField.getLong(instance), hiField.getLong(instance))
+                                ExportedItem.Global(
+                                    valType = exp.globalType.valueType,
+                                    mutability = exp.globalType.mutability,
+                                    reader = { V128Result(loField.getLong(instance), hiField.getLong(instance)) },
+                                    importArgValue = initVal,
+                                )
+                            }
                         } else {
-                            ExportedItem.Global(
-                                valType = exp.globalType.valueType,
-                                mutability = exp.globalType.mutability,
-                                reader = { field.get(instance) },
-                                importArgValue = rawVal,
-                            )
+                            val field = instance.javaClass.getField(exp.fieldName)
+                            val rawVal = field.get(instance)
+                            if (exp.isBoxedCell) {
+                                val cell = rawVal!!
+                                val valueField = cell.javaClass.getField("value")
+                                ExportedItem.Global(
+                                    valType = exp.globalType.valueType,
+                                    mutability = exp.globalType.mutability,
+                                    reader = { valueField.get(cell) },
+                                    importArgValue = cell,
+                                )
+                            } else {
+                                ExportedItem.Global(
+                                    valType = exp.globalType.valueType,
+                                    mutability = exp.globalType.mutability,
+                                    reader = { field.get(instance) },
+                                    importArgValue = rawVal,
+                                )
+                            }
                         }
                     }
                 }
@@ -765,16 +834,33 @@ class CoreWasmConformanceTest {
 
         private fun extractResults(ft: IrFuncType, rawRet: Any?): Array<Any?> = when (ft.results.size) {
             0 -> EMPTY_ARGS
-            1 -> arrayOf(rawRet)
+            1 -> if (ft.results[0] == IrValType.V128) {
+                val r = rawRet as V128Result
+                arrayOf(V128Result(r.lo, r.hi))
+            } else {
+                arrayOf(rawRet)
+            }
             else -> {
                 val obj = rawRet!!
                 val cls = obj.javaClass
-                Array(ft.results.size) { i -> cls.getField("v$i").get(obj) }
+                Array(ft.results.size) { i ->
+                    if (ft.results[i] == IrValType.V128) {
+                        V128Result(
+                            cls.getField("v${i}_lo").getLong(obj),
+                            cls.getField("v${i}_hi").getLong(obj),
+                        )
+                    } else {
+                        cls.getField("v$i").get(obj)
+                    }
+                }
             }
         }
 
         private fun parseArgValue(obj: JsonObject): Any? {
             val type = obj.getValue("type").jsonPrimitive.content
+            if (type == "v128") {
+                return parseV128Arg(obj)
+            }
             val value = obj["value"]?.jsonPrimitive?.content
             return when (type) {
                 "i32" -> parseI32(value!!)
@@ -794,29 +880,53 @@ class CoreWasmConformanceTest {
             }
         }
 
+        private fun parseV128Arg(obj: JsonObject): V128Result {
+            val laneType = obj.getValue("lane_type").jsonPrimitive.content
+            val lanes = obj.getValue("value").jsonArray.map { it.jsonPrimitive.content }
+            var lo = 0L
+            var hi = 0L
+            when (laneType) {
+                "i8" -> {
+                    require(lanes.size == 16) { "Expected 16 i8 lanes: $obj" }
+                    for (i in 0 until 8) lo = lo or ((parseI32(lanes[i]).toLong() and 0xFFL) shl (i * 8))
+                    for (i in 0 until 8) hi = hi or ((parseI32(lanes[i + 8]).toLong() and 0xFFL) shl (i * 8))
+                }
+                "i16" -> {
+                    require(lanes.size == 8) { "Expected 8 i16 lanes: $obj" }
+                    for (i in 0 until 4) lo = lo or ((parseI32(lanes[i]).toLong() and 0xFFFFL) shl (i * 16))
+                    for (i in 0 until 4) hi = hi or ((parseI32(lanes[i + 4]).toLong() and 0xFFFFL) shl (i * 16))
+                }
+                "i32", "f32" -> {
+                    require(lanes.size == 4) { "Expected 4 $laneType lanes: $obj" }
+                    lo = (parseI32(lanes[0]).toLong() and 0xFFFF_FFFFL) or ((parseI32(lanes[1]).toLong() and 0xFFFF_FFFFL) shl 32)
+                    hi = (parseI32(lanes[2]).toLong() and 0xFFFF_FFFFL) or ((parseI32(lanes[3]).toLong() and 0xFFFF_FFFFL) shl 32)
+                }
+                "i64", "f64" -> {
+                    require(lanes.size == 2) { "Expected 2 $laneType lanes: $obj" }
+                    lo = parseI64(lanes[0])
+                    hi = parseI64(lanes[1])
+                }
+                else -> error("Unsupported v128 lane_type '$laneType' in $obj")
+            }
+            return V128Result(lo, hi)
+        }
+
         private fun matchesValue(expected: JsonObject, actual: Any?): Boolean {
             val type = expected.getValue("type").jsonPrimitive.content
+            if (type == "v128") {
+                return matchesV128(expected, actual)
+            }
             val value = expected["value"]?.jsonPrimitive?.content
             return when (type) {
                 "i32" -> actual is Int && actual == parseI32(value!!)
                 "i64" -> actual is Long && actual == parseI64(value!!)
                 "f32" -> {
                     if (actual !is Float) return false
-                    val bits = java.lang.Float.floatToRawIntBits(actual)
-                    when (value) {
-                        "nan:canonical" -> (bits and 0x7fff_ffff) == 0x7fc0_0000
-                        "nan:arithmetic" -> (bits and 0x7fc0_0000) == 0x7fc0_0000
-                        else -> bits == parseI32(value!!)
-                    }
+                    matchesF32Bits(value!!, java.lang.Float.floatToRawIntBits(actual))
                 }
                 "f64" -> {
                     if (actual !is Double) return false
-                    val bits = java.lang.Double.doubleToRawLongBits(actual)
-                    when (value) {
-                        "nan:canonical" -> (bits and 0x7fff_ffff_ffff_ffffL) == 0x7ff8_0000_0000_0000L
-                        "nan:arithmetic" -> (bits and 0x7ff8_0000_0000_0000L) == 0x7ff8_0000_0000_0000L
-                        else -> bits == parseI64(value!!)
-                    }
+                    matchesF64Bits(value!!, java.lang.Double.doubleToRawLongBits(actual))
                 }
                 "funcref" -> when (value) {
                     null -> actual is FuncRef
@@ -832,6 +942,53 @@ class CoreWasmConformanceTest {
             }
         }
 
+        private fun matchesF32Bits(expected: String, bits: Int): Boolean = when (expected) {
+            "nan:canonical" -> (bits and 0x7fff_ffff) == 0x7fc0_0000
+            "nan:arithmetic" -> (bits and 0x7fc0_0000) == 0x7fc0_0000
+            else -> bits == parseI32(expected)
+        }
+
+        private fun matchesF64Bits(expected: String, bits: Long): Boolean = when (expected) {
+            "nan:canonical" -> (bits and 0x7fff_ffff_ffff_ffffL) == 0x7ff8_0000_0000_0000L
+            "nan:arithmetic" -> (bits and 0x7ff8_0000_0000_0000L) == 0x7ff8_0000_0000_0000L
+            else -> bits == parseI64(expected)
+        }
+
+        private fun matchesV128(expected: JsonObject, actual: Any?): Boolean {
+            if (actual !is V128Result) return false
+            val laneType = expected.getValue("lane_type").jsonPrimitive.content
+            val lanes = expected.getValue("value").jsonArray.map { it.jsonPrimitive.content }
+            return when (laneType) {
+                "i8" -> lanes.size == 16 && (0 until 16).all { i ->
+                    val half = if (i < 8) actual.lo else actual.hi
+                    val actualLane = ((half ushr ((i and 7) * 8)) and 0xFFL).toInt()
+                    actualLane == (parseI32(lanes[i]) and 0xFF)
+                }
+                "i16" -> lanes.size == 8 && (0 until 8).all { i ->
+                    val half = if (i < 4) actual.lo else actual.hi
+                    val actualLane = ((half ushr ((i and 3) * 16)) and 0xFFFFL).toInt()
+                    actualLane == (parseI32(lanes[i]) and 0xFFFF)
+                }
+                "i32" -> lanes.size == 4 && (0 until 4).all { i ->
+                    val half = if (i < 2) actual.lo else actual.hi
+                    val actualLane = (half ushr ((i and 1) * 32)).toInt()
+                    actualLane == parseI32(lanes[i])
+                }
+                "i64" -> lanes.size == 2 &&
+                    actual.lo == parseI64(lanes[0]) &&
+                    actual.hi == parseI64(lanes[1])
+                "f32" -> lanes.size == 4 && (0 until 4).all { i ->
+                    val half = if (i < 2) actual.lo else actual.hi
+                    val bits = (half ushr ((i and 1) * 32)).toInt()
+                    matchesF32Bits(lanes[i], bits)
+                }
+                "f64" -> lanes.size == 2 &&
+                    matchesF64Bits(lanes[0], actual.lo) &&
+                    matchesF64Bits(lanes[1], actual.hi)
+                else -> error("Unsupported v128 lane_type '$laneType' in $expected")
+            }
+        }
+
         private fun parseI32(s: String): Int =
             s.toIntOrNull() ?: s.toUInt().toInt()
 
@@ -841,6 +998,7 @@ class CoreWasmConformanceTest {
         private fun formatActual(v: Any?): String = when (v) {
             is Float -> "f32(${v}, bits=0x${Integer.toHexString(java.lang.Float.floatToRawIntBits(v))})"
             is Double -> "f64(${v}, bits=0x${java.lang.Long.toHexString(java.lang.Double.doubleToRawLongBits(v))})"
+            is V128Result -> "v128(lo=0x${v.lo.toULong().toString(16).padStart(16, '0')}, hi=0x${v.hi.toULong().toString(16).padStart(16, '0')})"
             else -> v.toString()
         }
 

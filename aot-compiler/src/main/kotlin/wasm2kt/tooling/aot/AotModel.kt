@@ -157,6 +157,9 @@ object AotNames {
     const val V128_RESULT_INTERNAL = "$RUNTIME_PACKAGE/V128Result"
     const val V128_RESULT_DESC = "L$V128_RESULT_INTERNAL;"
     const val SIMD_MEM_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdMemOps"
+    const val SIMD_INT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdIntOps"
+    const val SIMD_FLOAT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdFloatOps"
+    const val SIMD_SHUFFLE_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdShuffleOps"
 
     const val MAX_DIRECT_JVM_PARAM_SLOTS = 240
 

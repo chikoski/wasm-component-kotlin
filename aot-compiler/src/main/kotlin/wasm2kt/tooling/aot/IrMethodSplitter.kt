@@ -1434,6 +1434,8 @@ internal object IrMethodSplitter {
         is WasmOp.SimdUnary -> 1
         is WasmOp.SimdBinary -> 2
         is WasmOp.SimdTernary -> 3
+        is WasmOp.SimdShift -> 2
+        is WasmOp.SimdShuffle -> 2
     }
 
     /** Conservative upper-ish JVM bytecode length estimate per IR instruction. */
@@ -1480,9 +1482,11 @@ internal object IrMethodSplitter {
         is WasmOp.SimdSplat -> 14
         is WasmOp.SimdExtractLane -> 12
         is WasmOp.SimdReplaceLane -> 24
-        is WasmOp.SimdUnary -> 14
-        is WasmOp.SimdBinary -> 20
+        is WasmOp.SimdUnary -> 18
+        is WasmOp.SimdBinary -> 34
         is WasmOp.SimdTernary -> 32
+        is WasmOp.SimdShift -> 20
+        is WasmOp.SimdShuffle -> 36
         is WasmOp.Unary -> when (op.op) {
             UnaryOp.I32_EQZ, UnaryOp.I64_EQZ -> 10
             UnaryOp.I32_WRAP_I64, UnaryOp.I64_EXTEND_I32_S,

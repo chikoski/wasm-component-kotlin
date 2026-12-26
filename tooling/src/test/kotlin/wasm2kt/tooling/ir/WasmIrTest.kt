@@ -440,21 +440,21 @@ class WasmIrTest {
 
     @Test
     fun `reports structured UnsupportedWasmFeatureException for unsupported proposals`() {
-        // 1. Unimplemented Phase 2 SIMD128 instruction (i8x16.swizzle = 0xFD 0x0E) inside
+        // 1. Unimplemented Relaxed SIMD instruction (f32x4.relaxed_madd = 0xFD 0x105) inside
         // imported=1 + body=0 => functionIndex = 1, moduleIndex = 3
         val simdMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             2 to importSection(funcImport("env", "imp", 0)),
             3 to funcSection(0),
             10 to codeSection(
-                codeBody(emptyList(), listOf(0xFD, 0x0E)),
+                codeBody(emptyList(), listOf(0xFD, 0x85, 0x02)),
             ),
         )
         val simdErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdMod, moduleIndex = 3) }
-        assertEquals("simd128", simdErr.feature)
+        assertEquals("relaxed-simd", simdErr.feature)
         assertEquals(3, simdErr.moduleIndex)
         assertEquals(1, simdErr.functionIndex)
-        assertEquals("I8X16_SWIZZLE", simdErr.instructionName)
+        assertEquals("RELAXED_SIMD_0X105", simdErr.instructionName)
         assertTrue("core module 3" in simdErr.message!!)
         assertTrue("function 1" in simdErr.message!!)
 
@@ -932,11 +932,6 @@ class WasmIrTest {
     @Test
     fun `CoreWasmParser and CoreWasmFeatureScanner agree across all 0xFD fixed SIMD128 unassigned holes and Relaxed SIMD`() {
         val unassigned = setOf(154, 162, 165, 166, 175, 176, 178, 179, 180, 187, 194, 197, 198, 207, 208, 210, 211, 212, 226, 238)
-        val phase1Implemented = buildSet {
-            addAll(0x00..0x0C)
-            addAll(0x0F..0x22)
-            addAll(0x4D..0x5D)
-        }
         fun moduleWithSimdSubOp(subOp: Int): ByteArray = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
@@ -952,16 +947,9 @@ class WasmIrTest {
                 }
             } else {
                 fixedCount++
-                if (subOp in phase1Implemented) {
-                    // Phase 1 opcodes are decoded by CoreWasmParser (and fail stack/immediate validation on the bare opcode).
-                    assertThrows<IllegalArgumentException>("Phase 1 0xFD $subOp without immediates/operands must fail validation") {
-                        CoreWasmParser.parse(bytes, moduleIndex = 0)
-                    }
-                } else {
-                    val err = assertThrows<UnsupportedWasmFeatureException>("Unimplemented Phase 2 0xFD $subOp must report simd128") {
-                        CoreWasmParser.parse(bytes, moduleIndex = 0)
-                    }
-                    assertEquals("simd128", err.feature)
+                // All 236 Fixed-Width SIMD128 opcodes are decoded by CoreWasmParser (and fail stack/immediate validation on the bare opcode).
+                assertThrows<IllegalArgumentException>("Fixed SIMD128 0xFD $subOp without immediates/operands must fail validation") {
+                    CoreWasmParser.parse(bytes, moduleIndex = 0)
                 }
                 val scanned = CoreWasmFeatureScanner.scanCoreModule(bytes)
                 assertTrue(scanned.usesSimd128, "Scanner must detect fixed SIMD128 for 0xFD $subOp")

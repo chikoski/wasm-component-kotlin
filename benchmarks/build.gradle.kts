@@ -181,6 +181,12 @@ tasks.register<JavaExec>("profile") {
     benchJvm()
 }
 
+tasks.register<JavaExec>("benchSimd") {
+    description = "Measures scalar vs Fixed-Width SIMD128 core kernels on Host JVM."
+    mainClass.set("wasm2kt.bench.SimdBenchKt")
+    benchJvm()
+}
+
 tasks.register<JavaExec>("benchOverhead") {
     description = "Measures steady-state and openSession costs across overhead Rust variants on AOT."
     mainClass.set("wasm2kt.bench.OverheadBenchKt")
