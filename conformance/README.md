@@ -1,7 +1,7 @@
 # Component Model の公式テストスイート
 
 `component-model/` は、[WebAssembly/component-model](https://github.com/WebAssembly/component-model) の `test/` を、決まったコミットで写したものです。コミットは `component-model/COMMIT`、ライセンスは同じディレクトリの `LICENSE` と `LICENSE-APACHE` に置いています。
-AOT バックエンドが仕様に適合しているかを、記録型 Wasmtime オラクルとは別に仕様の正解で確かめるために使います。[ADR-0017](../docs/adr/0017-component-model-conformance-suite.md) と [ADR-0027](../docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づき、`ConformanceTest` は廃止され、現在は `AotConformanceTest` と `AotPhase2ConformanceTest` を実行します。Core Wasm 2.0 仕様の適合性テストは [Core Wasm 2.0 公式テストスイート](core-wasm/README.md) に独立して配置しています。
+AOT バックエンドが仕様に適合しているかを、記録型 Wasmtime オラクルとは別に仕様の正解で確かめるために使います。[ADR-0017](../docs/adr/0017-component-model-conformance-suite.md) と [ADR-0027](../docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づき、`ConformanceTest` は廃止され、現在は `AotConformanceTest` と `AotPhase2ConformanceTest` を実行します。Core Wasm 3.0 仕様の適合性テストは [Core Wasm 3.0 公式テストスイート](core-wasm/README.md) に独立して配置しています。
 
 ## 実行
 

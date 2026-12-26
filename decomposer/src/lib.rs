@@ -73,23 +73,7 @@ pub fn decompose(component_bytes: &[u8]) -> Result<(Value, ModuleFiles)> {
     // `context.get`/`context.set` slots and push a task for every synchronous call, so a
     // synchronous component keeps the simpler adapters (and its plan) it had before plan v5.
     tunables.concurrency_support = uses_async(component_bytes)?;
-    // Chicory executes plain core wasm; keep exceptions off so wasmtime's
-    // generated adapters don't emit `try_table` barriers it can't run.
-    // Multi-memory is on because wasmtime-environ validates the adapters it fuses
-    // between two child components with this validator, and an adapter that
-    // copies a string or list imports both components' memories (#47).
-    // Relaxed SIMD is enabled alongside WASM2 so components using `0xFD 0x100..0x113` can be
-    // decomposed and inspected by the Gradle plugin's per-variant Android API 33 check (ADR-0028).
-    // Extended-const enables `i32`/`i64` `{add,sub,mul}` in constant expressions (#339).
-    // Note: wasmparser 0.254 still gates `global.get` of locally defined globals behind
-    // `WasmFeatures::GC`, which intentionally stays disabled until Wasm GC is supported.
-    let features = (WasmFeatures::WASM2
-        | WasmFeatures::EXTENDED_CONST
-        | WasmFeatures::RELAXED_SIMD
-        | WasmFeatures::COMPONENT_MODEL
-        | WasmFeatures::MULTI_MEMORY
-        | async_features())
-        .difference(WasmFeatures::EXCEPTIONS);
+    let features = decompose_features();
     validate_component_constraints(component_bytes, features)?;
     let mut validator = Validator::new_with_features(features);
     let mut types = ComponentTypesBuilder::new(&validator);
@@ -818,6 +802,47 @@ fn validate_component_constraints(component_bytes: &[u8], features: WasmFeatures
         }
     }
     Ok(())
+}
+
+/// Core WebAssembly feature set accepted by the decomposer validator (#346).
+///
+/// `decomposer` validates component structure and core module sections (types, tables, memories,
+/// globals, tags, constant expressions, and fused adapters) against these flags, while core
+/// function bodies are validated during AOT compilation by `:aot-compiler`'s `CoreWasmParser`.
+///
+/// Rather than turning on `wasmparser`'s draft `WasmFeatures::WASM3` all at once (which also
+/// includes `WasmFeatures::THREADS`, outside the published Core WebAssembly 3.0 specification),
+/// features are promoted here one by one as `:aot-compiler` and `:runtime-aot` implement them:
+///
+/// Enabled (implemented):
+/// - `WASM2` (MVP + bulk-memory, reference-types, sign-extension, saturating-float-to-int,
+///   multi-value, fixed-width SIMD128)
+/// - `MULTI_MEMORY` (ADR-0013 / ADR-0023 / #47; also required to validate fused multi-component
+///   adapters that copy across two memories)
+/// - `RELAXED_SIMD` (#345 / ADR-0028 / ADR-0029; allows Gradle plugin Android API 33 inspection)
+/// - `EXTENDED_CONST` (#339; `i32`/`i64` `{add,sub,mul}` in constant expressions; note that
+///   `wasmparser` 0.254 still gates `global.get` of locally defined globals behind `GC`)
+///
+/// Pending (enable as each issue completes, then update `wasm3_feature_flags_match_implemented_subset`,
+/// run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`, and remove the
+/// corresponding entries from `conformance/core-wasm/skip.txt`):
+/// - `TAIL_CALL` (#340)
+/// - `EXCEPTIONS` (#341; keep explicitly cleared in `decompose_features()` until AOT supports
+///   `try_table` barriers emitted by `wasmtime-environ` adapters)
+/// - `MEMORY64` (#342)
+/// - `FUNCTION_REFERENCES` (#343)
+/// - `GC` (#344)
+fn core_wasm_features() -> WasmFeatures {
+    WasmFeatures::WASM2
+        | WasmFeatures::MULTI_MEMORY
+        | WasmFeatures::RELAXED_SIMD
+        | WasmFeatures::EXTENDED_CONST
+}
+
+/// Complete `WasmFeatures` passed to `wasmparser::Validator` and `wasmtime_environ::component::Translator`.
+fn decompose_features() -> WasmFeatures {
+    (core_wasm_features() | WasmFeatures::COMPONENT_MODEL | async_features())
+        .difference(WasmFeatures::EXCEPTIONS)
 }
 
 /// The Component Model features enabled during decomposition: `map<K, V>` (#71, ADR-0026), the
@@ -2006,6 +2031,92 @@ mod tests {
         let (_plan, modules) = decompose(&component).expect("Extended-const component should decompose (#339)");
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].0, "core0.wasm");
+    }
+
+    #[test]
+    fn wasm3_feature_flags_match_implemented_subset() {
+        let features = decompose_features();
+        assert!(features.contains(WasmFeatures::WASM2));
+        assert!(features.contains(WasmFeatures::MULTI_MEMORY));
+        assert!(features.contains(WasmFeatures::RELAXED_SIMD));
+        assert!(features.contains(WasmFeatures::EXTENDED_CONST));
+        assert!(features.contains(WasmFeatures::COMPONENT_MODEL));
+
+        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#340-#344).
+        assert!(!features.contains(WasmFeatures::TAIL_CALL));
+        assert!(!features.contains(WasmFeatures::EXCEPTIONS));
+        assert!(!features.contains(WasmFeatures::MEMORY64));
+        assert!(!features.contains(WasmFeatures::FUNCTION_REFERENCES));
+        assert!(!features.contains(WasmFeatures::GC));
+        // Threads is outside published Core Wasm 3.0 even though wasmparser's draft WASM3 sets it.
+        assert!(!features.contains(WasmFeatures::THREADS));
+    }
+
+    #[test]
+    fn unimplemented_wasm3_features_are_rejected_by_decomposer() {
+        fn wrap_core_module(core_mod: &[u8]) -> Vec<u8> {
+            let mut component = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01];
+            let mut n = core_mod.len();
+            loop {
+                let b = (n & 0x7f) as u8;
+                n >>= 7;
+                component.push(if n == 0 { b } else { b | 0x80 });
+                if n == 0 {
+                    break;
+                }
+            }
+            component.extend_from_slice(core_mod);
+            component
+        }
+
+        fn assert_rejected_until_flag(core_mod: &[u8], required_flag: WasmFeatures, label: &str) {
+            // Confirm the core module itself is valid once its target proposal flag is enabled,
+            // so the decompose() rejection below proves feature gating rather than a binary typo.
+            Validator::new_with_features(core_wasm_features() | required_flag)
+                .validate_all(core_mod)
+                .unwrap_or_else(|e| panic!("{label} test module should validate with {required_flag:?}: {e}"));
+            let err = decompose(&wrap_core_module(core_mod))
+                .expect_err(&format!("{label} component must be rejected until {required_flag:?} is enabled"));
+            assert!(
+                !err.to_string().is_empty(),
+                "{label} rejection error should be non-empty",
+            );
+        }
+
+        // Core module declaring an exception tag section (section id 13) — exceptions (#341).
+        let tag_core: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+            0x0d, 0x03, 0x01, 0x00, 0x00,
+        ];
+        assert_rejected_until_flag(tag_core, WasmFeatures::EXCEPTIONS, "exception-handling (#341)");
+
+        // Core module declaring a 64-bit memory (flags 0x04) — memory64 (#342).
+        let memory64_core: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x05, 0x03, 0x01, 0x04, 0x01,
+        ];
+        assert_rejected_until_flag(memory64_core, WasmFeatures::MEMORY64, "memory64 (#342)");
+
+        // Core module declaring a typed function reference `(ref null 0)` — function-references (#343).
+        let typed_funcref_core: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x09, 0x02,
+            0x60, 0x00, 0x00,
+            0x60, 0x01, 0x63, 0x00, 0x00,
+        ];
+        assert_rejected_until_flag(
+            typed_funcref_core,
+            WasmFeatures::FUNCTION_REFERENCES,
+            "typed function reference (#343)",
+        );
+
+        // Core module declaring a GC struct type `(type (struct))` — wasm-gc (#344).
+        let gc_struct_core: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x03, 0x01, 0x5f, 0x00,
+        ];
+        assert_rejected_until_flag(gc_struct_core, WasmFeatures::GC, "wasm-gc (#344)");
     }
 }
 
