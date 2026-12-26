@@ -54,16 +54,6 @@ internal object WasmBinaryReader {
         in 84..91 -> SimdImmediateKind.MEMARG_AND_LANE_IDX
         else -> SimdImmediateKind.NONE
     }
-
-    fun simdDiagnosticName(subOp: Int): String = when (subOp) {
-        0 -> "V128_LOAD"
-        11 -> "V128_STORE"
-        12 -> "V128_CONST"
-        13 -> "I8X16_SHUFFLE"
-        14 -> "I8X16_SWIZZLE"
-        in RELAXED_SIMD_FIRST..RELAXED_SIMD_LAST -> "RELAXED_SIMD_0X${subOp.toString(16).uppercase()}"
-        else -> "SIMD_0X${subOp.toString(16).uppercase()}"
-    }
 }
 
 internal class WasmByteCursor(

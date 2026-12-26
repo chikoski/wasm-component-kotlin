@@ -2534,4 +2534,164 @@ class AotCoreCompilerTest {
         assertEquals((snanBits.toLong() shl 32) or 0x8001_8001L, lanesRes.lo)
         assertEquals(0x1234_5678_9ABC_DEF0L, lanesRes.hi)
     }
+
+    @Test
+    fun `compiles, verifies, and executes Relaxed SIMD FMA and integer dot instructions with isolated FMA calls`() {
+        val V128 = 0x7B
+        val mod = wasmModule(
+            1 to typeSection(
+                funcType(listOf(F32, F32, F32), listOf(F32)),       // 0: f32 fma/nmadd
+                funcType(listOf(F64, F64, F64), listOf(F64)),       // 1: f64 fma/nmadd
+                funcType(listOf(V128, V128), listOf(V128)),         // 2: dot i16x8
+                funcType(listOf(V128, V128, V128), listOf(V128)),   // 3: dot_add i32x4
+                funcType(listOf(V128), listOf(V128)),               // 4: relaxed_trunc_*
+            ),
+            3 to funcSection(0, 0, 1, 1, 2, 3, 4, 4, 4, 4),
+            7 to exportSection(
+                "f32Madd" to (0x00 to 0),
+                "f32Nmadd" to (0x00 to 1),
+                "f64Madd" to (0x00 to 2),
+                "f64Nmadd" to (0x00 to 3),
+                "dotI16" to (0x00 to 4),
+                "dotAddI32" to (0x00 to 5),
+                "truncF32S" to (0x00 to 6),
+                "truncF32U" to (0x00 to 7),
+                "truncF64SZero" to (0x00 to 8),
+                "truncF64UZero" to (0x00 to 9),
+            ),
+            10 to codeSection(
+                // 0: f32x4.extract_lane 0 (f32x4.relaxed_madd(splat(a), splat(b), splat(c)))
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x13,
+                        0x20, 0x01, 0xFD, 0x13,
+                        0x20, 0x02, 0xFD, 0x13,
+                        0xFD, 0x85, 0x02,
+                        0xFD, 0x1F, 0x00,
+                    ),
+                ),
+                // 1: f32x4.relaxed_nmadd
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x13,
+                        0x20, 0x01, 0xFD, 0x13,
+                        0x20, 0x02, 0xFD, 0x13,
+                        0xFD, 0x86, 0x02,
+                        0xFD, 0x1F, 0x00,
+                    ),
+                ),
+                // 2: f64x2.relaxed_madd
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x14,
+                        0x20, 0x01, 0xFD, 0x14,
+                        0x20, 0x02, 0xFD, 0x14,
+                        0xFD, 0x87, 0x02,
+                        0xFD, 0x21, 0x00,
+                    ),
+                ),
+                // 3: f64x2.relaxed_nmadd
+                codeBody(
+                    emptyList(),
+                    listOf(
+                        0x20, 0x00, 0xFD, 0x14,
+                        0x20, 0x01, 0xFD, 0x14,
+                        0x20, 0x02, 0xFD, 0x14,
+                        0xFD, 0x88, 0x02,
+                        0xFD, 0x21, 0x00,
+                    ),
+                ),
+                // 4: i16x8.relaxed_dot_i8x16_i7x16_s (0xFD 0x112 = 0xFD 0x92 0x02)
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0xFD, 0x92, 0x02)),
+                // 5: i32x4.relaxed_dot_i8x16_i7x16_add_s (0xFD 0x113 = 0xFD 0x93 0x02)
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFD, 0x93, 0x02)),
+                // 6..9: i32x4.relaxed_trunc_{f32x4_s,f32x4_u,f64x2_s_zero,f64x2_u_zero} (0xFD 0x101..0x104)
+                codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x81, 0x02)),
+                codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x82, 0x02)),
+                codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x83, 0x02)),
+                codeBody(emptyList(), listOf(0x20, 0x00, 0xFD, 0x84, 0x02)),
+            ),
+        )
+        val ir = CoreWasmParser.parse(mod, 0)
+        assertTrue(wasm2kt.tooling.ir.WasmIrDump.dump(ir).contains("f32x4.relaxed_madd"))
+        val compiled = AotCoreCompiler.compile(
+            ir,
+            "wasm2kt.test.relaxed",
+            "CoreRelaxed",
+            options = AotCompileOptions(verifyClasses = true),
+        )
+        AotCoreCompiler.verifyAll(compiled)
+
+        // Confirm only the 4 FMA functions reference WasmRelaxedSimdFmaOps; integer dot and trunc ops stay in :runtime-aot (API 26).
+        val fgBytes = compiled.classes.entries.single { it.key.contains("FuncGroup_") }.value
+        val cn = ClassNode()
+        ClassReader(fgBytes).accept(cn, 0)
+        fun ownersOf(methodName: String): Set<String> =
+            cn.methods.single { it.name == methodName }.instructions.toArray()
+                .filterIsInstance<org.objectweb.asm.tree.MethodInsnNode>()
+                .mapTo(HashSet()) { it.owner }
+        assertTrue(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL in ownersOf("func_0"))
+        assertTrue(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL in ownersOf("func_1"))
+        assertTrue(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL in ownersOf("func_2"))
+        assertTrue(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL in ownersOf("func_3"))
+        for (idx in 4..9) {
+            assertFalse(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL in ownersOf("func_$idx"))
+        }
+        assertTrue(AotNames.SIMD_INT_OPS_INTERNAL in ownersOf("func_4"))
+        assertTrue(AotNames.SIMD_INT_OPS_INTERNAL in ownersOf("func_5"))
+
+        val loader = CompiledModuleLoader(compiled)
+        val inst = loader.instantiate()
+
+        // Single-rounding FMA check: (1 + 2^-23)^2 - (1 + 2^-22) == 2^-46 (double rounding would give 0.0f)
+        val onePlusUlpF = java.lang.Float.intBitsToFloat(0x3F80_0001)
+        val cF = -(1.0f + 2.0f * (onePlusUlpF - 1.0f))
+        assertEquals(java.lang.Math.scalb(1.0f, -46), loader.invoke(inst, "f32Madd", onePlusUlpF, onePlusUlpF, cF))
+        assertEquals(java.lang.Math.scalb(1.0f, -46), loader.invoke(inst, "f32Nmadd", -onePlusUlpF, onePlusUlpF, cF))
+        // Signed zero nmadd(+0.0, +0.0, +0.0) == +0.0
+        assertEquals(0, java.lang.Float.floatToRawIntBits(loader.invoke(inst, "f32Nmadd", +0.0f, +0.0f, +0.0f) as Float))
+
+        val onePlusUlpD = java.lang.Double.longBitsToDouble(0x3FF0_0000_0000_0001L)
+        val cD = -(1.0 + 2.0 * (onePlusUlpD - 1.0))
+        assertEquals(java.lang.Math.scalb(1.0, -104), loader.invoke(inst, "f64Madd", onePlusUlpD, onePlusUlpD, cD))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(loader.invoke(inst, "f64Nmadd", +0.0, +0.0, +0.0) as Double))
+
+        // Integer dot: a = [2, -3, 4, 5, ...], b = [10, 20, 30, 40, ...], c = [100, 200, 300, 400]
+        val aVec = wasm2kt.runtime.aot.V128Result(0x0101_0101_0504_FD02L, 0x0202_0202_0303_0303L)
+        val bVec = wasm2kt.runtime.aot.V128Result(0x0101_0101_281E_140AL, 0x0101_0101_0101_0101L)
+        val cVec = wasm2kt.runtime.aot.V128Result((200L shl 32) or 100L, (400L shl 32) or 300L)
+        val dot16 = loader.invoke(inst, "dotI16", aVec, bVec) as wasm2kt.runtime.aot.V128Result
+        // lane0 = 2*10 + (-3)*20 = -40 (0xFFD8), lane1 = 4*30 + 5*40 = 320 (0x0140), lane2 = 2, lane3 = 2
+        assertEquals((2L shl 48) or (2L shl 32) or (0x0140L shl 16) or 0xFFD8L, dot16.lo)
+        val dotAdd32 = loader.invoke(inst, "dotAddI32", aVec, bVec, cVec) as wasm2kt.runtime.aot.V128Result
+        // lane0 = 100 + (-40 + 320) = 380, lane1 = 200 + 4 = 204; hi: lane2 = 300 + 12 = 312, lane3 = 400 + 8 = 408
+        assertEquals((204L shl 32) or 380L, dotAdd32.lo)
+        assertEquals((408L shl 32) or 312L, dotAdd32.hi)
+
+        // Runtime execution of i32x4.relaxed_trunc_* (0xFD 0x101..0x104): finite, negative, saturation, NaN, zeroed high lanes
+        fun packF32(f0: Float, f1: Float): Long =
+            (java.lang.Float.floatToRawIntBits(f0).toLong() and 0xFFFF_FFFFL) or
+                (java.lang.Float.floatToRawIntBits(f1).toLong() shl 32)
+        val f32In = wasm2kt.runtime.aot.V128Result(packF32(-12.75f, 42.9f), packF32(Float.NaN, 1e20f))
+        val truncF32S = loader.invoke(inst, "truncF32S", f32In) as wasm2kt.runtime.aot.V128Result
+        assertEquals((-12L and 0xFFFF_FFFFL) or (42L shl 32), truncF32S.lo)
+        assertEquals((Int.MAX_VALUE.toLong() shl 32) or 0L, truncF32S.hi)
+        val truncF32U = loader.invoke(inst, "truncF32U", f32In) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0L or (42L shl 32), truncF32U.lo)
+        assertEquals((-1L shl 32) or 0L, truncF32U.hi)
+
+        val f64In = wasm2kt.runtime.aot.V128Result(
+            java.lang.Double.doubleToRawLongBits(-99.5),
+            java.lang.Double.doubleToRawLongBits(3_000_000_000.0),
+        )
+        val truncF64S = loader.invoke(inst, "truncF64SZero", f64In) as wasm2kt.runtime.aot.V128Result
+        assertEquals((-99L and 0xFFFF_FFFFL) or (Int.MAX_VALUE.toLong() shl 32), truncF64S.lo)
+        assertEquals(0L, truncF64S.hi)
+        val truncF64U = loader.invoke(inst, "truncF64UZero", f64In) as wasm2kt.runtime.aot.V128Result
+        assertEquals(0L or ((3_000_000_000L and 0xFFFF_FFFFL) shl 32), truncF64U.lo)
+        assertEquals(0L, truncF64U.hi)
+    }
 }

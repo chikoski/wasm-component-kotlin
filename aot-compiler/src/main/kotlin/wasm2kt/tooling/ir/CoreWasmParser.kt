@@ -1588,16 +1588,28 @@ private class ModuleBinaryParser(
                     popExpected(IrValType.I32, kind.storeMnemonic)
                     WasmOp.SimdStoreLane(kind, memIdx, align, offset, lane)
                 }
+                // Relaxed SIMD (WebAssembly 3.0, 0xFD 0x100..0x113)
+                0x100 -> simdBinary(SimdBinaryOp.I8X16_RELAXED_SWIZZLE)
+                0x101 -> simdUnary(SimdUnaryOp.I32X4_RELAXED_TRUNC_F32X4_S)
+                0x102 -> simdUnary(SimdUnaryOp.I32X4_RELAXED_TRUNC_F32X4_U)
+                0x103 -> simdUnary(SimdUnaryOp.I32X4_RELAXED_TRUNC_F64X2_S_ZERO)
+                0x104 -> simdUnary(SimdUnaryOp.I32X4_RELAXED_TRUNC_F64X2_U_ZERO)
+                0x105 -> simdTernary(SimdTernaryOp.F32X4_RELAXED_MADD)
+                0x106 -> simdTernary(SimdTernaryOp.F32X4_RELAXED_NMADD)
+                0x107 -> simdTernary(SimdTernaryOp.F64X2_RELAXED_MADD)
+                0x108 -> simdTernary(SimdTernaryOp.F64X2_RELAXED_NMADD)
+                0x109 -> simdTernary(SimdTernaryOp.I8X16_RELAXED_LANESELECT)
+                0x10A -> simdTernary(SimdTernaryOp.I16X8_RELAXED_LANESELECT)
+                0x10B -> simdTernary(SimdTernaryOp.I32X4_RELAXED_LANESELECT)
+                0x10C -> simdTernary(SimdTernaryOp.I64X2_RELAXED_LANESELECT)
+                0x10D -> simdBinary(SimdBinaryOp.F32X4_RELAXED_MIN)
+                0x10E -> simdBinary(SimdBinaryOp.F32X4_RELAXED_MAX)
+                0x10F -> simdBinary(SimdBinaryOp.F64X2_RELAXED_MIN)
+                0x110 -> simdBinary(SimdBinaryOp.F64X2_RELAXED_MAX)
+                0x111 -> simdBinary(SimdBinaryOp.I16X8_RELAXED_Q15MULR_S)
+                0x112 -> simdBinary(SimdBinaryOp.I16X8_RELAXED_DOT_I8X16_I7X16_S)
+                0x113 -> simdTernary(SimdTernaryOp.I32X4_RELAXED_DOT_I8X16_I7X16_ADD_S)
                 else -> {
-                    if (WasmBinaryReader.isRelaxedSimdSubOp(subOp)) {
-                        throw UnsupportedWasmFeatureException(
-                            feature = "relaxed-simd",
-                            moduleIndex = moduleIndex,
-                            functionIndex = funcIndex,
-                            instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
-                            detail = "Relaxed SIMD instruction is not supported yet",
-                        )
-                    }
                     throw IllegalArgumentException(
                         "Malformed core module $moduleIndex, function $funcIndex: illegal 0xFD sub-opcode 0x${subOp.toString(16)}",
                     )

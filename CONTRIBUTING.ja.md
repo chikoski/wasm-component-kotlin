@@ -82,7 +82,7 @@ CI の [`.github/workflows/ci.yml`](.github/workflows/ci.yml) は次の 6 ジョ
 
 `decomposer` の `wasmtime-environ` と `oracle` の `wasmtime` は同じ LTS パッチ版である `=48.0.12` に固定します。詳細は [ADR-0010](docs/adr/0010-wasmtime-lts.md) と [ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) を参照してください。
 
-`oracle/golden/**` の手編集は禁止です。入力シナリオ、フィクスチャ、または Wasmtime LTS を更新した際は Rust オラクルの再実行によってのみ生成します。
+`oracle/golden/**` の手編集は禁止です。入力シナリオ、フィクスチャ、または Wasmtime LTS を更新した際は Rust オラクルの再実行によってのみ生成します。オラクルの Wasmtime エンジンは `Config::relaxed_simd_deterministic(true)` を有効にしています。Wasmtime の決定論プロファイルは `relaxed_madd` と `relaxed_nmadd` に二重丸めを用いる一方、AOT ランタイムは単一丸めの `Math.fma` を使用します。そのため Relaxed SIMD のオラクルシナリオでは、丸め差が生じない入力を使用してください。
 
 `gradle-plugin` では設定時に `tooling` のクラスや Kotlin Gradle Plugin の型を直接参照しないでください。詳細は [ADR-0004](docs/adr/0004-isolated-tooling-classloader.md) を参照してください。
 

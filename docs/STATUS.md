@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-26。対象ブランチは `feat/adr-0028-relaxed-simd-api33-prep`。主な変更点は、[ADR-0028](adr/0028-relaxed-simd-android-api-33-requirement.md) に基づく `:runtime-aot-relaxed-simd` モジュール新設、2 系統の `animalsnifferMain` 検査、`decomposer` の `WasmFeatures::RELAXED_SIMD` 有効化、および `Wasm2KtCheckTask` と `wasm2ktVerifyAndroidApi<Cap><Variant>` による Relaxed SIMD 限定 Android API 33 ビルド時検証の実装です。
+> 最終更新: 2026-12-26。対象ブランチは `feat/345-relaxed-simd`。主な変更点は、[ADR-0030](adr/0030-self-contained-core-wasm-binary-parser.md) に基づく自前 Kotlin Core Wasm バイナリパーサー置換、および [ADR-0028](adr/0028-relaxed-simd-android-api-33-requirement.md) と [ADR-0029](adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) に基づく固定長 SIMD128 全 236 命令と Core Wasm 3.0 Relaxed SIMD 全 20 命令の実装および公式適合テスト全件通過です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,10 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #345 の Core Wasm 3.0 Relaxed SIMD 全 20 命令実装と公式 `relaxed-simd/` 適合テスト全件通過
+* Issue #326・#353 の Core Wasm 2.0 固定長 SIMD128 全 236 命令完成、公式 `simd/` 58 スイート全件通過、および R8・Host JVM 計測の文書化
+* Issue #352 の `v128` 2 本 `long` 表現と SIMD128 Phase 1 基盤実装
+* Issue #328 の自前 Kotlin Core Wasm バイナリパーサー実装と `chicory-wasm` 依存の撤去
 * ADR-0028 先行準備実装として `:runtime-aot-relaxed-simd` モジュール分離、2 系統 `animalsnifferMain`、および Relaxed SIMD 限定 Android API 33 ビルド時検証を追加
 * Issue #316 の `WasiPathDescriptor` `readViaStream` と `readDirectory` における読み取り開始前ドロップ時 `Future` 完了修正およびシンボリックリンク仕様差分の文書化
 * Issue #315 の Component Model Async 仕様改訂への追従と公式適合テストスイートの `5a1a972d` への更新

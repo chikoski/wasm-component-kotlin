@@ -40,7 +40,7 @@ WebAssembly コンポーネントから Kotlin ホストバインディングを
 
 Rust 側の `decomposer/` は `rust-toolchain.toml` でツールチェーンを固定し、共通ライブラリ、ネイティブ CLI、およびインポートを持たない `wasm32-unknown-unknown` 向け WIT コンポーネントのワークスペース構成です。`decomposer/build-wasm.sh` が純正 Rust の `ComponentEncoder` でコンポーネント化し、`dist/` 配下の `plan.json`、`wit.json`、`core0.wasm`、および `THIRD_PARTY_LICENSES.txt` を再現可能に出力します。`oracle/` は Wasmtime 48 LTS に固定した独立の記録型オラクルです。`oracle/scenarios/` を入力として `oracle/golden/` を生成し、`RecordedWasmtimeOracleTest` から AOT の出力と比較します。
 
-テスト補助の `test-support` は `plan.json` の型情報に沿って JSON とバイナリ形式を変換します。`integration-tests` は生成、コンパイル、AOT 実行、記録型オラクル比較、および適合テストを実行します。テストの作業ディレクトリはリポジトリルートです。`conformance/` は Component Model 公式テストスイート `component-model/`、Core Wasm 2.0 適合テスト `core-wasm/`、および既知の失敗一覧 `skip-aot.txt` を持ちます。`fixtures/` はテスト用の `.wasm` と `.wit` および `fixtures/decomposed/` の事前分解フィクスチャを共有します。`samples/android` と `samples/android-wasi-fs` はルートのラッパーでビルドする composite build です。
+テスト補助の `test-support` は `plan.json` の型情報に沿って JSON とバイナリ形式を変換します。`integration-tests` は生成、コンパイル、AOT 実行、記録型オラクル比較、および適合テストを実行します。テストの作業ディレクトリはリポジトリルートです。`conformance/` は Component Model 公式テストスイート `component-model/`、Core Wasm 2.0・固定長 SIMD128・Relaxed SIMD 適合テスト `core-wasm/`、および既知の失敗一覧 `skip-aot.txt` を持ちます。`fixtures/` はテスト用の `.wasm` と `.wit` および `fixtures/decomposed/` の事前分解フィクスチャを共有します。`samples/android` と `samples/android-wasi-fs` はルートのラッパーでビルドする composite build です。
 
 ## コマンド
 

@@ -6,9 +6,15 @@
 
 ### 新機能と基盤準備
 
+* Core Wasm 2.0 固定長 SIMD128 全 236 命令と Core Wasm 3.0 Relaxed SIMD 全 20 命令の対応
+* 自前 Kotlin バイナリパーサー `CoreWasmParser` による `chicory-wasm` 依存の撤去
 * Relaxed SIMD 向け Android API 33 隔離モジュール `:runtime-aot-relaxed-simd` とビルド時 `minSdk` 検証の追加
 
-[ADR-0028](docs/adr/0028-relaxed-simd-android-api-33-requirement.md) および [#345](https://github.com/chikoski/wasm-component-kotlin/issues/345) の先行準備として、基盤 4 モジュールと固定長 SIMD128 の Android API 26 互換を維持したまま、Relaxed SIMD 利用時に限り Android API 33 以上を要求する仕組みを追加しました。`java.lang.Math.fma` を用いる静的ヘルパーを `:runtime-aot-relaxed-simd` へ隔離して classifier なしの `com.toasttab.android:gummy-bears-api-33` で検査し、`:runtime-aot` から `runtimeOnly` で推移提供します。`Wasm2KtCheckTask` の `core*.wasm` 軽量スキャン結果とバリアント別専用検証タスク `wasm2ktVerifyAndroidApi<Cap><Variant>` により、Relaxed SIMD コンポーネントが `minSdk` 33 未満の Android バリアントへ含まれた場合はビルドキャッシュを汚染せずにハードエラーで停止します。
+[ADR-0029](docs/adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md)、[#326](https://github.com/chikoski/wasm-component-kotlin/issues/326)、[#352](https://github.com/chikoski/wasm-component-kotlin/issues/352)、および [#353](https://github.com/chikoski/wasm-component-kotlin/issues/353) に基づき、Core Wasm 2.0 固定長 SIMD128 の全 236 命令を 2 本の `long` 表現と `:runtime-aot` の静的ヘルパー群で実装しました。基盤ランタイムの Android API 26 互換と R8 ツリーシェイクを維持したまま、公式 WebAssembly 2.0 `simd/*.wast` 58 ファイルがスキップなしで全件通過します。
+
+[ADR-0028](docs/adr/0028-relaxed-simd-android-api-33-requirement.md) および [#345](https://github.com/chikoski/wasm-component-kotlin/issues/345) に基づき、Core Wasm 3.0 Relaxed SIMD の全 20 命令を実装しました。14 命令は固定長 SIMD128 実装を共有し、整数内積 2 命令は `:runtime-aot` に配置してこれら 16 命令で決定論プロファイルに適合させています。単一丸め `java.lang.Math.fma` を用いる FMA 4 命令は Full Profile 適合の実装として `:runtime-aot-relaxed-simd` へ隔離しました。公式 WebAssembly 3.0 `relaxed-simd/*.wast` 7 ファイルが `either` アサーションを含めてスキップなしで全件通過します。`Wasm2KtCheckTask` とバリアント別専用検証タスク `wasm2ktVerifyAndroidApi<Cap><Variant>` により、Relaxed SIMD コンポーネントが `minSdk` 33 未満の Android バリアントへ含まれた場合のみビルドキャッシュを汚染せずにハードエラーで停止します。
+
+[ADR-0030](docs/adr/0030-self-contained-core-wasm-binary-parser.md) および [#328](https://github.com/chikoski/wasm-component-kotlin/issues/328) に基づき、ビルド時パーサーを自前 Kotlin 実装 `CoreWasmParser` へ置き換え、リポジトリ全体から `chicory-wasm` 依存を撤去しました。
 
 ### 破壊的変更
 

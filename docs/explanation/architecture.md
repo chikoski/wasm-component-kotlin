@@ -69,6 +69,8 @@ flowchart TD
 
 通常のコンポーネントビルドでは、`CoreWasmParser` がコア Wasm モジュールを型付き IR へ変換します。続いて `AotCoreCompiler` と `IrMethodSplitter` が `CoreNInstance` 系の JVM バイトコードと静的データセグメントの `.data` ファイルを直接出力します。実行時には `plan.json`、`.meta`、Chicory、およびリフレクションへ依存しません。
 
+Core Wasm 2.0 固定長 SIMD128 の全 236 命令と Core Wasm 3.0 Relaxed SIMD の全 20 命令は、[ADR-0029](../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) に基づき 2 本の `long` 表現でコンパイルします。複雑なレーン演算は `:runtime-aot` の静的ヘルパー群へ分離し、Android API 26 互換と R8 ツリーシェイクを維持しています。`Math.fma` を用いる Relaxed SIMD の FMA 4 命令のみ [ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md) に従い `:runtime-aot-relaxed-simd` へ隔離しました。あわせて Gradle プラグインが、Relaxed SIMD 命令を含むコンポーネントに対して Android バリアント別に `minSdk` 33 以上を検証します。
+
 ## 5. 実行時経路
 
 ### 同期コンポーネント

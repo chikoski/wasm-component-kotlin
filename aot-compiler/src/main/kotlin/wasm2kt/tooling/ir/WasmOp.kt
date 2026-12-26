@@ -675,6 +675,12 @@ enum class SimdUnaryOp(
     F64X2_CONVERT_LOW_I32X4_U("f64x2.convert_low_i32x4_u"),
     F32X4_DEMOTE_F64X2_ZERO("f32x4.demote_f64x2_zero"),
     F64X2_PROMOTE_LOW_F32X4("f64x2.promote_low_f32x4"),
+
+    // Relaxed SIMD (Wasm 3.0) unary
+    I32X4_RELAXED_TRUNC_F32X4_S("i32x4.relaxed_trunc_f32x4_s"),
+    I32X4_RELAXED_TRUNC_F32X4_U("i32x4.relaxed_trunc_f32x4_u"),
+    I32X4_RELAXED_TRUNC_F64X2_S_ZERO("i32x4.relaxed_trunc_f64x2_s_zero"),
+    I32X4_RELAXED_TRUNC_F64X2_U_ZERO("i32x4.relaxed_trunc_f64x2_u_zero"),
 }
 
 /** SIMD128 binary vector operator (`v128, v128 -> v128`). */
@@ -814,6 +820,15 @@ enum class SimdBinaryOp(
     F64X2_MAX("f64x2.max"),
     F64X2_PMIN("f64x2.pmin"),
     F64X2_PMAX("f64x2.pmax"),
+
+    // Relaxed SIMD (Wasm 3.0) binary
+    I8X16_RELAXED_SWIZZLE("i8x16.relaxed_swizzle"),
+    F32X4_RELAXED_MIN("f32x4.relaxed_min"),
+    F32X4_RELAXED_MAX("f32x4.relaxed_max"),
+    F64X2_RELAXED_MIN("f64x2.relaxed_min"),
+    F64X2_RELAXED_MAX("f64x2.relaxed_max"),
+    I16X8_RELAXED_Q15MULR_S("i16x8.relaxed_q15mulr_s"),
+    I16X8_RELAXED_DOT_I8X16_I7X16_S("i16x8.relaxed_dot_i8x16_i7x16_s"),
 }
 
 /** SIMD128 shift operator (`v128, i32 -> v128`). */
@@ -839,4 +854,15 @@ enum class SimdTernaryOp(
     val mnemonic: String,
 ) {
     V128_BITSELECT("v128.bitselect"),
+
+    // Relaxed SIMD (Wasm 3.0) ternary
+    F32X4_RELAXED_MADD("f32x4.relaxed_madd"),
+    F32X4_RELAXED_NMADD("f32x4.relaxed_nmadd"),
+    F64X2_RELAXED_MADD("f64x2.relaxed_madd"),
+    F64X2_RELAXED_NMADD("f64x2.relaxed_nmadd"),
+    I8X16_RELAXED_LANESELECT("i8x16.relaxed_laneselect"),
+    I16X8_RELAXED_LANESELECT("i16x8.relaxed_laneselect"),
+    I32X4_RELAXED_LANESELECT("i32x4.relaxed_laneselect"),
+    I64X2_RELAXED_LANESELECT("i64x2.relaxed_laneselect"),
+    I32X4_RELAXED_DOT_I8X16_I7X16_ADD_S("i32x4.relaxed_dot_i8x16_i7x16_add_s"),
 }
