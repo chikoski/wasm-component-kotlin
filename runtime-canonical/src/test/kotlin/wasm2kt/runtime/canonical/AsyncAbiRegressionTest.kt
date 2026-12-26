@@ -1241,28 +1241,22 @@ class AsyncAbiRegressionTest {
                 string("k"); int(77)
                 int(42) // host resource handle id
             }.toByteArray()
+            val srcStarted = CompletableDeferred<Unit>()
+            val releaseSrc = CompletableDeferred<Unit>()
             val src = abi.onSession {
-                abi.newHostStream(flow { emit(WitStreamChunk(1, wireItem)) })
+                abi.newHostStream(
+                    flow {
+                        srcStarted.complete(Unit)
+                        releaseSrc.await()
+                        emit(WitStreamChunk(1, wireItem))
+                    },
+                )
             }
             val (outHandle, wrEnd) = abi.onSession {
                 val pair = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
                 val rdEnd = (pair and 0xFFFF_FFFFL).toInt()
                 val wr = (pair ushr 32).toInt()
                 abi.liftEndToHost(0, rdEnd, stream = true) to wr
-            }
-            // Start host reader before guest writes so stream-write transfers directly into HostWritableBuffer.
-            val readJob = launch {
-                val r = assertNotNull(abi.hostReadSuspending(outHandle, 4, stream = true))
-                assertEquals(1, r.length()) // 1 stream element
-                assertEquals(1, r.length()) // map length = 1
-                assertEquals("k", r.string())
-                assertEquals(77, r.int())
-                assertEquals(42, r.int())
-                assertEquals(0, r.remaining)
-                assertNull(abi.hostReadSuspending(outHandle, 4, stream = true))
-            }
-            while (!abi.hasActiveHostRead(outHandle)) {
-                yield()
             }
             val relaySpec = AsyncExportSpec("relay-rec", FuncType(emptyList(), emptyList(), async = true), 0) {
                 val hIn = abi.lowerEndFromHost(0, src, stream = true)
@@ -1278,9 +1272,41 @@ class AsyncAbiRegressionTest {
                 abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
                 LongArray(0)
             }
-            abi.invokeSuspending(relaySpec, WitReader(ByteArray(0)))
-            readJob.join()
-            abi.close()
+            var relayJob: kotlinx.coroutines.Job? = null
+            var readJob: kotlinx.coroutines.Job? = null
+            try {
+                // Start relaySpec first so src's HostWriter keeps hostWork > 0 while the host parks on hostReadSuspending,
+                // ensuring stream-write transfers directly into HostWritableBuffer without triggering deadlock detection.
+                relayJob = launch {
+                    abi.invokeSuspending(relaySpec, WitReader(ByteArray(0)))
+                }
+                withTimeout(5_000) { srcStarted.await() }
+                readJob = launch {
+                    val r = assertNotNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+                    assertEquals(1, r.length()) // 1 stream element
+                    assertEquals(1, r.length()) // map length = 1
+                    assertEquals("k", r.string())
+                    assertEquals(77, r.int())
+                    assertEquals(42, r.int())
+                    assertEquals(0, r.remaining)
+                    assertNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+                }
+                withTimeout(5_000) {
+                    while (!abi.hasActiveHostRead(outHandle)) {
+                        yield()
+                    }
+                }
+                releaseSrc.complete(Unit)
+                withTimeout(5_000) {
+                    relayJob.join()
+                    readJob.join()
+                }
+            } finally {
+                relayJob?.cancel()
+                readJob?.cancel()
+                releaseSrc.complete(Unit)
+                abi.close()
+            }
         }
     }
 
