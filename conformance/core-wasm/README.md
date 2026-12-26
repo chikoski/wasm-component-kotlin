@@ -14,7 +14,7 @@
 
 ## 検証内容
 
-`CoreWasmConformanceTest` は各 `.wast` ファイルを `wasm-tools json-from-wast` で JSON と `.wasm` バイナリへ変換して処理します。各コアモジュールは `ChicoryWasmAdapter` と `AotCoreCompiler` で JVM バイトコードへコンパイルし、`AotCoreCompiler.verifyAll` で検証したうえでメモリ上にロードして実行します。
+`CoreWasmConformanceTest` は各 `.wast` ファイルを `wasm-tools json-from-wast` で JSON と `.wasm` バイナリへ変換して処理します。各コアモジュールは `CoreWasmParser` と `AotCoreCompiler` で JVM バイトコードへコンパイルし、`AotCoreCompiler.verifyAll` で検証したうえでメモリ上にロードして実行します。
 
 主な検証対象は次のとおりです。
 
@@ -27,7 +27,7 @@
 * スタック枯渇の検出
 * スキップ設定の陳腐化検査
 
-バイナリ形式の `assert_malformed` と `assert_invalid` は `ChicoryWasmAdapter` が構文エラーや型・検証エラーを検出して拒否することを検証します。テキスト形式の `assert_malformed` は WAT テキスト構文の検査でありバイナリコンパイラの検証範囲外となるため、`TestAbortedException` によりスキップ対象として記録します。`assert_trap` では `ComponentTrapException` の送出に加えて想定トラップ種別との一致も検査します。コマンドあたりの実行時間は 30 秒で制限し、無限ループによる全体の停止を防いでいます。
+バイナリ形式の `assert_malformed` と `assert_invalid` は `CoreWasmParser` が構文エラーや型・検証エラーを検出して拒否することを検証します。テキスト形式の `assert_malformed` は WAT テキスト構文の検査でありバイナリコンパイラの検証範囲外となるため、`TestAbortedException` によりスキップ対象として記録します。`assert_trap` では `ComponentTrapException` の送出に加えて想定トラップ種別との一致も検査します。コマンドあたりの実行時間は 30 秒で制限し、無限ループによる全体の停止を防いでいます。
 
 ## スキップ管理
 

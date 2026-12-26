@@ -29,7 +29,7 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.tooling.aot.AotCoreCompiler
 import wasm2kt.tooling.aot.CompiledAotModule
 import wasm2kt.tooling.aot.CompiledExport
-import wasm2kt.tooling.ir.ChicoryWasmAdapter
+import wasm2kt.tooling.ir.CoreWasmParser
 import wasm2kt.tooling.ir.IrExportKind
 import wasm2kt.tooling.ir.IrFuncType
 import wasm2kt.tooling.ir.IrImport
@@ -53,7 +53,7 @@ import kotlin.io.path.name
  * `simd/`).
  *
  * Each `.wast` file is lowered via `wasm-tools json-from-wast`; every binary module is lowered
- * through [ChicoryWasmAdapter], compiled to JVM bytecode with [AotCoreCompiler], verified with
+ * through [CoreWasmParser], compiled to JVM bytecode with [AotCoreCompiler], verified with
  * ASM (`verifyAll`), linked across modules (including `spectest`), and executed directly on the
  * compiled JVM classes. Known limitations must be explicitly listed with reasons in
  * `conformance/core-wasm/skip.txt`.
@@ -336,10 +336,10 @@ class CoreWasmConformanceTest {
                     val wasmPath = resolveWasmFile(c)
                     val wasmBytes = Files.readAllBytes(wasmPath)
                     val e = runCatching {
-                        ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = nextModuleIndex++)
+                        CoreWasmParser.parse(wasmBytes, moduleIndex = nextModuleIndex++)
                     }.exceptionOrNull()
                     if (e !is IllegalArgumentException && e !is UnsupportedWasmFeatureException) {
-                        throw AssertionError("Expected invalid module (${c["text"]?.jsonPrimitive?.content}) rejected by ChicoryWasmAdapter, got ${e ?: "accepted"}", e)
+                        throw AssertionError("Expected invalid module (${c["text"]?.jsonPrimitive?.content}) rejected by CoreWasmParser, got ${e ?: "accepted"}", e)
                     }
                 }
                 "assert_malformed" -> {
@@ -354,10 +354,10 @@ class CoreWasmConformanceTest {
                     }
                     val wasmBytes = Files.readAllBytes(wasmPath)
                     val e = runCatching {
-                        ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = nextModuleIndex++)
+                        CoreWasmParser.parse(wasmBytes, moduleIndex = nextModuleIndex++)
                     }.exceptionOrNull()
                     if (e !is IllegalArgumentException && e !is UnsupportedWasmFeatureException) {
-                        throw AssertionError("Expected malformed module (${c["text"]?.jsonPrimitive?.content}) rejected by ChicoryWasmAdapter, got ${e ?: "accepted"}", e)
+                        throw AssertionError("Expected malformed module (${c["text"]?.jsonPrimitive?.content}) rejected by CoreWasmParser, got ${e ?: "accepted"}", e)
                     }
                 }
                 "assert_unlinkable" -> {
@@ -443,7 +443,7 @@ class CoreWasmConformanceTest {
 
         private fun compileAndInstantiate(wasmBytes: ByteArray): ModuleRuntime {
             val modIdx = nextModuleIndex++
-            val ir = ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = modIdx)
+            val ir = CoreWasmParser.parse(wasmBytes, moduleIndex = modIdx)
             val compiled = AotCoreCompiler.compile(ir, "wasm2kt.conformance.core", "Core$modIdx")
             AotCoreCompiler.verifyAll(compiled)
 

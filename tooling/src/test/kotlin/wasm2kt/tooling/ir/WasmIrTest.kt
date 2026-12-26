@@ -38,7 +38,7 @@ class WasmIrTest {
             val coreFiles = coreModulesSorted(outDir)
             assertTrue(coreFiles.isNotEmpty(), "${component.name} should emit at least one core module")
             for ((moduleIdx, coreFile) in coreFiles) {
-                val ir = ChicoryWasmAdapter.convert(Files.readAllBytes(coreFile), moduleIndex = moduleIdx)
+                val ir = CoreWasmParser.parse(Files.readAllBytes(coreFile), moduleIndex = moduleIdx)
                 assertValidIrModule(ir, expectedModuleIndex = moduleIdx, context = "${component.name}#core$moduleIdx")
                 val dump1 = WasmIrDump.dump(ir, includeInstructions = false)
                 val dump2 = WasmIrDump.dump(ir, includeInstructions = false)
@@ -65,7 +65,7 @@ class WasmIrTest {
         for (coreFile in coreWasms) {
             val idx = coreFile.name.removePrefix("core").removeSuffix(".wasm").toInt()
             val rel = rootDir.relativize(coreFile).toString()
-            val ir = ChicoryWasmAdapter.convert(Files.readAllBytes(coreFile), moduleIndex = idx)
+            val ir = CoreWasmParser.parse(Files.readAllBytes(coreFile), moduleIndex = idx)
             assertValidIrModule(ir, expectedModuleIndex = idx, context = rel)
         }
     }
@@ -137,7 +137,7 @@ class WasmIrTest {
             ),
         )
 
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 0)
         assertValidIrModule(ir, expectedModuleIndex = 0, context = "mvp")
         assertNull(ir.definedMemories[0].type.maxPages)
         assertEquals(4, ir.definedMemories[1].type.maxPages)
@@ -218,7 +218,7 @@ class WasmIrTest {
             10 to codeSection(codeBody(emptyList(), body)),
         )
 
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 0)
         assertValidIrModule(ir, expectedModuleIndex = 0, context = "blocktype-collision")
 
         val fn = ir.definedFunctions[0]
@@ -256,7 +256,7 @@ class WasmIrTest {
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), body)),
         )
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 0)
         assertValidIrModule(ir, expectedModuleIndex = 0, context = "sign-ext+trunc-sat")
         val unaries = ir.definedFunctions[0].instructions.map { it.op }.filterIsInstance<WasmOp.Unary>().map { it.op }
         assertEquals(
@@ -351,7 +351,7 @@ class WasmIrTest {
             ),
         )
 
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 2)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 2)
         assertValidIrModule(ir, expectedModuleIndex = 2, context = "extended-specs")
 
         assertEquals(2, ir.importedGlobals.size)
@@ -406,7 +406,7 @@ class WasmIrTest {
             10 to codeSection(codeBody(emptyList(), listOf(0x41, 0x01, 0x24, 0x00))),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(modBytes, moduleIndex = 1)
+            CoreWasmParser.parse(modBytes, moduleIndex = 1)
         }
     }
 
@@ -418,7 +418,7 @@ class WasmIrTest {
                 globalDef(I32, mutable = false, listOf(0x23, 0x00, 0x0B)),
             ),
         )
-        assertThrows<IllegalArgumentException> { ChicoryWasmAdapter.convert(globalInitMod, moduleIndex = 0) }
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(globalInitMod, moduleIndex = 0) }
 
         val elemInitMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
@@ -428,14 +428,14 @@ class WasmIrTest {
             9 to elementSection(listOf(0x00, 0x23, 0x00, 0x0B, 0x01, 0x00)),
             10 to codeSection(codeBody(emptyList(), emptyList())),
         )
-        assertThrows<IllegalArgumentException> { ChicoryWasmAdapter.convert(elemInitMod, moduleIndex = 1) }
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(elemInitMod, moduleIndex = 1) }
 
         val dataInitMod = wasmModule(
             5 to memorySection(0x00 to 1),
             6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B))),
             11 to dataSection(activeData(0, listOf(0x23, 0x00, 0x0B), byteArrayOf(0x41))),
         )
-        assertThrows<IllegalArgumentException> { ChicoryWasmAdapter.convert(dataInitMod, moduleIndex = 2) }
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(dataInitMod, moduleIndex = 2) }
     }
 
     @Test
@@ -449,7 +449,7 @@ class WasmIrTest {
                 codeBody(emptyList(), listOf(0xFD, 0x0C) + List(16) { 0 } + listOf(0x1A)),
             ),
         )
-        val simdErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(simdMod, moduleIndex = 3) }
+        val simdErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdMod, moduleIndex = 3) }
         assertEquals("simd128", simdErr.feature)
         assertEquals(3, simdErr.moduleIndex)
         assertEquals(1, simdErr.functionIndex)
@@ -461,7 +461,7 @@ class WasmIrTest {
         val simdTypeMod = wasmModule(
             1 to typeSection(funcType(listOf(0x7B), emptyList())),
         )
-        val simdTypeErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(simdTypeMod, moduleIndex = 4) }
+        val simdTypeErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdTypeMod, moduleIndex = 4) }
         assertEquals("simd128", simdTypeErr.feature)
         assertEquals(4, simdTypeErr.moduleIndex)
 
@@ -472,7 +472,7 @@ class WasmIrTest {
             13 to listOf(1, 0x00, 0x00), // tag section with 1 tag
             10 to codeSection(codeBody(emptyList(), listOf(0x08, 0x00))),
         )
-        val ehErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(ehMod, moduleIndex = 5) }
+        val ehErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(ehMod, moduleIndex = 5) }
         assertEquals("exception-handling", ehErr.feature)
         assertEquals(5, ehErr.moduleIndex)
 
@@ -482,7 +482,7 @@ class WasmIrTest {
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0x12, 0x00))),
         )
-        val tcErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(tailCallMod, moduleIndex = 2) }
+        val tcErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(tailCallMod, moduleIndex = 2) }
         assertEquals("tail-call", tcErr.feature)
         assertEquals(2, tcErr.moduleIndex)
         assertEquals(0, tcErr.functionIndex)
@@ -492,7 +492,7 @@ class WasmIrTest {
         val gcTypeMod = wasmModule(
             1 to listOf(1, 0x5F, 0),
         )
-        val gcTypeErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(gcTypeMod, moduleIndex = 6) }
+        val gcTypeErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(gcTypeMod, moduleIndex = 6) }
         assertEquals("wasm-gc", gcTypeErr.feature)
         assertEquals(6, gcTypeErr.moduleIndex)
 
@@ -502,7 +502,7 @@ class WasmIrTest {
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0x70, 0xD0, 0x70, 0xD3, 0x1A))),
         )
-        val gcOpErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(gcOpMod, moduleIndex = 7) }
+        val gcOpErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(gcOpMod, moduleIndex = 7) }
         assertEquals("wasm-gc", gcOpErr.feature)
         assertEquals(7, gcOpErr.moduleIndex)
         assertEquals(0, gcOpErr.functionIndex)
@@ -514,7 +514,7 @@ class WasmIrTest {
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0xFE, 0x03, 0x00))),
         )
-        val atomicErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(atomicMod, moduleIndex = 8) }
+        val atomicErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(atomicMod, moduleIndex = 8) }
         assertEquals("threads", atomicErr.feature)
         assertEquals(8, atomicErr.moduleIndex)
         assertEquals(0, atomicErr.functionIndex)
@@ -524,7 +524,7 @@ class WasmIrTest {
         val sharedRaw = wasmModule(
             5 to listOf(1, 0x03, 0x01, 0x02),
         )
-        val sharedErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(sharedRaw, moduleIndex = 9) }
+        val sharedErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(sharedRaw, moduleIndex = 9) }
         assertEquals("threads", sharedErr.feature)
         assertEquals(9, sharedErr.moduleIndex)
 
@@ -532,7 +532,7 @@ class WasmIrTest {
         val mem64Mod = wasmModule(
             5 to listOf(1, 0x04, 0x01),
         )
-        val mem64Err = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(mem64Mod, moduleIndex = 10) }
+        val mem64Err = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(mem64Mod, moduleIndex = 10) }
         assertEquals("memory64", mem64Err.feature)
         assertEquals(10, mem64Err.moduleIndex)
 
@@ -545,7 +545,7 @@ class WasmIrTest {
                 codeBody(emptyList(), listOf(0x06, 0x40, 0x19, 0x0B)), // try ... catch_all ... end
             ),
         )
-        val tryErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(legacyTryMod, moduleIndex = 11) }
+        val tryErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(legacyTryMod, moduleIndex = 11) }
         assertEquals("exception-handling", tryErr.feature)
         assertEquals(11, tryErr.moduleIndex)
         assertEquals(1, tryErr.functionIndex)
@@ -555,7 +555,7 @@ class WasmIrTest {
         val exnRefMod = wasmModule(
             1 to typeSection(funcType(listOf(0x69), emptyList())),
         )
-        val exnRefErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(exnRefMod, moduleIndex = 12) }
+        val exnRefErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(exnRefMod, moduleIndex = 12) }
         assertEquals("exception-handling", exnRefErr.feature)
         assertEquals(12, exnRefErr.moduleIndex)
 
@@ -564,7 +564,7 @@ class WasmIrTest {
             1 to typeSection(funcType(emptyList(), emptyList())),
             2 to importSection(strBytes("env") + strBytes("exn") + listOf(0x04, 0x00, 0x00)),
         )
-        val tagImportErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(tagImportMod, moduleIndex = 13) }
+        val tagImportErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(tagImportMod, moduleIndex = 13) }
         assertEquals("exception-handling", tagImportErr.feature)
         assertEquals(13, tagImportErr.moduleIndex)
 
@@ -572,7 +572,7 @@ class WasmIrTest {
         val sharedTableMod = wasmModule(
             4 to tableSection(listOf(FUNCREF, 0x03, 0x01, 0x02)),
         )
-        val sharedTableErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(sharedTableMod, moduleIndex = 14) }
+        val sharedTableErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(sharedTableMod, moduleIndex = 14) }
         assertEquals("threads", sharedTableErr.feature)
         assertEquals(14, sharedTableErr.moduleIndex)
 
@@ -580,7 +580,7 @@ class WasmIrTest {
         val table64Mod = wasmModule(
             4 to tableSection(listOf(FUNCREF, 0x04, 0x01)),
         )
-        val table64Err = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(table64Mod, moduleIndex = 15) }
+        val table64Err = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(table64Mod, moduleIndex = 15) }
         assertEquals("memory64", table64Err.feature)
         assertEquals(15, table64Err.moduleIndex)
 
@@ -590,7 +590,7 @@ class WasmIrTest {
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0x70, 0x14, 0x00))),
         )
-        val callRefErr = assertThrows<UnsupportedWasmFeatureException> { ChicoryWasmAdapter.convert(callRefMod, moduleIndex = 16) }
+        val callRefErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(callRefMod, moduleIndex = 16) }
         assertEquals("wasm-gc", callRefErr.feature)
         assertEquals(16, callRefErr.moduleIndex)
         assertEquals(0, callRefErr.functionIndex)
@@ -600,7 +600,7 @@ class WasmIrTest {
         val badFlagsMod = wasmModule(
             5 to listOf(1, 0x08, 0x01),
         )
-        assertThrows<IllegalArgumentException> { ChicoryWasmAdapter.convert(badFlagsMod, moduleIndex = 17) }
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badFlagsMod, moduleIndex = 17) }
     }
 
     @Test
@@ -669,7 +669,7 @@ class WasmIrTest {
             ),
         )
 
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 1)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 1)
         assertValidIrModule(ir, expectedModuleIndex = 1, context = "review-edge-cases")
         assertEquals(ir.types[0], ir.types[1])
         assertEquals("(R)R", ir.types[3].compactSignature)
@@ -772,7 +772,7 @@ class WasmIrTest {
         )
         for ((name, bytes) in cases) {
             assertThrows<IllegalArgumentException>("Expected IllegalArgumentException for $name") {
-                ChicoryWasmAdapter.convert(bytes, moduleIndex = 0)
+                CoreWasmParser.parse(bytes, moduleIndex = 0)
             }
         }
     }
@@ -798,7 +798,7 @@ class WasmIrTest {
             ),
         )
 
-        val ir = ChicoryWasmAdapter.convert(modBytes, moduleIndex = 2)
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 2)
         val dump = WasmIrDump.dump(ir, includeInstructions = true)
         assertEquals(dump, WasmIrDump.dump(ir, includeInstructions = true))
         val expectedGolden = buildString {
@@ -817,21 +817,238 @@ class WasmIrTest {
     }
 
     @Test
-    fun `chicory parser dependency is isolated to ChicoryWasmAdapter`() {
-        val irSourceDir = rootDir.resolve("aot-compiler/src/main/kotlin/wasm2kt/tooling/ir")
-        val ktFiles = irSourceDir.listDirectoryEntries("*.kt").sortedBy { it.name }
-        assertTrue(ktFiles.isNotEmpty())
-        for (file in ktFiles) {
-            val content = Files.readString(file)
-            if (file.name == "ChicoryWasmAdapter.kt") {
-                assertTrue("com.dylibso.chicory" in content)
-            } else {
-                assertFalse(
-                    "com.dylibso.chicory" in content,
-                    "${file.name} must remain independent of com.dylibso.chicory",
-                )
+    fun `no production source or build definition references com_dylibso_chicory`() {
+        val checkedFiles = mutableListOf<Path>()
+        val libsToml = rootDir.resolve("gradle/libs.versions.toml")
+        if (Files.isRegularFile(libsToml)) checkedFiles.add(libsToml)
+        val skipDirs = setOf(".git", ".gradle", ".kotlin", ".tmp", "build", "target", "node_modules")
+        Files.walk(rootDir).use { stream ->
+            stream.filter { p ->
+                Files.isRegularFile(p) &&
+                    p.name.endsWith(".gradle.kts") &&
+                    rootDir.relativize(p).none { part -> part.name in skipDirs }
+            }.forEach { checkedFiles.add(it) }
+        }
+        val prodSourceRoots = listOf(
+            "aot-compiler/src/main",
+            "ast/src/main",
+            "generator/src/main",
+            "cli/src/main",
+            "tooling/src/main",
+            "tooling/src/codegen",
+            "runtime-api/src/main",
+            "runtime-canonical/src/main",
+            "runtime-aot/src/main",
+            "runtime-aot-relaxed-simd/src/main",
+            "runtime-wasi/src/main",
+            "gradle-plugin/src/main",
+            "benchmarks/src",
+        )
+        for (rel in prodSourceRoots) {
+            val dir = rootDir.resolve(rel)
+            if (Files.isDirectory(dir)) {
+                Files.walk(dir).use { stream ->
+                    stream.filter { Files.isRegularFile(it) && (it.name.endsWith(".kt") || it.name.endsWith(".java")) }
+                        .forEach { checkedFiles.add(it) }
+                }
             }
         }
+        assertTrue(checkedFiles.isNotEmpty())
+        for (file in checkedFiles) {
+            val content = Files.readString(file)
+            assertFalse(
+                "com.dylibso.chicory" in content,
+                "${rootDir.relativize(file)} must not reference com.dylibso.chicory (ADR-0030)",
+            )
+            assertFalse(
+                "chicory-wasm" in content,
+                "${rootDir.relativize(file)} must not reference chicory-wasm (ADR-0030)",
+            )
+        }
+    }
+
+    @Test
+    fun `CoreWasmParser distinguishes Relaxed SIMD from unassigned 0xFD sub-opcodes and checks memarg alignment`() {
+        // 1. Relaxed SIMD 0xFD 0x105 (f32x4.relaxed_madd: ULEB128 0x85 0x02) -> UnsupportedWasmFeatureException("relaxed-simd")
+        val relaxedMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0xFD, 0x85, 0x02))),
+        )
+        val relaxedErr = assertThrows<UnsupportedWasmFeatureException> {
+            CoreWasmParser.parse(relaxedMod, moduleIndex = 4)
+        }
+        assertEquals("relaxed-simd", relaxedErr.feature)
+        assertEquals(4, relaxedErr.moduleIndex)
+        assertEquals(0, relaxedErr.functionIndex)
+
+        // 2. Unassigned 0xFD sub-opcode 154 (0x9A -> ULEB128 0x9A 0x01) -> malformed IllegalArgumentException
+        val unassignedSimdMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0xFD, 0x9A, 0x01))),
+        )
+        assertThrows<IllegalArgumentException> {
+            CoreWasmParser.parse(unassignedSimdMod, moduleIndex = 5)
+        }
+
+        // 3. memarg alignment larger than natural (i32.load max align = 2; align = 3 must fail)
+        val badAlignMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x03, 0x00))),
+        )
+        assertThrows<IllegalArgumentException> {
+            CoreWasmParser.parse(badAlignMod, moduleIndex = 6)
+        }
+
+        // 4. memarg multi-memory bit 6 (0x42 => align=2, memidx=1) succeeds; bit 7+ (0x80 0x01) rejected
+        val multiMemMod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1, 0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x42, 0x01, 0x04))),
+        )
+        val multiMemIr = CoreWasmParser.parse(multiMemMod, moduleIndex = 7)
+        val loadOp = multiMemIr.definedFunctions[0].instructions[1].op as WasmOp.Load
+        assertEquals(1, loadOp.memoryIndex)
+        assertEquals(2, loadOp.align)
+        assertEquals(4L, loadOp.offset)
+
+        val badMemArgBit7Mod = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            5 to memorySection(0x00 to 1),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x80, 0x01, 0x00))),
+        )
+        assertThrows<IllegalArgumentException> {
+            CoreWasmParser.parse(badMemArgBit7Mod, moduleIndex = 8)
+        }
+    }
+
+    @Test
+    fun `CoreWasmParser and CoreWasmFeatureScanner agree across all 0xFD fixed SIMD128 unassigned holes and Relaxed SIMD`() {
+        val unassigned = setOf(154, 162, 165, 166, 175, 176, 178, 179, 180, 187, 194, 197, 198, 207, 208, 210, 211, 212, 226, 238)
+        fun moduleWithSimdSubOp(subOp: Int): ByteArray = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0xFD) + uleb(subOp))),
+        )
+
+        var fixedCount = 0
+        for (subOp in 0..255) {
+            val bytes = moduleWithSimdSubOp(subOp)
+            if (subOp in unassigned) {
+                assertThrows<IllegalArgumentException>("Unassigned 0xFD $subOp must be rejected as malformed") {
+                    CoreWasmParser.parse(bytes, moduleIndex = 0)
+                }
+            } else {
+                fixedCount++
+                val err = assertThrows<UnsupportedWasmFeatureException>("Assigned 0xFD $subOp must report simd128") {
+                    CoreWasmParser.parse(bytes, moduleIndex = 0)
+                }
+                assertEquals("simd128", err.feature)
+                val scanned = CoreWasmFeatureScanner.scanCoreModule(bytes)
+                assertTrue(scanned.usesSimd128, "Scanner must detect fixed SIMD128 for 0xFD $subOp")
+                assertFalse(scanned.usesRelaxedSimd, "Scanner must not mark fixed SIMD128 0xFD $subOp as Relaxed SIMD")
+            }
+        }
+        assertEquals(236, fixedCount)
+
+        for (subOp in 0x100..0x113) {
+            val bytes = moduleWithSimdSubOp(subOp)
+            val err = assertThrows<UnsupportedWasmFeatureException>("Relaxed SIMD 0xFD $subOp must report relaxed-simd") {
+                CoreWasmParser.parse(bytes, moduleIndex = 0)
+            }
+            assertEquals("relaxed-simd", err.feature)
+            val scanned = CoreWasmFeatureScanner.scanCoreModule(bytes)
+            assertTrue(scanned.usesSimd128)
+            assertTrue(scanned.usesRelaxedSimd, "Scanner must detect Relaxed SIMD for 0xFD $subOp")
+        }
+    }
+
+    @Test
+    fun `CoreWasmParser rejects huge vector counts local count overflow and overlong negative blocktype or heaptype without OOM`() {
+        // 1. Huge declared vector count (0x7FFF_FFFF) in tiny type section must throw IllegalArgumentException (not OOM)
+        val hugeTypeVec = wasmModule(1 to listOf(0xFF, 0xFF, 0xFF, 0xFF, 0x07))
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(hugeTypeVec, moduleIndex = 0) }
+
+        // 2. Two local groups summing to 0x8000_0000 (would wrap Int.toInt() negative without guard)
+        val wrapLocalsMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(
+                listOf(
+                    2, // 2 local groups
+                    0xFF, 0xFF, 0xFF, 0xFF, 0x07, I32, // 0x7FFF_FFFF i32
+                    0x01, I32, // + 1 i32 => 0x8000_0000
+                    0x0B,
+                ).let { uleb(it.size) + it },
+            ),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(wrapLocalsMod, moduleIndex = 0) }
+
+        // 3. Overlong 2-byte negative blocktype (0xFF 0x7F = -1) must be rejected as malformed
+        val overlongBlockType = wasmModule(
+            1 to typeSection(funcType(emptyList(), listOf(I32))),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0x02, 0xFF, 0x7F, 0x41, 0x01, 0x0B))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(overlongBlockType, moduleIndex = 0) }
+
+        // 4. Overlong 2-byte negative ref.null heaptype (0xF0 0x7F = -16) must be rejected as malformed
+        val overlongRefNull = wasmModule(
+            1 to typeSection(funcType(emptyList(), listOf(FUNCREF))),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0xF0, 0x7F))),
+        )
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(overlongRefNull, moduleIndex = 0) }
+    }
+
+    @Test
+    fun `CoreWasmParser decodes all 6 name custom subsections and ignores malformed name payload non-fatally`() {
+        fun nameSub(id: Int, payload: List<Int>): List<Int> = listOf(id) + uleb(payload.size) + payload
+        fun nameMap(vararg entries: Pair<Int, String>): List<Int> =
+            uleb(entries.size) + entries.flatMap { (idx, s) -> uleb(idx) + strBytes(s) }
+
+        val validNamePayload = strBytes("name") +
+            nameSub(0, strBytes("demo_mod")) +
+            nameSub(1, nameMap(0 to "my_fn")) +
+            nameSub(2, uleb(1) + uleb(0) + nameMap(0 to "p0", 1 to "l1")) +
+            nameSub(5, nameMap(0 to "my_tab")) +
+            nameSub(6, nameMap(0 to "my_mem")) +
+            nameSub(7, nameMap(0 to "my_glob"))
+
+        val modWithNames = wasmModule(
+            1 to typeSection(funcType(listOf(I32), listOf(I32))),
+            3 to funcSection(0),
+            4 to tableSection(listOf(FUNCREF, 0x00, 0x01)),
+            5 to memorySection(0x00 to 1),
+            6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x07, 0x0B))),
+            10 to codeSection(codeBody(listOf(1 to I32), listOf(0x20, 0x00))),
+            0 to validNamePayload,
+        )
+        val ir = CoreWasmParser.parse(modWithNames, moduleIndex = 0)
+        assertEquals("demo_mod", ir.moduleName)
+        assertEquals("my_fn", ir.definedFunctions[0].debugName)
+        assertEquals("p0", ir.definedFunctions[0].params[0].debugName)
+        assertEquals("l1", ir.definedFunctions[0].locals[0].debugName)
+        assertEquals("my_tab", ir.definedTables[0].debugName)
+        assertEquals("my_mem", ir.definedMemories[0].debugName)
+        assertEquals("my_glob", ir.definedGlobals[0].debugName)
+
+        // Malformed `name` custom section body must be ignored non-fatally per Wasm spec
+        val malformedNamePayload = strBytes("name") + listOf(0x01, 0x7F, 0xFF)
+        val modWithBrokenName = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), emptyList())),
+            0 to malformedNamePayload,
+        )
+        val irBroken = CoreWasmParser.parse(modWithBrokenName, moduleIndex = 0)
+        assertNull(irBroken.moduleName)
+        assertEquals(1, irBroken.definedFunctions.size)
     }
 
     private fun coreModulesSorted(dir: Path): List<Pair<Int, Path>> =
@@ -1058,7 +1275,7 @@ class WasmIrTest {
             0x01, 0x00, 0x01,
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(overflowSectionMod, moduleIndex = 0)
+            CoreWasmParser.parse(overflowSectionMod, moduleIndex = 0)
         }
 
         // 2. Import string length Int.MAX_VALUE must not wrap pos + count in skipBytes
@@ -1066,7 +1283,7 @@ class WasmIrTest {
             2 to listOf(0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x41),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(overflowStringMod, moduleIndex = 0)
+            CoreWasmParser.parse(overflowStringMod, moduleIndex = 0)
         }
 
         // 3. Multi-byte limits flags 0x100 (0x80 0x02) must be rejected by (flags and 0x07.inv()) != 0
@@ -1074,7 +1291,7 @@ class WasmIrTest {
             5 to listOf(0x01, 0x80, 0x02, 0x01),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(highFlagsMod, moduleIndex = 0)
+            CoreWasmParser.parse(highFlagsMod, moduleIndex = 0)
         }
 
         // 4. Blocktype s33 value -0x1_0000_0001L (0xFF 0xFF 0xFF 0xFF 0x6F) must NOT truncate to -1 (i32)
@@ -1086,7 +1303,7 @@ class WasmIrTest {
             ),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(truncatedSleb33Mod, moduleIndex = 0)
+            CoreWasmParser.parse(truncatedSleb33Mod, moduleIndex = 0)
         }
 
         // 5. Blocktype s33 exceeding 5 bytes must be rejected
@@ -1098,7 +1315,7 @@ class WasmIrTest {
             ),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(sixByteSleb33Mod, moduleIndex = 0)
+            CoreWasmParser.parse(sixByteSleb33Mod, moduleIndex = 0)
         }
 
         // 6. Positive blocktype s33 exceeding Int.MAX_VALUE (2^31 = 0x80 0x80 0x80 0x80 0x08) must be rejected cleanly
@@ -1110,7 +1327,7 @@ class WasmIrTest {
             ),
         )
         assertThrows<IllegalArgumentException> {
-            ChicoryWasmAdapter.convert(hugeTypeIdxMod, moduleIndex = 0)
+            CoreWasmParser.parse(hugeTypeIdxMod, moduleIndex = 0)
         }
     }
 }

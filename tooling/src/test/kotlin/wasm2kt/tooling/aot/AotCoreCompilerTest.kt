@@ -18,7 +18,7 @@ import wasm2kt.runtime.aot.LinearMemory
 import wasm2kt.runtime.aot.WasmTable
 import wasm2kt.runtime.aot.registerHostTrampoline
 import wasm2kt.tooling.Decomposer
-import wasm2kt.tooling.ir.ChicoryWasmAdapter
+import wasm2kt.tooling.ir.CoreWasmParser
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.file.Files
@@ -53,7 +53,7 @@ class AotCoreCompilerTest {
             val coreFiles = coreModulesSorted(decomposed)
             assertTrue(coreFiles.isNotEmpty(), "${component.name} must produce at least one core module")
             for ((modIdx, coreFile) in coreFiles) {
-                val ir = ChicoryWasmAdapter.convert(Files.readAllBytes(coreFile), moduleIndex = modIdx)
+                val ir = CoreWasmParser.parse(Files.readAllBytes(coreFile), moduleIndex = modIdx)
                 val compiled = AotCoreCompiler.compile(
                     ir = ir,
                     packageName = "wasm2kt.test.fixtures.${sanitizePkg(component.nameWithoutExtension)}",
@@ -91,7 +91,7 @@ class AotCoreCompilerTest {
         assertTrue(coreWasms.size >= 35)
         for ((i, coreFile) in coreWasms.withIndex()) {
             val idx = coreFile.name.removePrefix("core").removeSuffix(".wasm").toInt()
-            val ir = ChicoryWasmAdapter.convert(Files.readAllBytes(coreFile), moduleIndex = idx)
+            val ir = CoreWasmParser.parse(Files.readAllBytes(coreFile), moduleIndex = idx)
             val compiled = AotCoreCompiler.compile(ir, "wasm2kt.test.comp$i", "Core$idx")
             val report = AotCoreCompiler.verifyAll(compiled)
             assertEquals(0, compiled.stats.interpretedFunctions)
@@ -217,7 +217,7 @@ class AotCoreCompilerTest {
             ),
         )
 
-        val ir = ChicoryWasmAdapter.convert(mod, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(mod, moduleIndex = 0)
         val classesOut = tempDir.resolve("classes")
         val resOut = tempDir.resolve("resources")
         val compiled = AotCoreCompiler.compileToDirectory(ir, classesOut, resOut, "wasm2kt.test.sem", "Core0")
@@ -305,7 +305,7 @@ class AotCoreCompilerTest {
             10 to codeSection(*bodies.toTypedArray()),
         )
 
-        val ir = ChicoryWasmAdapter.convert(mod, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(mod, moduleIndex = 0)
         val compiled = AotCoreCompiler.compile(ir, "wasm2kt.test.bigtbl", "Core0")
         val report = AotCoreCompiler.verifyAll(compiled)
         assertEquals(0, compiled.stats.interpretedFunctions)
@@ -337,7 +337,7 @@ class AotCoreCompilerTest {
             7 to exportSection("f" to (0x00 to 0)),
             10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x41, 0x05, 0x6A))),
         )
-        val foreignCompiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(foreignMod, 1), "wasm2kt.test.foreign", "Core1")
+        val foreignCompiled = AotCoreCompiler.compile(CoreWasmParser.parse(foreignMod, 1), "wasm2kt.test.foreign", "Core1")
         AotCoreCompiler.verifyAll(foreignCompiled)
         val foreignLoader = CompiledModuleLoader(foreignCompiled)
         val foreignInst = foreignLoader.instantiate()
@@ -412,7 +412,7 @@ class AotCoreCompilerTest {
             10 to codeSection(codeBody(listOf(i32Locals to I32, i64Locals to I64), insns)),
         )
 
-        val ir = ChicoryWasmAdapter.convert(mod, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(mod, moduleIndex = 0)
         val compiled = AotCoreCompiler.compile(ir, "wasm2kt.test.bigfn", "Core0")
         val report = AotCoreCompiler.verifyAll(compiled)
         assertEquals(0, compiled.stats.interpretedFunctions)
@@ -457,7 +457,7 @@ class AotCoreCompilerTest {
             7 to exportSection("sum260" to (0x00 to 0), "sharedG" to (0x03 to 0)),
             10 to codeSection(codeBody(emptyList(), sumInsns)),
         )
-        val compiledA = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(modA, 0), "wasm2kt.test.wide", "Core0")
+        val compiledA = AotCoreCompiler.compile(CoreWasmParser.parse(modA, 0), "wasm2kt.test.wide", "Core0")
         AotCoreCompiler.verifyAll(compiledA)
         val loaderA = CompiledModuleLoader(compiledA)
         val instA = loaderA.instantiate()
@@ -476,7 +476,7 @@ class AotCoreCompilerTest {
             7 to exportSection("inc" to (0x00 to 0)),
             10 to codeSection(codeBody(emptyList(), listOf(0x23, 0x00, 0x41, 0x05, 0x6A, 0x24, 0x00, 0x23, 0x00))),
         )
-        val compiledB = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(modB, 1), "wasm2kt.test.wideB", "Core1")
+        val compiledB = AotCoreCompiler.compile(CoreWasmParser.parse(modB, 1), "wasm2kt.test.wideB", "Core1")
         AotCoreCompiler.verifyAll(compiledB)
         val loaderB = CompiledModuleLoader(compiledB)
         val instB = loaderB.instantiate(sharedCell)
@@ -493,7 +493,7 @@ class AotCoreCompilerTest {
             7 to exportSection("tab" to (0x01 to 0), "sz" to (0x00 to 0)),
             10 to codeSection(codeBody(emptyList(), listOf(0xFC, 0x10, 0x00))),
         )
-        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(modBytes, 0), "wasm2kt.test.tablemax", "Core0")
+        val compiled = AotCoreCompiler.compile(CoreWasmParser.parse(modBytes, 0), "wasm2kt.test.tablemax", "Core0")
         AotCoreCompiler.verifyAll(compiled)
         val loader = CompiledModuleLoader(compiled)
         val inst = loader.instantiate()
@@ -514,7 +514,7 @@ class AotCoreCompilerTest {
         val classesDir = tempDir.resolve("classes")
         val resDir = tempDir.resolve("res")
         val compiled = AotCoreCompiler.compileToDirectory(
-            ChicoryWasmAdapter.convert(modBytes, 0),
+            CoreWasmParser.parse(modBytes, 0),
             classesDir,
             resDir,
             "wasm2kt.test.inner",
@@ -809,7 +809,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val ir = ChicoryWasmAdapter.convert(mod, moduleIndex = 0)
+        val ir = CoreWasmParser.parse(mod, moduleIndex = 0)
 
         // Default options do not implement RawCallableCoreModule.
         val defaultCompiled = AotCoreCompiler.compile(ir, "wasm2kt.test.noraw", "Core0")
@@ -892,7 +892,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledPrivate = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedPrivateMod, 0), "wasm2kt.test.memfixedpriv", "Core0")
+        val compiledPrivate = AotCoreCompiler.compile(CoreWasmParser.parse(fixedPrivateMod, 0), "wasm2kt.test.memfixedpriv", "Core0")
         AotCoreCompiler.verifyAll(compiledPrivate)
         val (privHasField, privOps) = inspectMemoryLowering(compiledPrivate)
         assertTrue(privHasField, "Expected mem_0_data field for non-exported non-growing memory")
@@ -916,7 +916,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledFixedMax = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedMaxMod, 0), "wasm2kt.test.memfixedmax", "Core0")
+        val compiledFixedMax = AotCoreCompiler.compile(CoreWasmParser.parse(fixedMaxMod, 0), "wasm2kt.test.memfixedmax", "Core0")
         AotCoreCompiler.verifyAll(compiledFixedMax)
         val (maxHasField, maxOps) = inspectMemoryLowering(compiledFixedMax)
         assertTrue(maxHasField, "Expected mem_0_data when maxPages == initialPages")
@@ -934,7 +934,7 @@ class AotCoreCompilerTest {
             7 to exportSection("readAt" to (0x00 to 0), "memory" to (0x02 to 0)),
             10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x28, 0x02, 0x00))),
         )
-        val compiledExpGrowable = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(exportedGrowableMod, 0), "wasm2kt.test.memexpgrow", "Core0")
+        val compiledExpGrowable = AotCoreCompiler.compile(CoreWasmParser.parse(exportedGrowableMod, 0), "wasm2kt.test.memexpgrow", "Core0")
         AotCoreCompiler.verifyAll(compiledExpGrowable)
         val (expHasField, expOps) = inspectMemoryLowering(compiledExpGrowable)
         assertFalse(expHasField, "Exported growable memory must not specialize without component-wide proof")
@@ -959,7 +959,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledGrowable = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(growableMod, 0), "wasm2kt.test.memgrow", "Core0")
+        val compiledGrowable = AotCoreCompiler.compile(CoreWasmParser.parse(growableMod, 0), "wasm2kt.test.memgrow", "Core0")
         AotCoreCompiler.verifyAll(compiledGrowable)
         val (growHasField, growOps) = inspectMemoryLowering(compiledGrowable)
         assertFalse(growHasField, "Growable memory must not emit mem_0_data")
@@ -1314,7 +1314,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledPureLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(growThenLoopMod, 0), "wasm2kt.test.hoistpure", "Core0")
+        val compiledPureLoop = AotCoreCompiler.compile(CoreWasmParser.parse(growThenLoopMod, 0), "wasm2kt.test.hoistpure", "Core0")
         AotCoreCompiler.verifyAll(compiledPureLoop)
         val (pureOps, pureMemCalls) = collectOpsAndMemCalls(compiledPureLoop)
         assertTrue(pureOps.contains("loadI32Bounded(I[BI)I"), "Expected hoisted loop to use loadI32Bounded, got $pureOps")
@@ -1350,7 +1350,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledPureFn = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(pureFnMod, 0), "wasm2kt.test.hoistfn", "Core0")
+        val compiledPureFn = AotCoreCompiler.compile(CoreWasmParser.parse(pureFnMod, 0), "wasm2kt.test.hoistfn", "Core0")
         AotCoreCompiler.verifyAll(compiledPureFn)
         val (pureFnOps, _) = collectOpsAndMemCalls(compiledPureFn)
         assertTrue(pureFnOps.contains("storeI32Bounded(II[BI)V"), "Expected function-level storeI32Bounded, got $pureFnOps")
@@ -1378,7 +1378,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledFixedLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(fixedLoopMod, 0), "wasm2kt.test.hoistfixedloop", "Core0")
+        val compiledFixedLoop = AotCoreCompiler.compile(CoreWasmParser.parse(fixedLoopMod, 0), "wasm2kt.test.hoistfixedloop", "Core0")
         AotCoreCompiler.verifyAll(compiledFixedLoop)
         val (fixedOps, _) = collectOpsAndMemCalls(compiledFixedLoop)
         assertTrue(fixedOps.contains("loadI32(I[B)I"), "Fixed-size pure loop must use ByteArray loadI32, got $fixedOps")
@@ -1414,7 +1414,7 @@ class AotCoreCompilerTest {
                 codeBody(emptyList(), emptyList()),
             ),
         )
-        val compiledNested = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(cleanNestedLoopMod, 0), "wasm2kt.test.hoistnested", "Core0")
+        val compiledNested = AotCoreCompiler.compile(CoreWasmParser.parse(cleanNestedLoopMod, 0), "wasm2kt.test.hoistnested", "Core0")
         AotCoreCompiler.verifyAll(compiledNested)
         val (nestedOps, _) = collectOpsAndMemCalls(compiledNested)
         assertTrue(nestedOps.contains("loadI32Bounded(I[BI)I"), "Pure inner loop inside calling outer loop must hoist, got $nestedOps")
@@ -1447,7 +1447,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledGrowInLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(cleanMultiMemGrowLoopMod, 0), "wasm2kt.test.hoistgrow", "Core0")
+        val compiledGrowInLoop = AotCoreCompiler.compile(CoreWasmParser.parse(cleanMultiMemGrowLoopMod, 0), "wasm2kt.test.hoistgrow", "Core0")
         AotCoreCompiler.verifyAll(compiledGrowInLoop)
         val (growInLoopOps, _) = collectOpsAndMemCalls(compiledGrowInLoop)
         assertTrue(growInLoopOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"), "Grown mem0 inside loop must not hoist")
@@ -1494,7 +1494,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiledCallInLoop = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(callInLoopMod, 0), "wasm2kt.test.hoistcall", "Core0")
+        val compiledCallInLoop = AotCoreCompiler.compile(CoreWasmParser.parse(callInLoopMod, 0), "wasm2kt.test.hoistcall", "Core0")
         AotCoreCompiler.verifyAll(compiledCallInLoop)
         val (callInLoopOps, _) = collectOpsAndMemCalls(compiledCallInLoop)
         assertTrue(callInLoopOps.contains("loadI32(I${AotNames.LINEAR_MEMORY_DESC})I"), "Loop with call / call_indirect must not hoist")
@@ -1527,7 +1527,7 @@ class AotCoreCompilerTest {
             ),
         )
         val compiledOutlined = AotCoreCompiler.compile(
-            ChicoryWasmAdapter.convert(outlinedMod, 0),
+            CoreWasmParser.parse(outlinedMod, 0),
             "wasm2kt.test.hoistoutlined",
             "Core0",
             options = AotCompileOptions(targetMethodBytes = 20),
@@ -1567,7 +1567,7 @@ class AotCoreCompilerTest {
                 codeBody(emptyList(), listOf(0x20, 0x00, 0x41, 0x03, 0x11, 0x03, 0x00)),
             ),
         )
-        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(callerMod, 0), "wasm2kt.test.rawind", "Core0")
+        val compiled = AotCoreCompiler.compile(CoreWasmParser.parse(callerMod, 0), "wasm2kt.test.rawind", "Core0")
         AotCoreCompiler.verifyAll(compiled)
 
         // Inspect emitted Dispatch_0 bytecode to confirm raw fast path is emitted for numeric signatures only.
@@ -1621,7 +1621,7 @@ class AotCoreCompilerTest {
             10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x6A))),
         )
         val foreignRawCompiled = AotCoreCompiler.compile(
-            ChicoryWasmAdapter.convert(foreignRaw, 1),
+            CoreWasmParser.parse(foreignRaw, 1),
             "wasm2kt.test.rawforeign",
             "Core1",
             options = AotCompileOptions(emitRawCallDispatch = true),
@@ -1677,7 +1677,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(mod, 0), "wasm2kt.test.aliasmem", "Core0")
+        val compiled = AotCoreCompiler.compile(CoreWasmParser.parse(mod, 0), "wasm2kt.test.aliasmem", "Core0")
         AotCoreCompiler.verifyAll(compiled)
 
         val memCalls = mutableListOf<String>()
@@ -1736,7 +1736,7 @@ class AotCoreCompilerTest {
             10 to codeSection(codeBody(listOf(i32Count to I32, f64Count to F64), insns)),
         )
         val compiled = AotCoreCompiler.compile(
-            ChicoryWasmAdapter.convert(mod, 0),
+            CoreWasmParser.parse(mod, 0),
             "wasm2kt.test.selective",
             "Core0",
             options = AotCompileOptions(targetMethodBytes = 400),
@@ -1790,7 +1790,7 @@ class AotCoreCompilerTest {
             10 to codeSection(codeBody(listOf(i32Count to I32), zeroCrossInsns)),
         )
         val zeroCrossCompiled = AotCoreCompiler.compile(
-            ChicoryWasmAdapter.convert(zeroCrossMod, 0),
+            CoreWasmParser.parse(zeroCrossMod, 0),
             "wasm2kt.test.zerocross",
             "Core0",
             options = AotCompileOptions(targetMethodBytes = 400),
@@ -1898,7 +1898,7 @@ class AotCoreCompilerTest {
                 ),
             ),
         )
-        val compiled = AotCoreCompiler.compile(ChicoryWasmAdapter.convert(mod, 0), "wasm2kt.test.fuse", "Core0")
+        val compiled = AotCoreCompiler.compile(CoreWasmParser.parse(mod, 0), "wasm2kt.test.fuse", "Core0")
         AotCoreCompiler.verifyAll(compiled)
 
         // Verify no GOTO diamonds remain in fused methods (every condition was fused into a single branch).

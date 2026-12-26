@@ -39,22 +39,22 @@ data class CoreWasmFeatures(
 }
 
 /**
- * Lightweight Core Wasm binary instruction scanner used by `Wasm2KtCheckTask` to detect
- * Fixed-Width SIMD128 (`0xFD`) and Relaxed SIMD (`0xFD 0x100..0x113`) usage across all defined
- * functions (including unreachable functions) without polluting `Wasm2KtCompileTask` or
- * `Wasm2KtGenerateTask` build caches (ADR-0028).
+ * Lightweight best-effort Core Wasm binary instruction scanner used by `Wasm2KtCheckTask` to
+ * detect Fixed-Width SIMD128 (`0xFD`) and Relaxed SIMD (`0xFD 0x100..0x113`) usage across all
+ * defined functions (including unreachable functions) without polluting `Wasm2KtCompileTask` or
+ * `Wasm2KtGenerateTask` build caches (ADR-0028, ADR-0030).
+ *
+ * Shares low-level cursor and `0xFD` immediate decoding with [CoreWasmParser] via
+ * [WasmBinaryReader], while intentionally keeping best-effort error recovery so unknown trailing
+ * encodings never fail `Wasm2KtCheckTask`.
  *
  * Invariant: whenever `decomposer/src/lib.rs` enables additional Core Wasm proposals with new
  * instruction encodings (such as `0xFB` GC or `0xFE` threads), update this scanner in lockstep so
  * unknown opcodes cannot terminate a function scan before a trailing `0xFD 0x100..0x113`.
  */
 object CoreWasmFeatureScanner {
-    private val WASM_HEADER = byteArrayOf(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
     private val CORE_WASM_NAME = Regex("""^core\d+\.wasm$""")
     private const val SECTION_CODE = 10
-    private const val VALTYPE_V128 = 0x7B
-    private const val RELAXED_SIMD_FIRST = 0x100
-    private const val RELAXED_SIMD_LAST = 0x113
 
     fun scanDecomposedDir(decomposedDir: Path): CoreWasmFeatures {
         if (!Files.isDirectory(decomposedDir)) return CoreWasmFeatures.NONE
@@ -75,14 +75,11 @@ object CoreWasmFeatureScanner {
     }
 
     fun scanCoreModule(bytes: ByteArray): CoreWasmFeatures {
-        if (bytes.size < WASM_HEADER.size) return CoreWasmFeatures.NONE
-        for (i in WASM_HEADER.indices) {
-            if (bytes[i] != WASM_HEADER[i]) return CoreWasmFeatures.NONE
-        }
+        if (!WasmBinaryReader.hasValidHeader(bytes)) return CoreWasmFeatures.NONE
 
         var usesSimd128 = false
         var usesRelaxedSimd = false
-        val c = ByteCursor(bytes, WASM_HEADER.size)
+        val c = WasmByteCursor(bytes, WasmBinaryReader.WASM_HEADER.size)
         try {
             while (c.hasRemaining()) {
                 val sectionId = c.readByte()
@@ -90,19 +87,19 @@ object CoreWasmFeatureScanner {
                 val sectionStart = c.pos
                 val sectionEnd = if (sectionSize > bytes.size - sectionStart) bytes.size else sectionStart + sectionSize
                 if (sectionId == SECTION_CODE) {
-                    val codeCursor = ByteCursor(bytes, sectionStart, sectionEnd)
+                    val codeCursor = WasmByteCursor(bytes, sectionStart, sectionEnd)
                     val funcCount = codeCursor.readUleb32()
                     repeat(funcCount) {
                         val bodySize = codeCursor.readUleb32()
                         val bodyStart = codeCursor.pos
                         val bodyEnd = if (bodySize > sectionEnd - bodyStart) sectionEnd else bodyStart + bodySize
-                        val bodyCursor = ByteCursor(bytes, bodyStart, bodyEnd)
+                        val bodyCursor = WasmByteCursor(bytes, bodyStart, bodyEnd)
                         try {
                             val localDeclCount = bodyCursor.readUleb32()
                             repeat(localDeclCount) {
                                 bodyCursor.readUleb32()
                                 val vt = bodyCursor.readValTypeFirstByte()
-                                if (vt == VALTYPE_V128) usesSimd128 = true
+                                if (vt == WasmBinaryReader.VALTYPE_V128) usesSimd128 = true
                             }
                             while (bodyCursor.hasRemaining()) {
                                 val op = bodyCursor.readByte()
@@ -110,14 +107,14 @@ object CoreWasmFeatureScanner {
                                     0xFD -> {
                                         usesSimd128 = true
                                         val subOp = bodyCursor.readUleb32()
-                                        if (subOp in RELAXED_SIMD_FIRST..RELAXED_SIMD_LAST) {
+                                        if (WasmBinaryReader.isRelaxedSimdSubOp(subOp)) {
                                             usesRelaxedSimd = true
                                         }
-                                        skipSimdImmediate(bodyCursor, subOp)
+                                        bodyCursor.skipSimdImmediate(subOp)
                                     }
                                     0x00, 0x01, 0x05, 0x0A, 0x0B, 0x0F, 0x19, 0x1A, 0x1B, 0xD1, 0xD3, 0xD4 -> Unit
                                     0x02, 0x03, 0x04, 0x06 -> {
-                                        if (bodyCursor.skipBlockType() == VALTYPE_V128) usesSimd128 = true
+                                        if (bodyCursor.skipBlockType() == WasmBinaryReader.VALTYPE_V128) usesSimd128 = true
                                     }
                                     0x07, 0x08, 0x09, 0x0C, 0x0D, 0x10, 0x12, 0x14, 0x15, 0x18,
                                     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
@@ -135,11 +132,11 @@ object CoreWasmFeatureScanner {
                                     0x1C -> {
                                         val count = bodyCursor.readUleb32()
                                         repeat(count) {
-                                            if (bodyCursor.readValTypeFirstByte() == VALTYPE_V128) usesSimd128 = true
+                                            if (bodyCursor.readValTypeFirstByte() == WasmBinaryReader.VALTYPE_V128) usesSimd128 = true
                                         }
                                     }
                                     0x1F -> {
-                                        if (bodyCursor.skipBlockType() == VALTYPE_V128) usesSimd128 = true
+                                        if (bodyCursor.skipBlockType() == WasmBinaryReader.VALTYPE_V128) usesSimd128 = true
                                         val catchCount = bodyCursor.readUleb32()
                                         repeat(catchCount) {
                                             when (bodyCursor.readByte()) {
@@ -183,102 +180,5 @@ object CoreWasmFeatureScanner {
             // Best-effort scan; return flags observed so far.
         }
         return CoreWasmFeatures(usesSimd128 = usesSimd128, usesRelaxedSimd = usesRelaxedSimd)
-    }
-
-    private fun skipSimdImmediate(cursor: ByteCursor, subOp: Int) {
-        when (subOp) {
-            in 0..11, 92, 93 -> cursor.skipMemArg()
-            12, 13 -> cursor.skipBytes(16)
-            in 21..34 -> cursor.skipBytes(1)
-            in 84..91 -> {
-                cursor.skipMemArg()
-                cursor.skipBytes(1)
-            }
-            else -> Unit
-        }
-    }
-
-    private class ByteCursor(
-        private val bytes: ByteArray,
-        var pos: Int,
-        private val limit: Int = bytes.size,
-    ) {
-        fun hasRemaining(): Boolean = pos < limit
-
-        fun readByte(): Int {
-            require(pos < limit) { "Unexpected EOF" }
-            return bytes[pos++].toInt() and 0xFF
-        }
-
-        fun skipBytes(count: Int) {
-            require(count >= 0 && count <= limit - pos) { "Unexpected EOF" }
-            pos += count
-        }
-
-        fun readUleb32(): Int {
-            var result = 0L
-            var shift = 0
-            while (true) {
-                val b = readByte()
-                result = result or ((b and 0x7F).toLong() shl shift)
-                if ((b and 0x80) == 0) {
-                    require(result <= Int.MAX_VALUE.toLong()) { "ULEB32 overflow: $result" }
-                    return result.toInt()
-                }
-                shift += 7
-                require(shift < 35) { "ULEB32 too long" }
-            }
-        }
-
-        fun skipUleb64() {
-            var shift = 0
-            while (true) {
-                val b = readByte()
-                if ((b and 0x80) == 0) return
-                shift += 7
-                require(shift < 70) { "ULEB64 too long" }
-            }
-        }
-
-        fun skipSleb() {
-            var shift = 0
-            while (true) {
-                val b = readByte()
-                if ((b and 0x80) == 0) return
-                shift += 7
-                require(shift < 70) { "SLEB too long" }
-            }
-        }
-
-        fun readValTypeFirstByte(): Int {
-            val b = readByte()
-            if (b == 0x63 || b == 0x64) {
-                skipSleb()
-            }
-            return b
-        }
-
-        fun skipBlockType(): Int {
-            val first = readByte()
-            if (first == 0x40) return first
-            if (first == 0x63 || first == 0x64) {
-                skipSleb()
-                return first
-            }
-            if ((first and 0x80) == 0) return first
-            var shift = 7
-            while (true) {
-                val b = readByte()
-                if ((b and 0x80) == 0) return first
-                shift += 7
-                require(shift < 35) { "blocktype SLEB33 too long" }
-            }
-        }
-
-        fun skipMemArg() {
-            val align = readUleb32()
-            if ((align and 0x40) != 0) readUleb32()
-            skipUleb64()
-        }
     }
 }

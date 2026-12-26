@@ -4,7 +4,6 @@ kotlinpoet = "2.5.0"
 kotlinx-serialization = "1.13.0"
 clikt = "5.2.1"
 junit = "6.1.3"
-chicory = "1.7.5"
 asm = "9.9.1"
 kotlinx-coroutines = "1.11.0"
 android-gradle-api = "9.5.1"
@@ -19,8 +18,6 @@ android-api33-signature = "com.toasttab.android:gummy-bears-api-33:0.17.0"
 kotlinpoet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinpoet" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 clikt = { module = "com.github.ajalt.clikt:clikt", version.ref = "clikt" }
-# Binary-only Wasm parser used by ChicoryWasmAdapter (replacement tracked in Issue #328).
-chicory-wasm = { module = "com.dylibso.chicory:wasm", version.ref = "chicory" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
 asm-analysis = { module = "org.ow2.asm:asm-analysis", version.ref = "asm" }
