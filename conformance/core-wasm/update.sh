@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copies Core WebAssembly 2.0 reference tests (test/core/*.wast of WebAssembly/spec, excluding
-# simd/) at a commit into conformance/core-wasm/spec/, with their license.
+# Copies Core WebAssembly 2.0 reference tests (test/core/*.wast and test/core/simd/*.wast of
+# WebAssembly/spec) at a commit into conformance/core-wasm/spec/, with their license.
 # Usage: conformance/core-wasm/update.sh [commit]
 set -euo pipefail
 commit="${1:-fffc6e12fa454e475455a7b58d3b5dc343980c10}"
@@ -16,10 +16,13 @@ git -C "$work" fetch -q --depth 1 origin "$commit"
 git -C "$work" checkout -q FETCH_HEAD
 dest="$here/spec"
 rm -rf "$dest"
-mkdir -p "$dest"
+mkdir -p "$dest/simd"
 cp "$work"/test/core/*.wast "$dest/"
+cp "$work"/test/core/simd/*.wast "$dest/simd/"
 if [ -f "$work/LICENSE" ]; then
     cp "$work/LICENSE" "$dest/"
 fi
 git -C "$work" rev-parse HEAD > "$dest/COMMIT"
-echo "Copied WebAssembly/spec@$(cat "$dest/COMMIT") ($(ls "$dest"/*.wast | wc -l | tr -d ' ') .wast files)"
+core_count="$(ls "$dest"/*.wast | wc -l | tr -d ' ')"
+simd_count="$(ls "$dest"/simd/*.wast | wc -l | tr -d ' ')"
+echo "Copied WebAssembly/spec@$(cat "$dest/COMMIT") ($core_count core + $simd_count simd .wast files)"

@@ -1535,6 +1535,9 @@ private class ModuleBinaryParser(
                 pushVal(IrValType.V128)
                 return WasmOp.SimdReplaceLane(kind, lane)
             }
+            SIMD_UNARY_BY_SUBOP.getOrNull(subOp)?.let { return simdUnary(it) }
+            SIMD_BINARY_BY_SUBOP.getOrNull(subOp)?.let { return simdBinary(it) }
+            SIMD_SHIFT_BY_SUBOP.getOrNull(subOp)?.let { return simdShift(it) }
             return when (subOp) {
                 0x0B -> {
                     val (memIdx, align, offset) = readMemArg(c, maxAlign = 4)
@@ -1549,13 +1552,23 @@ private class ModuleBinaryParser(
                     pushVal(IrValType.V128)
                     WasmOp.V128Const(lo, hi)
                 }
-                0x4D -> simdUnary(SimdUnaryOp.V128_NOT)
-                0x4E -> simdBinary(SimdBinaryOp.V128_AND)
-                0x4F -> simdBinary(SimdBinaryOp.V128_ANDNOT)
-                0x50 -> simdBinary(SimdBinaryOp.V128_OR)
-                0x51 -> simdBinary(SimdBinaryOp.V128_XOR)
+                0x0D -> {
+                    var maskLo = 0L
+                    var maskHi = 0L
+                    for (i in 0 until 16) {
+                        val lane = readLaneIdx(c, 32, "i8x16.shuffle")
+                        if (i < 8) {
+                            maskLo = maskLo or (lane.toLong() shl (i * 8))
+                        } else {
+                            maskHi = maskHi or (lane.toLong() shl ((i - 8) * 8))
+                        }
+                    }
+                    popExpected(IrValType.V128, "i8x16.shuffle")
+                    popExpected(IrValType.V128, "i8x16.shuffle")
+                    pushVal(IrValType.V128)
+                    WasmOp.SimdShuffle(maskLo, maskHi)
+                }
                 0x52 -> simdTernary(SimdTernaryOp.V128_BITSELECT)
-                0x53 -> simdUnary(SimdUnaryOp.V128_ANY_TRUE)
                 0x54, 0x55, 0x56, 0x57 -> {
                     val kind = SIMD_LANE_MEM_KINDS[subOp - 0x54]
                     val (memIdx, align, offset) = readMemArg(c, kind.maxAlign)
@@ -1576,15 +1589,6 @@ private class ModuleBinaryParser(
                     WasmOp.SimdStoreLane(kind, memIdx, align, offset, lane)
                 }
                 else -> {
-                    if (WasmBinaryReader.isValidFixedSimd128SubOp(subOp)) {
-                        throw UnsupportedWasmFeatureException(
-                            feature = "simd128",
-                            moduleIndex = moduleIndex,
-                            functionIndex = funcIndex,
-                            instructionName = WasmBinaryReader.simdDiagnosticName(subOp),
-                            detail = "SIMD128 instruction is not supported yet",
-                        )
-                    }
                     if (WasmBinaryReader.isRelaxedSimdSubOp(subOp)) {
                         throw UnsupportedWasmFeatureException(
                             feature = "relaxed-simd",
@@ -1630,6 +1634,13 @@ private class ModuleBinaryParser(
             popExpected(IrValType.V128, op.mnemonic)
             pushVal(IrValType.V128)
             return WasmOp.SimdTernary(op)
+        }
+
+        private fun simdShift(op: SimdShiftOp): WasmOp.SimdShift {
+            popExpected(IrValType.I32, op.mnemonic)
+            popExpected(IrValType.V128, op.mnemonic)
+            pushVal(IrValType.V128)
+            return WasmOp.SimdShift(op)
         }
 
         private fun decodePrefixFE(c: WasmByteCursor): Nothing {
@@ -2157,6 +2168,206 @@ private class ModuleBinaryParser(
             this[0x1E] = SimdReplaceKind.I64X2
             this[0x20] = SimdReplaceKind.F32X4
             this[0x22] = SimdReplaceKind.F64X2
+        }
+
+        val SIMD_UNARY_BY_SUBOP: Array<SimdUnaryOp?> = arrayOfNulls<SimdUnaryOp>(256).apply {
+            this[0x4D] = SimdUnaryOp.V128_NOT
+            this[0x53] = SimdUnaryOp.V128_ANY_TRUE
+            this[0x5E] = SimdUnaryOp.F32X4_DEMOTE_F64X2_ZERO
+            this[0x5F] = SimdUnaryOp.F64X2_PROMOTE_LOW_F32X4
+            this[0x60] = SimdUnaryOp.I8X16_ABS
+            this[0x61] = SimdUnaryOp.I8X16_NEG
+            this[0x62] = SimdUnaryOp.I8X16_POPCNT
+            this[0x63] = SimdUnaryOp.I8X16_ALL_TRUE
+            this[0x64] = SimdUnaryOp.I8X16_BITMASK
+            this[0x67] = SimdUnaryOp.F32X4_CEIL
+            this[0x68] = SimdUnaryOp.F32X4_FLOOR
+            this[0x69] = SimdUnaryOp.F32X4_TRUNC
+            this[0x6A] = SimdUnaryOp.F32X4_NEAREST
+            this[0x74] = SimdUnaryOp.F64X2_CEIL
+            this[0x75] = SimdUnaryOp.F64X2_FLOOR
+            this[0x7A] = SimdUnaryOp.F64X2_TRUNC
+            this[0x7C] = SimdUnaryOp.I16X8_EXTADD_PAIRWISE_I8X16_S
+            this[0x7D] = SimdUnaryOp.I16X8_EXTADD_PAIRWISE_I8X16_U
+            this[0x7E] = SimdUnaryOp.I32X4_EXTADD_PAIRWISE_I16X8_S
+            this[0x7F] = SimdUnaryOp.I32X4_EXTADD_PAIRWISE_I16X8_U
+            this[0x80] = SimdUnaryOp.I16X8_ABS
+            this[0x81] = SimdUnaryOp.I16X8_NEG
+            this[0x83] = SimdUnaryOp.I16X8_ALL_TRUE
+            this[0x84] = SimdUnaryOp.I16X8_BITMASK
+            this[0x87] = SimdUnaryOp.I16X8_EXTEND_LOW_I8X16_S
+            this[0x88] = SimdUnaryOp.I16X8_EXTEND_HIGH_I8X16_S
+            this[0x89] = SimdUnaryOp.I16X8_EXTEND_LOW_I8X16_U
+            this[0x8A] = SimdUnaryOp.I16X8_EXTEND_HIGH_I8X16_U
+            this[0x94] = SimdUnaryOp.F64X2_NEAREST
+            this[0xA0] = SimdUnaryOp.I32X4_ABS
+            this[0xA1] = SimdUnaryOp.I32X4_NEG
+            this[0xA3] = SimdUnaryOp.I32X4_ALL_TRUE
+            this[0xA4] = SimdUnaryOp.I32X4_BITMASK
+            this[0xA7] = SimdUnaryOp.I32X4_EXTEND_LOW_I16X8_S
+            this[0xA8] = SimdUnaryOp.I32X4_EXTEND_HIGH_I16X8_S
+            this[0xA9] = SimdUnaryOp.I32X4_EXTEND_LOW_I16X8_U
+            this[0xAA] = SimdUnaryOp.I32X4_EXTEND_HIGH_I16X8_U
+            this[0xC0] = SimdUnaryOp.I64X2_ABS
+            this[0xC1] = SimdUnaryOp.I64X2_NEG
+            this[0xC3] = SimdUnaryOp.I64X2_ALL_TRUE
+            this[0xC4] = SimdUnaryOp.I64X2_BITMASK
+            this[0xC7] = SimdUnaryOp.I64X2_EXTEND_LOW_I32X4_S
+            this[0xC8] = SimdUnaryOp.I64X2_EXTEND_HIGH_I32X4_S
+            this[0xC9] = SimdUnaryOp.I64X2_EXTEND_LOW_I32X4_U
+            this[0xCA] = SimdUnaryOp.I64X2_EXTEND_HIGH_I32X4_U
+            this[0xE0] = SimdUnaryOp.F32X4_ABS
+            this[0xE1] = SimdUnaryOp.F32X4_NEG
+            this[0xE3] = SimdUnaryOp.F32X4_SQRT
+            this[0xEC] = SimdUnaryOp.F64X2_ABS
+            this[0xED] = SimdUnaryOp.F64X2_NEG
+            this[0xEF] = SimdUnaryOp.F64X2_SQRT
+            this[0xF8] = SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_S
+            this[0xF9] = SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_U
+            this[0xFA] = SimdUnaryOp.F32X4_CONVERT_I32X4_S
+            this[0xFB] = SimdUnaryOp.F32X4_CONVERT_I32X4_U
+            this[0xFC] = SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_S_ZERO
+            this[0xFD] = SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_U_ZERO
+            this[0xFE] = SimdUnaryOp.F64X2_CONVERT_LOW_I32X4_S
+            this[0xFF] = SimdUnaryOp.F64X2_CONVERT_LOW_I32X4_U
+        }
+
+        val SIMD_BINARY_BY_SUBOP: Array<SimdBinaryOp?> = arrayOfNulls<SimdBinaryOp>(256).apply {
+            this[0x0E] = SimdBinaryOp.I8X16_SWIZZLE
+            this[0x23] = SimdBinaryOp.I8X16_EQ
+            this[0x24] = SimdBinaryOp.I8X16_NE
+            this[0x25] = SimdBinaryOp.I8X16_LT_S
+            this[0x26] = SimdBinaryOp.I8X16_LT_U
+            this[0x27] = SimdBinaryOp.I8X16_GT_S
+            this[0x28] = SimdBinaryOp.I8X16_GT_U
+            this[0x29] = SimdBinaryOp.I8X16_LE_S
+            this[0x2A] = SimdBinaryOp.I8X16_LE_U
+            this[0x2B] = SimdBinaryOp.I8X16_GE_S
+            this[0x2C] = SimdBinaryOp.I8X16_GE_U
+            this[0x2D] = SimdBinaryOp.I16X8_EQ
+            this[0x2E] = SimdBinaryOp.I16X8_NE
+            this[0x2F] = SimdBinaryOp.I16X8_LT_S
+            this[0x30] = SimdBinaryOp.I16X8_LT_U
+            this[0x31] = SimdBinaryOp.I16X8_GT_S
+            this[0x32] = SimdBinaryOp.I16X8_GT_U
+            this[0x33] = SimdBinaryOp.I16X8_LE_S
+            this[0x34] = SimdBinaryOp.I16X8_LE_U
+            this[0x35] = SimdBinaryOp.I16X8_GE_S
+            this[0x36] = SimdBinaryOp.I16X8_GE_U
+            this[0x37] = SimdBinaryOp.I32X4_EQ
+            this[0x38] = SimdBinaryOp.I32X4_NE
+            this[0x39] = SimdBinaryOp.I32X4_LT_S
+            this[0x3A] = SimdBinaryOp.I32X4_LT_U
+            this[0x3B] = SimdBinaryOp.I32X4_GT_S
+            this[0x3C] = SimdBinaryOp.I32X4_GT_U
+            this[0x3D] = SimdBinaryOp.I32X4_LE_S
+            this[0x3E] = SimdBinaryOp.I32X4_LE_U
+            this[0x3F] = SimdBinaryOp.I32X4_GE_S
+            this[0x40] = SimdBinaryOp.I32X4_GE_U
+            this[0x41] = SimdBinaryOp.F32X4_EQ
+            this[0x42] = SimdBinaryOp.F32X4_NE
+            this[0x43] = SimdBinaryOp.F32X4_LT
+            this[0x44] = SimdBinaryOp.F32X4_GT
+            this[0x45] = SimdBinaryOp.F32X4_LE
+            this[0x46] = SimdBinaryOp.F32X4_GE
+            this[0x47] = SimdBinaryOp.F64X2_EQ
+            this[0x48] = SimdBinaryOp.F64X2_NE
+            this[0x49] = SimdBinaryOp.F64X2_LT
+            this[0x4A] = SimdBinaryOp.F64X2_GT
+            this[0x4B] = SimdBinaryOp.F64X2_LE
+            this[0x4C] = SimdBinaryOp.F64X2_GE
+            this[0x4E] = SimdBinaryOp.V128_AND
+            this[0x4F] = SimdBinaryOp.V128_ANDNOT
+            this[0x50] = SimdBinaryOp.V128_OR
+            this[0x51] = SimdBinaryOp.V128_XOR
+            this[0x65] = SimdBinaryOp.I8X16_NARROW_I16X8_S
+            this[0x66] = SimdBinaryOp.I8X16_NARROW_I16X8_U
+            this[0x6E] = SimdBinaryOp.I8X16_ADD
+            this[0x6F] = SimdBinaryOp.I8X16_ADD_SAT_S
+            this[0x70] = SimdBinaryOp.I8X16_ADD_SAT_U
+            this[0x71] = SimdBinaryOp.I8X16_SUB
+            this[0x72] = SimdBinaryOp.I8X16_SUB_SAT_S
+            this[0x73] = SimdBinaryOp.I8X16_SUB_SAT_U
+            this[0x76] = SimdBinaryOp.I8X16_MIN_S
+            this[0x77] = SimdBinaryOp.I8X16_MIN_U
+            this[0x78] = SimdBinaryOp.I8X16_MAX_S
+            this[0x79] = SimdBinaryOp.I8X16_MAX_U
+            this[0x7B] = SimdBinaryOp.I8X16_AVGR_U
+            this[0x82] = SimdBinaryOp.I16X8_Q15MULR_SAT_S
+            this[0x85] = SimdBinaryOp.I16X8_NARROW_I32X4_S
+            this[0x86] = SimdBinaryOp.I16X8_NARROW_I32X4_U
+            this[0x8E] = SimdBinaryOp.I16X8_ADD
+            this[0x8F] = SimdBinaryOp.I16X8_ADD_SAT_S
+            this[0x90] = SimdBinaryOp.I16X8_ADD_SAT_U
+            this[0x91] = SimdBinaryOp.I16X8_SUB
+            this[0x92] = SimdBinaryOp.I16X8_SUB_SAT_S
+            this[0x93] = SimdBinaryOp.I16X8_SUB_SAT_U
+            this[0x95] = SimdBinaryOp.I16X8_MUL
+            this[0x96] = SimdBinaryOp.I16X8_MIN_S
+            this[0x97] = SimdBinaryOp.I16X8_MIN_U
+            this[0x98] = SimdBinaryOp.I16X8_MAX_S
+            this[0x99] = SimdBinaryOp.I16X8_MAX_U
+            this[0x9B] = SimdBinaryOp.I16X8_AVGR_U
+            this[0x9C] = SimdBinaryOp.I16X8_EXTMUL_LOW_I8X16_S
+            this[0x9D] = SimdBinaryOp.I16X8_EXTMUL_HIGH_I8X16_S
+            this[0x9E] = SimdBinaryOp.I16X8_EXTMUL_LOW_I8X16_U
+            this[0x9F] = SimdBinaryOp.I16X8_EXTMUL_HIGH_I8X16_U
+            this[0xAE] = SimdBinaryOp.I32X4_ADD
+            this[0xB1] = SimdBinaryOp.I32X4_SUB
+            this[0xB5] = SimdBinaryOp.I32X4_MUL
+            this[0xB6] = SimdBinaryOp.I32X4_MIN_S
+            this[0xB7] = SimdBinaryOp.I32X4_MIN_U
+            this[0xB8] = SimdBinaryOp.I32X4_MAX_S
+            this[0xB9] = SimdBinaryOp.I32X4_MAX_U
+            this[0xBA] = SimdBinaryOp.I32X4_DOT_I16X8_S
+            this[0xBC] = SimdBinaryOp.I32X4_EXTMUL_LOW_I16X8_S
+            this[0xBD] = SimdBinaryOp.I32X4_EXTMUL_HIGH_I16X8_S
+            this[0xBE] = SimdBinaryOp.I32X4_EXTMUL_LOW_I16X8_U
+            this[0xBF] = SimdBinaryOp.I32X4_EXTMUL_HIGH_I16X8_U
+            this[0xCE] = SimdBinaryOp.I64X2_ADD
+            this[0xD1] = SimdBinaryOp.I64X2_SUB
+            this[0xD5] = SimdBinaryOp.I64X2_MUL
+            this[0xD6] = SimdBinaryOp.I64X2_EQ
+            this[0xD7] = SimdBinaryOp.I64X2_NE
+            this[0xD8] = SimdBinaryOp.I64X2_LT_S
+            this[0xD9] = SimdBinaryOp.I64X2_GT_S
+            this[0xDA] = SimdBinaryOp.I64X2_LE_S
+            this[0xDB] = SimdBinaryOp.I64X2_GE_S
+            this[0xDC] = SimdBinaryOp.I64X2_EXTMUL_LOW_I32X4_S
+            this[0xDD] = SimdBinaryOp.I64X2_EXTMUL_HIGH_I32X4_S
+            this[0xDE] = SimdBinaryOp.I64X2_EXTMUL_LOW_I32X4_U
+            this[0xDF] = SimdBinaryOp.I64X2_EXTMUL_HIGH_I32X4_U
+            this[0xE4] = SimdBinaryOp.F32X4_ADD
+            this[0xE5] = SimdBinaryOp.F32X4_SUB
+            this[0xE6] = SimdBinaryOp.F32X4_MUL
+            this[0xE7] = SimdBinaryOp.F32X4_DIV
+            this[0xE8] = SimdBinaryOp.F32X4_MIN
+            this[0xE9] = SimdBinaryOp.F32X4_MAX
+            this[0xEA] = SimdBinaryOp.F32X4_PMIN
+            this[0xEB] = SimdBinaryOp.F32X4_PMAX
+            this[0xF0] = SimdBinaryOp.F64X2_ADD
+            this[0xF1] = SimdBinaryOp.F64X2_SUB
+            this[0xF2] = SimdBinaryOp.F64X2_MUL
+            this[0xF3] = SimdBinaryOp.F64X2_DIV
+            this[0xF4] = SimdBinaryOp.F64X2_MIN
+            this[0xF5] = SimdBinaryOp.F64X2_MAX
+            this[0xF6] = SimdBinaryOp.F64X2_PMIN
+            this[0xF7] = SimdBinaryOp.F64X2_PMAX
+        }
+
+        val SIMD_SHIFT_BY_SUBOP: Array<SimdShiftOp?> = arrayOfNulls<SimdShiftOp>(256).apply {
+            this[0x6B] = SimdShiftOp.I8X16_SHL
+            this[0x6C] = SimdShiftOp.I8X16_SHR_S
+            this[0x6D] = SimdShiftOp.I8X16_SHR_U
+            this[0x8B] = SimdShiftOp.I16X8_SHL
+            this[0x8C] = SimdShiftOp.I16X8_SHR_S
+            this[0x8D] = SimdShiftOp.I16X8_SHR_U
+            this[0xAB] = SimdShiftOp.I32X4_SHL
+            this[0xAC] = SimdShiftOp.I32X4_SHR_S
+            this[0xAD] = SimdShiftOp.I32X4_SHR_U
+            this[0xCB] = SimdShiftOp.I64X2_SHL
+            this[0xCC] = SimdShiftOp.I64X2_SHR_S
+            this[0xCD] = SimdShiftOp.I64X2_SHR_U
         }
     }
 }

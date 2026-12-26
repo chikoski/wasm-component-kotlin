@@ -302,6 +302,15 @@ sealed interface WasmOp {
     data class SimdTernary(val op: SimdTernaryOp) : WasmOp {
         override val mnemonic: String get() = op.mnemonic
     }
+
+    data class SimdShift(val op: SimdShiftOp) : WasmOp {
+        override val mnemonic: String get() = op.mnemonic
+    }
+
+    /** `i8x16.shuffle`: 16 lane indices (each in `0..31`) packed little-endian into two 64-bit masks. */
+    data class SimdShuffle(val maskLo: Long, val maskHi: Long) : WasmOp {
+        override val mnemonic: String get() = "i8x16.shuffle"
+    }
 }
 
 /**
@@ -602,6 +611,70 @@ enum class SimdUnaryOp(
 ) {
     V128_NOT("v128.not"),
     V128_ANY_TRUE("v128.any_true", IrValType.I32),
+
+    I8X16_ABS("i8x16.abs"),
+    I8X16_NEG("i8x16.neg"),
+    I8X16_POPCNT("i8x16.popcnt"),
+    I8X16_ALL_TRUE("i8x16.all_true", IrValType.I32),
+    I8X16_BITMASK("i8x16.bitmask", IrValType.I32),
+
+    I16X8_EXTADD_PAIRWISE_I8X16_S("i16x8.extadd_pairwise_i8x16_s"),
+    I16X8_EXTADD_PAIRWISE_I8X16_U("i16x8.extadd_pairwise_i8x16_u"),
+    I16X8_ABS("i16x8.abs"),
+    I16X8_NEG("i16x8.neg"),
+    I16X8_ALL_TRUE("i16x8.all_true", IrValType.I32),
+    I16X8_BITMASK("i16x8.bitmask", IrValType.I32),
+    I16X8_EXTEND_LOW_I8X16_S("i16x8.extend_low_i8x16_s"),
+    I16X8_EXTEND_HIGH_I8X16_S("i16x8.extend_high_i8x16_s"),
+    I16X8_EXTEND_LOW_I8X16_U("i16x8.extend_low_i8x16_u"),
+    I16X8_EXTEND_HIGH_I8X16_U("i16x8.extend_high_i8x16_u"),
+
+    I32X4_EXTADD_PAIRWISE_I16X8_S("i32x4.extadd_pairwise_i16x8_s"),
+    I32X4_EXTADD_PAIRWISE_I16X8_U("i32x4.extadd_pairwise_i16x8_u"),
+    I32X4_ABS("i32x4.abs"),
+    I32X4_NEG("i32x4.neg"),
+    I32X4_ALL_TRUE("i32x4.all_true", IrValType.I32),
+    I32X4_BITMASK("i32x4.bitmask", IrValType.I32),
+    I32X4_EXTEND_LOW_I16X8_S("i32x4.extend_low_i16x8_s"),
+    I32X4_EXTEND_HIGH_I16X8_S("i32x4.extend_high_i16x8_s"),
+    I32X4_EXTEND_LOW_I16X8_U("i32x4.extend_low_i16x8_u"),
+    I32X4_EXTEND_HIGH_I16X8_U("i32x4.extend_high_i16x8_u"),
+
+    I64X2_ABS("i64x2.abs"),
+    I64X2_NEG("i64x2.neg"),
+    I64X2_ALL_TRUE("i64x2.all_true", IrValType.I32),
+    I64X2_BITMASK("i64x2.bitmask", IrValType.I32),
+    I64X2_EXTEND_LOW_I32X4_S("i64x2.extend_low_i32x4_s"),
+    I64X2_EXTEND_HIGH_I32X4_S("i64x2.extend_high_i32x4_s"),
+    I64X2_EXTEND_LOW_I32X4_U("i64x2.extend_low_i32x4_u"),
+    I64X2_EXTEND_HIGH_I32X4_U("i64x2.extend_high_i32x4_u"),
+
+    F32X4_CEIL("f32x4.ceil"),
+    F32X4_FLOOR("f32x4.floor"),
+    F32X4_TRUNC("f32x4.trunc"),
+    F32X4_NEAREST("f32x4.nearest"),
+    F32X4_ABS("f32x4.abs"),
+    F32X4_NEG("f32x4.neg"),
+    F32X4_SQRT("f32x4.sqrt"),
+
+    F64X2_CEIL("f64x2.ceil"),
+    F64X2_FLOOR("f64x2.floor"),
+    F64X2_TRUNC("f64x2.trunc"),
+    F64X2_NEAREST("f64x2.nearest"),
+    F64X2_ABS("f64x2.abs"),
+    F64X2_NEG("f64x2.neg"),
+    F64X2_SQRT("f64x2.sqrt"),
+
+    I32X4_TRUNC_SAT_F32X4_S("i32x4.trunc_sat_f32x4_s"),
+    I32X4_TRUNC_SAT_F32X4_U("i32x4.trunc_sat_f32x4_u"),
+    F32X4_CONVERT_I32X4_S("f32x4.convert_i32x4_s"),
+    F32X4_CONVERT_I32X4_U("f32x4.convert_i32x4_u"),
+    I32X4_TRUNC_SAT_F64X2_S_ZERO("i32x4.trunc_sat_f64x2_s_zero"),
+    I32X4_TRUNC_SAT_F64X2_U_ZERO("i32x4.trunc_sat_f64x2_u_zero"),
+    F64X2_CONVERT_LOW_I32X4_S("f64x2.convert_low_i32x4_s"),
+    F64X2_CONVERT_LOW_I32X4_U("f64x2.convert_low_i32x4_u"),
+    F32X4_DEMOTE_F64X2_ZERO("f32x4.demote_f64x2_zero"),
+    F64X2_PROMOTE_LOW_F32X4("f64x2.promote_low_f32x4"),
 }
 
 /** SIMD128 binary vector operator (`v128, v128 -> v128`). */
@@ -612,6 +685,153 @@ enum class SimdBinaryOp(
     V128_ANDNOT("v128.andnot"),
     V128_OR("v128.or"),
     V128_XOR("v128.xor"),
+
+    I8X16_SWIZZLE("i8x16.swizzle"),
+
+    I8X16_EQ("i8x16.eq"),
+    I8X16_NE("i8x16.ne"),
+    I8X16_LT_S("i8x16.lt_s"),
+    I8X16_LT_U("i8x16.lt_u"),
+    I8X16_GT_S("i8x16.gt_s"),
+    I8X16_GT_U("i8x16.gt_u"),
+    I8X16_LE_S("i8x16.le_s"),
+    I8X16_LE_U("i8x16.le_u"),
+    I8X16_GE_S("i8x16.ge_s"),
+    I8X16_GE_U("i8x16.ge_u"),
+
+    I16X8_EQ("i16x8.eq"),
+    I16X8_NE("i16x8.ne"),
+    I16X8_LT_S("i16x8.lt_s"),
+    I16X8_LT_U("i16x8.lt_u"),
+    I16X8_GT_S("i16x8.gt_s"),
+    I16X8_GT_U("i16x8.gt_u"),
+    I16X8_LE_S("i16x8.le_s"),
+    I16X8_LE_U("i16x8.le_u"),
+    I16X8_GE_S("i16x8.ge_s"),
+    I16X8_GE_U("i16x8.ge_u"),
+
+    I32X4_EQ("i32x4.eq"),
+    I32X4_NE("i32x4.ne"),
+    I32X4_LT_S("i32x4.lt_s"),
+    I32X4_LT_U("i32x4.lt_u"),
+    I32X4_GT_S("i32x4.gt_s"),
+    I32X4_GT_U("i32x4.gt_u"),
+    I32X4_LE_S("i32x4.le_s"),
+    I32X4_LE_U("i32x4.le_u"),
+    I32X4_GE_S("i32x4.ge_s"),
+    I32X4_GE_U("i32x4.ge_u"),
+
+    I64X2_EQ("i64x2.eq"),
+    I64X2_NE("i64x2.ne"),
+    I64X2_LT_S("i64x2.lt_s"),
+    I64X2_GT_S("i64x2.gt_s"),
+    I64X2_LE_S("i64x2.le_s"),
+    I64X2_GE_S("i64x2.ge_s"),
+
+    F32X4_EQ("f32x4.eq"),
+    F32X4_NE("f32x4.ne"),
+    F32X4_LT("f32x4.lt"),
+    F32X4_GT("f32x4.gt"),
+    F32X4_LE("f32x4.le"),
+    F32X4_GE("f32x4.ge"),
+
+    F64X2_EQ("f64x2.eq"),
+    F64X2_NE("f64x2.ne"),
+    F64X2_LT("f64x2.lt"),
+    F64X2_GT("f64x2.gt"),
+    F64X2_LE("f64x2.le"),
+    F64X2_GE("f64x2.ge"),
+
+    I8X16_NARROW_I16X8_S("i8x16.narrow_i16x8_s"),
+    I8X16_NARROW_I16X8_U("i8x16.narrow_i16x8_u"),
+    I8X16_ADD("i8x16.add"),
+    I8X16_ADD_SAT_S("i8x16.add_sat_s"),
+    I8X16_ADD_SAT_U("i8x16.add_sat_u"),
+    I8X16_SUB("i8x16.sub"),
+    I8X16_SUB_SAT_S("i8x16.sub_sat_s"),
+    I8X16_SUB_SAT_U("i8x16.sub_sat_u"),
+    I8X16_MIN_S("i8x16.min_s"),
+    I8X16_MIN_U("i8x16.min_u"),
+    I8X16_MAX_S("i8x16.max_s"),
+    I8X16_MAX_U("i8x16.max_u"),
+    I8X16_AVGR_U("i8x16.avgr_u"),
+
+    I16X8_Q15MULR_SAT_S("i16x8.q15mulr_sat_s"),
+    I16X8_NARROW_I32X4_S("i16x8.narrow_i32x4_s"),
+    I16X8_NARROW_I32X4_U("i16x8.narrow_i32x4_u"),
+    I16X8_ADD("i16x8.add"),
+    I16X8_ADD_SAT_S("i16x8.add_sat_s"),
+    I16X8_ADD_SAT_U("i16x8.add_sat_u"),
+    I16X8_SUB("i16x8.sub"),
+    I16X8_SUB_SAT_S("i16x8.sub_sat_s"),
+    I16X8_SUB_SAT_U("i16x8.sub_sat_u"),
+    I16X8_MUL("i16x8.mul"),
+    I16X8_MIN_S("i16x8.min_s"),
+    I16X8_MIN_U("i16x8.min_u"),
+    I16X8_MAX_S("i16x8.max_s"),
+    I16X8_MAX_U("i16x8.max_u"),
+    I16X8_AVGR_U("i16x8.avgr_u"),
+    I16X8_EXTMUL_LOW_I8X16_S("i16x8.extmul_low_i8x16_s"),
+    I16X8_EXTMUL_HIGH_I8X16_S("i16x8.extmul_high_i8x16_s"),
+    I16X8_EXTMUL_LOW_I8X16_U("i16x8.extmul_low_i8x16_u"),
+    I16X8_EXTMUL_HIGH_I8X16_U("i16x8.extmul_high_i8x16_u"),
+
+    I32X4_ADD("i32x4.add"),
+    I32X4_SUB("i32x4.sub"),
+    I32X4_MUL("i32x4.mul"),
+    I32X4_MIN_S("i32x4.min_s"),
+    I32X4_MIN_U("i32x4.min_u"),
+    I32X4_MAX_S("i32x4.max_s"),
+    I32X4_MAX_U("i32x4.max_u"),
+    I32X4_DOT_I16X8_S("i32x4.dot_i16x8_s"),
+    I32X4_EXTMUL_LOW_I16X8_S("i32x4.extmul_low_i16x8_s"),
+    I32X4_EXTMUL_HIGH_I16X8_S("i32x4.extmul_high_i16x8_s"),
+    I32X4_EXTMUL_LOW_I16X8_U("i32x4.extmul_low_i16x8_u"),
+    I32X4_EXTMUL_HIGH_I16X8_U("i32x4.extmul_high_i16x8_u"),
+
+    I64X2_ADD("i64x2.add"),
+    I64X2_SUB("i64x2.sub"),
+    I64X2_MUL("i64x2.mul"),
+    I64X2_EXTMUL_LOW_I32X4_S("i64x2.extmul_low_i32x4_s"),
+    I64X2_EXTMUL_HIGH_I32X4_S("i64x2.extmul_high_i32x4_s"),
+    I64X2_EXTMUL_LOW_I32X4_U("i64x2.extmul_low_i32x4_u"),
+    I64X2_EXTMUL_HIGH_I32X4_U("i64x2.extmul_high_i32x4_u"),
+
+    F32X4_ADD("f32x4.add"),
+    F32X4_SUB("f32x4.sub"),
+    F32X4_MUL("f32x4.mul"),
+    F32X4_DIV("f32x4.div"),
+    F32X4_MIN("f32x4.min"),
+    F32X4_MAX("f32x4.max"),
+    F32X4_PMIN("f32x4.pmin"),
+    F32X4_PMAX("f32x4.pmax"),
+
+    F64X2_ADD("f64x2.add"),
+    F64X2_SUB("f64x2.sub"),
+    F64X2_MUL("f64x2.mul"),
+    F64X2_DIV("f64x2.div"),
+    F64X2_MIN("f64x2.min"),
+    F64X2_MAX("f64x2.max"),
+    F64X2_PMIN("f64x2.pmin"),
+    F64X2_PMAX("f64x2.pmax"),
+}
+
+/** SIMD128 shift operator (`v128, i32 -> v128`). */
+enum class SimdShiftOp(
+    val mnemonic: String,
+) {
+    I8X16_SHL("i8x16.shl"),
+    I8X16_SHR_S("i8x16.shr_s"),
+    I8X16_SHR_U("i8x16.shr_u"),
+    I16X8_SHL("i16x8.shl"),
+    I16X8_SHR_S("i16x8.shr_s"),
+    I16X8_SHR_U("i16x8.shr_u"),
+    I32X4_SHL("i32x4.shl"),
+    I32X4_SHR_S("i32x4.shr_s"),
+    I32X4_SHR_U("i32x4.shr_u"),
+    I64X2_SHL("i64x2.shl"),
+    I64X2_SHR_S("i64x2.shr_s"),
+    I64X2_SHR_U("i64x2.shr_u"),
 }
 
 /** SIMD128 ternary vector operator (`v128, v128, v128 -> v128`). */

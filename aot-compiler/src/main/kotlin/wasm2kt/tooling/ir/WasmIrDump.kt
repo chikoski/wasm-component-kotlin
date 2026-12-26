@@ -196,6 +196,8 @@ object WasmIrDump {
         is WasmOp.SimdUnary -> op.op.mnemonic
         is WasmOp.SimdBinary -> op.op.mnemonic
         is WasmOp.SimdTernary -> op.op.mnemonic
+        is WasmOp.SimdShift -> op.op.mnemonic
+        is WasmOp.SimdShuffle -> "i8x16.shuffle lo=0x${op.maskLo.toULong().toString(16)} hi=0x${op.maskHi.toULong().toString(16)}"
         WasmOp.Unreachable -> "unreachable"
         WasmOp.Nop -> "nop"
     }
