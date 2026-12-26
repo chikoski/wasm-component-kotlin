@@ -1,6 +1,6 @@
 # 0028. Relaxed SIMD 利用時に限った Android API 33 要件と Math.fma の隔離設計
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-26
 * 関連: [ADR-0004](0004-isolated-tooling-classloader.md)、[ADR-0022](0022-wasi03-scope-and-host-configuration.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0025](0025-async-aot-wire-layer-r8-stripping.md)、[ADR-0026](0026-map-type-support.md)、[ADR-0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、Issue #80、Issue #326、Issue #345、Issue #352、Issue #353
 
