@@ -35,3 +35,4 @@
 | [0025](0025-async-aot-wire-layer-r8-stripping.md) | AOT バックエンドの非同期および WASI 0.3 コンポーネントにおけるワイヤ層 R8 除去の方針 | 承認、Phase 5 再評価でも維持 → [評価記録](../notes/adr-0027-phase5-evaluation.md) |
 | [0026](0026-map-type-support.md) | Component Model の `map<K, V>` 型サポート設計 | 承認 |
 | [0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) | AOT 専用アーキテクチャへの一本化、記録型 Wasmtime オラクル、および decomposer のセルフホスト化 | 承認 |
+| [0028](0028-raise-android-min-sdk-to-api-33.md) | Math.fma 利用に向けた Android 最小対応 API レベルの API 33 への引き上げ | 提案 |
