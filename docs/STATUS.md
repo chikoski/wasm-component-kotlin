@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-26。対象ブランチは `fix/316-wasi-stream-unread-drop-future`。主な変更点は、Issue #316 に伴う `WasiPathDescriptor` の読み取り開始前ドロップ時 `Future` 完了修正と、`wasi:filesystem` シンボリックリンク仕様差分の明文化です。
+> 最終更新: 2026-12-26。対象ブランチは `feat/adr-0028-relaxed-simd-api33-prep`。主な変更点は、[ADR-0028](adr/0028-relaxed-simd-android-api-33-requirement.md) に基づく `:runtime-aot-relaxed-simd` モジュール新設、2 系統の `animalsnifferMain` 検査、`decomposer` の `WasmFeatures::RELAXED_SIMD` 有効化、および `Wasm2KtCheckTask` と `wasm2ktVerifyAndroidApi<Cap><Variant>` による Relaxed SIMD 限定 Android API 33 ビルド時検証の実装です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -37,6 +37,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 | `runtime-api` | `ComponentBackend` など共通の契約とバイナリ値境界 | 17 | 稼働 |
 | `runtime-canonical` | 共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
 | `runtime-aot` | 自作 Core Wasm コンパイラ向けの純 JVM と Android 実行時基盤 | 17 | 稼働 |
+| `runtime-aot-relaxed-simd` | Relaxed SIMD の `Math.fma` 専用隔離モジュール（Android API 33 互換、ADR-0028） | 17 | 稼働 |
 | `runtime-wasi` | WASI 0.3 コアインターフェースのホスト実装 | 17 | 稼働 |
 | `tooling` | 分解・AOT コンパイル・コード生成のパイプライン | 21 | 稼働 |
 | `gradle-plugin` | `io.github.wasm2kt` プラグイン | 21 | 稼働 |
@@ -125,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* ADR-0028 先行準備実装として `:runtime-aot-relaxed-simd` モジュール分離、2 系統 `animalsnifferMain`、および Relaxed SIMD 限定 Android API 33 ビルド時検証を追加
 * Issue #316 の `WasiPathDescriptor` `readViaStream` と `readDirectory` における読み取り開始前ドロップ時 `Future` 完了修正およびシンボリックリンク仕様差分の文書化
 * Issue #315 の Component Model Async 仕様改訂への追従と公式適合テストスイートの `5a1a972d` への更新
 * ADR-0027 Phase 5 ADR-0025 再評価と実行時構造・命名・アーキテクチャ文書の整理

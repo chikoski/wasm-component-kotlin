@@ -45,7 +45,8 @@ flowchart TD
 | `gradle-plugin` | `io.github.wasm2kt` plugin; runs `tooling` inside an isolated Gradle Worker classloader ([ADR-0004](../../adr/0004-isolated-tooling-classloader.md), Japanese) | 21 |
 | `runtime-api` | Contract between generated code and the runtime (`ComponentBackend`, `Linker`, `HostResourceTable`, binary `WitWriter` / `WitReader`) | 17 (Android API 26 compatible) |
 | `runtime-canonical` | Shared Canonical ABI and Async ABI layer (`DirectCanonicalAbi`, `CanonicalAbi`, `AsyncAbi`, `Concurrency`, `ComponentGuard`, `HandleTable`) | 17 (Android API 26 compatible) |
-| `runtime-aot` | Static AOT runtime foundation (`AotComponentFactory`, `AotComponentRuntime`, `AotMappedImportBridge`, `LinearMemory`, `AotComponentBackend`) | 17 (Android API 26 compatible) |
+| `runtime-aot` | Static AOT runtime foundation (`AotComponentFactory`, `AotComponentRuntime`, `AotMappedImportBridge`, `LinearMemory`, `AotComponentBackend`); exposes `:runtime-aot-relaxed-simd` via `runtimeOnly` | 17 (Android API 26 compatible) |
+| `runtime-aot-relaxed-simd` | Isolated `Math.fma` helpers (`WasmRelaxedSimdFmaOps`) for Core Wasm Relaxed SIMD ([ADR-0028](../../adr/0028-relaxed-simd-android-api-33-requirement.md), Japanese) | 17 (Android API 33 compatible) |
 | `runtime-wasi` | Pure-JVM and Android host implementations for WASI 0.3 (`random`, `clocks`, `cli`, `filesystem`) | 17 (Android API 26 compatible) |
 | `decomposer/` | Rust workspace built on `wasmtime-environ` 48 LTS: shared library, native CLI, and zero-import `wasm32-unknown-unknown` WIT component | — |
 | `oracle/` | Recorded Wasmtime 48 LTS oracle generating `oracle/golden/` from `oracle/scenarios/` | — |

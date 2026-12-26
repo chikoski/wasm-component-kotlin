@@ -12,7 +12,7 @@
 | 項目 | AOT / CHICORY + Gradle プラグイン | Wasmtime + CLI | 備考 |
 | :--- | :--- | :--- | :--- |
 | ビルド時の JDK | JDK 21 | JDK 21 | `tooling` や `gradle-plugin` などが JVM 21 を対象とするため、`gradle/gradle-daemon-jvm.properties` で JDK 21 を指定しています |
-| **実行時の JVM / Android** | **JVM 17 以上** / **Android `minSdk 26` 以上** | **JVM 21 以上** | `runtime-api`、`runtime-canonical`、`runtime-aot`、`runtime-chicory`、および `runtime-wasi` は JVM 17 ターゲットかつ `animalsniffer` で Android API 26 のシグネチャに対して検査済みです。関連する課題は [#80](https://github.com/chikoski/wasm-component-kotlin/issues/80) です。Wasmtime の FFM には `--enable-preview --enable-native-access=ALL-UNNAMED` が必要 |
+| **実行時の JVM / Android** | **JVM 17 以上** / **Android `minSdk 26` 以上**、Relaxed SIMD 利用時は **`minSdk 33` 以上** | **JVM 21 以上** | `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` は JVM 17 ターゲットかつ `animalsnifferMain` で Android API 26 のシグネチャに対して検査済みです。Relaxed SIMD 向けの `runtime-aot-relaxed-simd` は [ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md) に従い Android API 33 署名で検査し、`compileSdk` 33 以上と検証済み AGP・D8 を前提とします。自動ビルド時検証 `wasm2ktVerifyAndroidApi<Cap><Variant>` は `io.github.wasm2kt` プラグインを適用した `com.android.application` と `com.android.library` に対して動作するため、生成コードとランタイム JAR を手動組み込みする場合は利用者側で `minSdk` 33 以上を担保してください。関連する課題は [#80](https://github.com/chikoski/wasm-component-kotlin/issues/80) です |
 | Kotlin | 2.5.0 で検証 | 2.5.0 で検証 | 生成コードはコンテキストパラメータを使用します。`apiVersion` 未固定の Kotlin 2.5.0 でビルドするため成果物は Kotlin 2.5 メタデータで出力されます。利用側も Kotlin 2.4 以上が必要です |
 | Gradle | 9.9.4 で検証 | 9.9.4 で検証 | Kotlin/JVM および Android 向け `functionalTest` とサンプルビルドで設定キャッシュ再利用を確認済みです |
 | Android Gradle Plugin | `gradle-api` 9.5.1、サンプル 9.5.3 で検証 | — | プラグイン本体は `gradle-api` 9.5.1 に対してビルドしています。`samples/android` と `samples/android-wasi-fs` は AGP 9.5.3 のビルトイン Kotlin 構成です。AGP 8 系は検証対象外です |
@@ -28,12 +28,11 @@
 
 ## 3. モジュール別のターゲット JVM
 
-| モジュール | JVM ターゲット | Android API 26 検査 |
+| モジュール | JVM ターゲット | Android API 検査 |
 | :--- | :--- | :--- |
-| `runtime-api` | 17 | あり（`animalsnifferMain`） |
-| `runtime-canonical` | 17 | あり（`animalsnifferMain`） |
-| `runtime-aot` | 17 | あり（`animalsnifferMain`） |
-| `runtime-chicory` | 17 | あり（`animalsnifferMain`） |
-| `runtime-wasi` | 17 | あり（`animalsnifferMain`） |
-| `ast` / `generator` / `cli` / `tooling` / `gradle-plugin` | 21 | —（ビルド時・ホスト専用） |
-| `runtime-wasmtime` | 21（`--enable-preview`） | — |
+| `runtime-api` | 17 | API 26（`animalsnifferMain`） |
+| `runtime-canonical` | 17 | API 26（`animalsnifferMain`） |
+| `runtime-aot` | 17 | API 26（`animalsnifferMain`） |
+| `runtime-aot-relaxed-simd` | 17 | API 33（`animalsnifferMain`、classifier なし `gummy-bears-api-33`） |
+| `runtime-wasi` | 17 | API 26（`animalsnifferMain`） |
+| `ast` / `generator` / `cli` / `aot-compiler` / `tooling` / `gradle-plugin` | 21 | —（ビルド時・ホスト専用） |

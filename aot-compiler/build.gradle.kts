@@ -11,6 +11,7 @@ plugins {
 dependencies {
     implementation(project(":runtime-canonical"))
     implementation(project(":runtime-aot"))
+    implementation(project(":runtime-aot-relaxed-simd"))
     implementation(libs.kotlinx.serialization.json)
     // Only the binary parser is retained here (replacement tracked in Issue #328).
     implementation(libs.chicory.wasm)

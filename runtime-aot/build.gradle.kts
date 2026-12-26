@@ -11,6 +11,9 @@ plugins {
 dependencies {
     api(project(":runtime-api"))
     api(project(":runtime-canonical"))
+    // Transitive runtime-only dependency on Android API 33+ Relaxed SIMD helpers (ADR-0028):
+    // excluded from :runtime-aot's compileClasspath so base code cannot accidentally call into it.
+    runtimeOnly(project(":runtime-aot-relaxed-simd"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

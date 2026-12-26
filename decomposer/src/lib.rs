@@ -78,7 +78,13 @@ pub fn decompose(component_bytes: &[u8]) -> Result<(Value, ModuleFiles)> {
     // Multi-memory is on because wasmtime-environ validates the adapters it fuses
     // between two child components with this validator, and an adapter that
     // copies a string or list imports both components' memories (#47).
-    let features = (WasmFeatures::WASM2 | WasmFeatures::COMPONENT_MODEL | WasmFeatures::MULTI_MEMORY | async_features())
+    // Relaxed SIMD is enabled alongside WASM2 so components using `0xFD 0x100..0x113` can be
+    // decomposed and inspected by the Gradle plugin's per-variant Android API 33 check (ADR-0028).
+    let features = (WasmFeatures::WASM2
+        | WasmFeatures::RELAXED_SIMD
+        | WasmFeatures::COMPONENT_MODEL
+        | WasmFeatures::MULTI_MEMORY
+        | async_features())
         .difference(WasmFeatures::EXCEPTIONS);
     validate_component_constraints(component_bytes, features)?;
     let mut validator = Validator::new_with_features(features);
@@ -1929,6 +1935,20 @@ mod tests {
             count += 1;
         }
         assert!(count >= 16, "expected at least 16 decomposed fixtures, checked {count}");
+    }
+
+    #[test]
+    fn relaxed_simd_component_decomposes() {
+        // Minimal valid component wrapping one core module with `f32x4.relaxed_madd` (0xFD 0x105).
+        let component: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x25, 0x00, 0x61, 0x73, 0x6d,
+            0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60, 0x03, 0x7b, 0x7b, 0x7b, 0x01, 0x7b,
+            0x03, 0x02, 0x01, 0x00, 0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20,
+            0x02, 0xfd, 0x85, 0x02, 0x0b,
+        ];
+        let (_plan, modules) = decompose(component).expect("Relaxed SIMD component should decompose (ADR-0028)");
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "core0.wasm");
     }
 }
 

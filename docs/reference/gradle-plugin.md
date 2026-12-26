@@ -83,7 +83,8 @@ wasm2kt {
 | タスク名 | 型 | 内容 |
 | :--- | :--- | :--- |
 | `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | セルフホスト版 `Decomposer` で `.wasm` を `core*.wasm`・`plan.json`・`wit.json` に分解します |
-| `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | 分解結果を選択バックエンドに対して検証し、未対応機能を検査します |
+| `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | 分解結果を選択バックエンドに対して検証し、未対応機能と `core*.wasm` の SIMD 機能フラグを検査します |
+| `wasm2ktVerifyAndroidApi<Cap><Variant>` | `Wasm2KtVerifyAndroidApiTask` | Android バリアントごとに Relaxed SIMD 利用時の `minSdk >= 33` 要件を検証します（[ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md)） |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | 選択バックエンドに応じて Chicory AOT または自前 AOT コンパイラで JVM バイトコードを生成し、jar を出力します |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Kotlin バインディングとバックエンドに応じた `<Name>Component` 静的配線を生成します |
 | `wasm2ktCheckWarnings<Cap>` / `wasm2ktCompileWarnings<Cap>` | `Wasm2KtWarningsTask` | キャッシュヒット時を含めて検査およびコンパイル時の警告をビルドごとに再表示します |
@@ -103,7 +104,7 @@ Chicory バックエンドの `wasm2ktCompile<Cap>` は [ADR-0021](../adr/0021-s
 * 設定キャッシュへの対応
 * Worker によるクラスローダー分離
 
-`Decompose`、`Check`、`Compile`、`Generate` の 4 タスクはいずれも `@CacheableTask` に対応し、jar 出力も固定タイムスタンプで再現性を保ちます。出力を持たない `Wasm2KtWarningsTask` を `finalizedBy` で接続しているため、上位タスクが `UP-TO-DATE` や `FROM-CACHE` になった再ビルドでも警告が出力されます。また Gradle の設定フェーズでは `tooling` のクラスを参照せず、バックエンド指定も文字列名として Worker へ渡すため Configuration Cache が壊れません。ビルド時ツールは `wasm2ktTooling` 構成と `classLoaderIsolation` の Worker 内で実行され、Android Gradle Plugin の ASM バージョンと衝突しません。詳細は [ADR-0004](../adr/0004-isolated-tooling-classloader.md) にあります。
+`Decompose`、`Check`、`VerifyAndroidApi`、`Compile`、`Generate` の各タスクはいずれも `@CacheableTask` に対応し、jar 出力も固定タイムスタンプで再現性を保ちます。Android の `minSdk` はバリアント別の `wasm2ktVerifyAndroidApi<Cap><Variant>` のみが入力として受け取るため、`Decompose`・`Check`・`Compile`・`Generate` のキャッシュキーを汚染せず、Relaxed SIMD を使うコンポーネントが `minSdk < 33` のバリアントへ入った場合のみ `failOnUnsupportedFeatures` の値にかかわらずハードエラーで停止します。出力を持たない `Wasm2KtWarningsTask` を `finalizedBy` で接続しているため、上位タスクが `UP-TO-DATE` や `FROM-CACHE` になった再ビルドでも警告が出力されます。また Gradle の設定フェーズでは `tooling` のクラスを参照せず、バックエンド指定も文字列名として Worker へ渡すため Configuration Cache が壊れません。ビルド時ツールは `wasm2ktTooling` 構成と `classLoaderIsolation` の Worker 内で実行され、Android Gradle Plugin の ASM バージョンと衝突しません。詳細は [ADR-0004](../adr/0004-isolated-tooling-classloader.md) と [ADR-0028](../adr/0028-relaxed-simd-android-api-33-requirement.md) にあります。
 
 ---
 

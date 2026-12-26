@@ -83,7 +83,8 @@ Where `<Cap>` is the PascalCase form of `<name>`:
 | Task Name | Type | Description |
 | :--- | :--- | :--- |
 | `wasm2ktDecompose<Cap>` | `Wasm2KtDecomposeTask` | Decomposes `.wasm` into `core*.wasm`, `plan.json`, and `wit.json` using the self-hosted `Decomposer` |
-| `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | Validates the decomposed plan against the selected backend and checks for unsupported features |
+| `wasm2ktCheck<Cap>` | `Wasm2KtCheckTask` | Validates the decomposed plan against the selected backend and scans `core*.wasm` for SIMD feature flags |
+| `wasm2ktVerifyAndroidApi<Cap><Variant>` | `Wasm2KtVerifyAndroidApiTask` | Verifies per-variant Android `minSdk >= 33` requirements when a component uses Relaxed SIMD ([ADR-0028](../../adr/0028-relaxed-simd-android-api-33-requirement.md), Japanese) |
 | `wasm2ktCompile<Cap>` | `Wasm2KtCompileTask` | Emits JVM bytecode and packages the jar using Chicory AOT or the custom AOT compiler |
 | `wasm2ktGenerate<Cap>` | `Wasm2KtGenerateTask` | Generates Kotlin bindings and static `<Name>Component` wiring for the selected backend |
 | `wasm2ktCheckWarnings<Cap>` / `wasm2ktCompileWarnings<Cap>` | `Wasm2KtWarningsTask` | Replays check and compile warnings on every build, including cache hits |
@@ -103,7 +104,7 @@ Key build-time caching and isolation mechanisms:
 * Configuration cache compatibility
 * Worker classloader isolation
 
-`Decompose`, `Check`, `Compile`, and `Generate` are all `@CacheableTask` tasks, and jar outputs use fixed timestamps for reproducibility. Output-less `Wasm2KtWarningsTask` tasks are attached via `finalizedBy` so warnings still print when upstream tasks are `UP-TO-DATE` or `FROM-CACHE`. Because configuration time never references `tooling` classes and passes the backend as a string to workers, the Gradle Configuration Cache remains intact. Build-time tools execute inside `classLoaderIsolation` workers via the `wasm2ktTooling` configuration, avoiding ASM version conflicts with the Android Gradle Plugin. See [ADR-0004](../../adr/0004-isolated-tooling-classloader.md) (Japanese).
+`Decompose`, `Check`, `VerifyAndroidApi`, `Compile`, and `Generate` are all `@CacheableTask` tasks, and jar outputs use fixed timestamps for reproducibility. Only the lightweight per-variant `wasm2ktVerifyAndroidApi<Cap><Variant>` task takes Android `minSdk` as an input, keeping `Decompose`, `Check`, `Compile`, and `Generate` build caches unpolluted while failing hard (regardless of `failOnUnsupportedFeatures`) when a Relaxed SIMD component targets an Android variant with `minSdk < 33`. Output-less `Wasm2KtWarningsTask` tasks are attached via `finalizedBy` so warnings still print when upstream tasks are `UP-TO-DATE` or `FROM-CACHE`. Because configuration time never references `tooling` classes and passes the backend as a string to workers, the Gradle Configuration Cache remains intact. Build-time tools execute inside `classLoaderIsolation` workers via the `wasm2ktTooling` configuration, avoiding ASM version conflicts with the Android Gradle Plugin. See [ADR-0004](../../adr/0004-isolated-tooling-classloader.md) and [ADR-0028](../../adr/0028-relaxed-simd-android-api-33-requirement.md) (Japanese).
 
 ---
 

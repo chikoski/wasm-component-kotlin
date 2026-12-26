@@ -76,7 +76,7 @@ CI の [`.github/workflows/ci.yml`](.github/workflows/ci.yml) は次の 6 ジョ
 * Gradle プラグインのクラスローダー分離
 * AOT ランタイム整合性と Canonical ABI 検証
 
-`runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` には JVM 17 を超える API や `java.lang.foreign` を持ち込まないでください。Android API 26 に存在しない API も使えません。検査は `./gradlew check` の `animalsnifferMain` で実施します。
+`runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` には JVM 17 を超える API や `java.lang.foreign` を持ち込まないでください。Android API 26 に存在しない API も使えません。Relaxed SIMD の `Math.fma` ヘルパーは [ADR-0028](docs/adr/0028-relaxed-simd-android-api-33-requirement.md) に従い `runtime-aot-relaxed-simd` へ隔離し、Android API 33 署名に対して検査します。いずれの検査も `./gradlew check` の `animalsnifferMain` で実施します。
 
 `plan.json` のスキーマを変更するときは `decomposer/src/main.rs` の `PLAN_VERSION` と `:runtime-canonical` の `PlanSchema.SUPPORTED_VERSION` を同時に上げます。あわせて `decomposer/build-wasm.sh` と `decomposer/regenerate-fixtures.sh` を実行します。`BuildPlan.SUPPORTED_VERSION` は `PlanSchema.SUPPORTED_VERSION` を参照します。
 

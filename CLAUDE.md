@@ -18,6 +18,7 @@ WebAssembly コンポーネントから Kotlin ホストバインディングを
 * `runtime-api`
 * `runtime-canonical`
 * `runtime-aot`
+* `runtime-aot-relaxed-simd`
 * `runtime-wasi`
 * `aot-compiler`
 * `tooling`
@@ -33,7 +34,7 @@ WebAssembly コンポーネントから Kotlin ホストバインディングを
 
 ルートプロジェクトは集約と共通の公開設定のみを担当します。`ast` は `wasm2kt.ast` の WIT JSON モデル、`generator` は KotlinPoet によるバインディング生成、`cli` は `generate` サブコマンドを持つ `wasm2kt` コマンドです。これらは JVM 21 を対象とします。
 
-ランタイム層である `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` は JVM 17 と Android API 26 互換を維持します。`runtime-api` は `ComponentBackend`、`WitHostImportDispatcher`、およびバイナリ値境界 `WitWriter` / `WitReader` を持ちます。`runtime-canonical` は共通 Canonical ABI と Async ABI 層です。`runtime-aot` は静的 AOT 実行時基盤、`runtime-wasi` は WASI 0.3 の純 JVM および Android 向けホスト実装です。
+ランタイム層である `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` は JVM 17 と Android API 26 互換を維持します。`runtime-aot-relaxed-simd` は [ADR-0028](docs/adr/0028-relaxed-simd-android-api-33-requirement.md) に基づく Relaxed SIMD の `Math.fma` 専用隔離モジュールであり、JVM 17 と Android API 33 互換を維持し `runtime-aot` から `runtimeOnly` で推移提供します。`runtime-api` は `ComponentBackend`、`WitHostImportDispatcher`、およびバイナリ値境界 `WitWriter` / `WitReader` を持ちます。`runtime-canonical` は共通 Canonical ABI と Async ABI 層です。`runtime-aot` は静的 AOT 実行時基盤、`runtime-wasi` は WASI 0.3 の純 JVM および Android 向けホスト実装です。
 
 ビルド時ツールである `aot-compiler` は `:ast`、`:generator`、および `Decomposer` に依存しないコア AOT コンパイラ層であり、`AotCoreCompiler`、`AotComponentCompiler`、IR、および `BuildPlan` を提供します。バイナリパーサー `chicory-wasm` のみ `ChicoryWasmAdapter.kt` に保持しており、置き換えは Issue #328 で追跡します。`tooling` はビルド時に `decomposer/dist/` を `:aot-compiler` の `emitLineNumbers = false` 設定で JVM バイトコードと直接結合 Kotlin バインディングへコンパイルして同梱します。`Decomposer` はこのセルフホスト版を実行し、外部 `wasm-tools` なしでコンポーネント分解とインメモリ `.wit` パースを行います。`gradle-plugin` は `io.github.wasm2kt` プラグインです。
 
@@ -76,7 +77,7 @@ Gradle デーモンは `gradle/gradle-daemon-jvm.properties` の指定により 
 
 ## 守ること
 
-* `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android API 26 にない API も使わない。検査は `animalsnifferMain` で行う
+* `runtime-api`、`runtime-canonical`、`runtime-aot`、および `runtime-wasi` に JVM 17 を超える API や `java.lang.foreign` を持ち込まない。Android API 26 にない API も使わない。Relaxed SIMD の `Math.fma` ヘルパーは `runtime-aot-relaxed-simd` に隔離し、Android API 33 署名で検査する。検査は各モジュールの `animalsnifferMain` で行う
 * `plan.json` の形式を変えるときは `decomposer/src/lib.rs` の `PLAN_VERSION` と `PlanSchema.SUPPORTED_VERSION` を同時に上げ、`decomposer/build-wasm.sh` と `decomposer/regenerate-fixtures.sh` を実行する
 * `gradle-plugin` では設定時に `tooling` のクラスや Kotlin Gradle Plugin の型を直接参照しない
 * `oracle/golden/**` の手編集は禁止する。更新は必ず Rust オラクルの再実行のみで行う
