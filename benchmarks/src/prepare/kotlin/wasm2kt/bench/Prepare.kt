@@ -28,7 +28,6 @@ fun main(args: Array<String>) {
         Decomposer.decompose(wasm, decomposed)
 
         val coreFiles = Files.list(decomposed).use { s -> s.filter { it.name.matches(Regex("core\\d+\\.wasm")) }.toList() }
-        val functions: Int = coreFiles.sumOf { f -> com.dylibso.chicory.wasm.Parser.parse(f).functionSection().functionCount() }
 
         val aotClasses = aotWork.resolve("classes")
         val aotResources = aotWork.resolve("resources")
@@ -63,6 +62,7 @@ fun main(args: Array<String>) {
         val aotDataBytes = if (Files.exists(aotResources)) {
             Files.walk(aotResources).use { s -> s.filter { it.toString().endsWith(".data") }.mapToLong { Files.size(it) }.sum() }
         } else 0L
+        val functions = aotCompiled.modules.values.sumOf { it.stats.definedFunctions }
         val splitFns = aotCompiled.modules.values.sumOf { it.stats.splitFunctions }
         val genHelpers = aotCompiled.modules.values.sumOf { it.stats.generatedSplitHelpers }
         val maxMethodBytes = aotCompiled.modules.values.maxOfOrNull { it.stats.maxMethodCodeBytes } ?: 0

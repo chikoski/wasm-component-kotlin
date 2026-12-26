@@ -18,7 +18,6 @@ val overheadBench by sourceSets.creating
 dependencies {
     "prepareImplementation"(project(":tooling"))
     "prepareImplementation"(project(":runtime-wasi"))
-    "prepareImplementation"(libs.chicory.wasm)
 }
 
 val benchGen = layout.buildDirectory.dir("bench-gen")

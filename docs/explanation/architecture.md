@@ -53,7 +53,7 @@ flowchart TD
 | `oracle/` | Wasmtime 48 LTS 固定の記録型オラクル。`oracle/scenarios/` から `oracle/golden/` を生成 | — |
 | `test-support` / `integration-tests` | テスト補助、`RecordedWasmtimeOracleTest`、AOT 差分・厳密・E2E テスト、公式適合テスト | 21 |
 
-`gradle-plugin` の分離実行は [ADR-0004](../adr/0004-isolated-tooling-classloader.md) に従います。`decomposer/` は `dist/` に再現可能な `plan.json`、`wit.json`、`core0.wasm`、および `THIRD_PARTY_LICENSES.txt` を保持します。バイナリパーサー用途の `chicory-wasm` のみ `aot-compiler` 内の `ChicoryWasmAdapter.kt` に残っており、将来の置き換えは Issue #328 で追跡します。
+`gradle-plugin` の分離実行は [ADR-0004](../adr/0004-isolated-tooling-classloader.md) に従います。`decomposer/` は `dist/` に再現可能な `plan.json`、`wit.json`、`core0.wasm`、および `THIRD_PARTY_LICENSES.txt` を保持します。ビルド時 Core Wasm バイナリパーサーは [ADR-0030](../adr/0030-self-contained-core-wasm-binary-parser.md) に基づき `:aot-compiler` 内の自前 Kotlin 実装である `CoreWasmParser` へ置き換え済みであり、リポジトリ全体に Chicory 依存は残っていません。
 
 ## 3. コード生成と値の境界
 
@@ -67,7 +67,7 @@ flowchart TD
 
 `:tooling` のビルドタスクは `decomposer/dist/` の成果物を `:aot-compiler` で事前コンパイルします。このとき `AotCompileOptions` の `emitLineNumbers` に `false` を指定し、既定の `512 MB` ヒープ内でコアモジュールとコンポーネント配線の生成および `verifyAll` を完了させます。生成した `.class`、`.data`、および直接結合 Kotlin バインディングを `:tooling` JAR へ同梱します。そのため利用者の環境には Rust、Chicory 実行系、および外部 `wasm-tools` CLI は不要です。
 
-通常のコンポーネントビルドでは、`ChicoryWasmAdapter` がコア Wasm モジュールを型付き IR へ変換します。続いて `AotCoreCompiler` と `IrMethodSplitter` が `CoreNInstance` 系の JVM バイトコードと静的データセグメントの `.data` ファイルを直接出力します。実行時には `plan.json`、`.meta`、Chicory、およびリフレクションへ依存しません。
+通常のコンポーネントビルドでは、`CoreWasmParser` がコア Wasm モジュールを型付き IR へ変換します。続いて `AotCoreCompiler` と `IrMethodSplitter` が `CoreNInstance` 系の JVM バイトコードと静的データセグメントの `.data` ファイルを直接出力します。実行時には `plan.json`、`.meta`、Chicory、およびリフレクションへ依存しません。
 
 ## 5. 実行時経路
 

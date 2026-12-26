@@ -52,7 +52,7 @@ flowchart TD
 | `oracle/` | Recorded Wasmtime 48 LTS oracle generating `oracle/golden/` from `oracle/scenarios/` | — |
 | `test-support` / `integration-tests` | Test helpers, `RecordedWasmtimeOracleTest`, AOT differential/strictness/E2E tests, and official conformance suites | 21 |
 
-`decomposer/dist/` stores reproducible `plan.json`, `wit.json`, `core0.wasm`, and `THIRD_PARTY_LICENSES.txt` artifacts. The only remaining Chicory artifact anywhere in the repository is the binary parser `chicory-wasm`, isolated inside `aot-compiler`'s `ChicoryWasmAdapter.kt` and tracked for replacement in Issue #328.
+`decomposer/dist/` stores reproducible `plan.json`, `wit.json`, `core0.wasm`, and `THIRD_PARTY_LICENSES.txt` artifacts. Build-time Core Wasm binary parsing uses the self-contained Kotlin `CoreWasmParser` in `:aot-compiler` ([ADR-0030](../../adr/0030-self-contained-core-wasm-binary-parser.md), Japanese), leaving zero Chicory dependencies anywhere in the repository.
 
 ## 3. Code Generation and Value Boundary
 
@@ -66,7 +66,7 @@ The value boundary depends on component kind. Local boundaries of synchronous co
 
 During the `:tooling` build, `decomposer/dist/` is AOT-compiled with `:aot-compiler` using `AotCompileOptions(emitLineNumbers = false)` so both core and component compilation and `verifyAll` complete within the default 512 MB heap. The emitted `.class` files, `.data` segments, and direct-bound Kotlin bindings are bundled directly into the `:tooling` JAR, eliminating runtime dependencies on Rust, Chicory, and external `wasm-tools` CLI for consumers.
 
-For user components, `ChicoryWasmAdapter` converts Core Wasm modules to typed IR, and `AotCoreCompiler` / `IrMethodSplitter` emit `CoreNInstance` JVM bytecode and static `.data` segment files directly. Runtime execution requires no `plan.json`, `.meta`, Chicory, or reflection.
+For user components, `CoreWasmParser` converts Core Wasm modules to typed IR, and `AotCoreCompiler` / `IrMethodSplitter` emit `CoreNInstance` JVM bytecode and static `.data` segment files directly. Runtime execution requires no `plan.json`, `.meta`, Chicory, or reflection.
 
 ## 5. Runtime Execution Paths
 

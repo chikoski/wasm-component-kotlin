@@ -2,7 +2,7 @@
 
 package wasm2kt.tooling.aot
 
-import wasm2kt.tooling.ir.ChicoryWasmAdapter
+import wasm2kt.tooling.ir.CoreWasmParser
 import wasm2kt.tooling.ir.IrExportKind
 import wasm2kt.tooling.ir.IrModule
 import wasm2kt.tooling.ir.WasmOp
@@ -89,7 +89,7 @@ object AotComponentCompiler {
         val irModules = LinkedHashMap<Int, IrModule>(plan.modules.size)
         for (mod in plan.modules) {
             val wasmBytes = Files.readAllBytes(decomposedDir.resolve(mod.file))
-            irModules[mod.index] = ChicoryWasmAdapter.convert(wasmBytes, moduleIndex = mod.index)
+            irModules[mod.index] = CoreWasmParser.parse(wasmBytes, moduleIndex = mod.index)
         }
         val fixedOverridesByModule = computeComponentFixedSizeMemories(plan, irModules)
         val compiledModules = LinkedHashMap<Int, CompiledAotModule>(plan.modules.size)
