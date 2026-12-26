@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-27。対象ブランチは `feat/339-extended-const-globals`。主な変更点は、[#339](https://github.com/chikoski/wasm-component-kotlin/issues/339) における Core Wasm 3.0 拡張定数式でのモジュール内定義不変グローバル参照対応と `decomposer` の `WasmFeatures::EXTENDED_CONST` 有効化、および [ADR-0030](adr/0030-self-contained-core-wasm-binary-parser.md) に基づく自前 Kotlin Core Wasm バイナリパーサー置換と [ADR-0028](adr/0028-relaxed-simd-android-api-33-requirement.md)・[ADR-0029](adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) に基づく固定長 SIMD128・Relaxed SIMD 実装です。
+> 最終更新: 2026-12-27。対象ブランチは `feat/346-core-wasm-3-conformance`。主な変更点は、[#346](https://github.com/chikoski/wasm-component-kotlin/issues/346) における Core Wasm 公式適合テストスイートの WebAssembly 3.0 コミット `7296ef2a` への全面移行、`multi-memory/` 41 ファイルの即時有効化、機能単位の `skip.txt` 整備、および `decomposer` の段階的 Wasm 3.0 検証フラグ引き上げ手順の整備です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #346 の Core Wasm 公式適合テストスイート WebAssembly 3.0 移行、`multi-memory/` 41 ファイル即時有効化、および `decomposer` の段階的 Wasm 3.0 検証フラグ整備
 * Issue #339 の Core Wasm 3.0 拡張定数式におけるモジュール内定義不変グローバル参照対応と `decomposer` の `WasmFeatures::EXTENDED_CONST` 有効化
 * Issue #345 の Core Wasm 3.0 Relaxed SIMD 全 20 命令実装と公式 `relaxed-simd/` 適合テスト全件通過
 * Issue #326・#353 の Core Wasm 2.0 固定長 SIMD128 全 236 命令完成、公式 `simd/` 58 スイート全件通過、および R8・Host JVM 計測の文書化

@@ -51,14 +51,15 @@ import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 
 /**
- * Core WebAssembly 2.0 + Relaxed SIMD specification reference test runner
- * (`conformance/core-wasm/spec`, including `simd/` and `relaxed-simd/`).
+ * Core WebAssembly 3.0 specification reference test runner
+ * (`conformance/core-wasm/spec`, including `bulk-memory/`, `exceptions/`, `gc/`, `memory64/`,
+ * `multi-memory/`, `relaxed-simd/`, and `simd/`).
  *
  * Each `.wast` file is lowered via `wasm-tools json-from-wast`; every binary module is lowered
  * through [CoreWasmParser], compiled to JVM bytecode with [AotCoreCompiler], verified with
  * ASM (`verifyAll`), linked across modules (including `spectest`), and executed directly on the
- * compiled JVM classes. Known limitations must be explicitly listed with reasons in
- * `conformance/core-wasm/skip.txt`.
+ * compiled JVM classes. Unimplemented WebAssembly 3.0 features and known limitations must be
+ * explicitly listed with reasons in `conformance/core-wasm/skip.txt`.
  */
 @OptIn(InternalWasm2KtApi::class)
 class CoreWasmConformanceTest {
@@ -83,7 +84,7 @@ class CoreWasmConformanceTest {
                 .forEach { line ->
                     val key = line.substringBefore('#').trim()
                     val reason = line.substringAfter('#', "no reason given").trim()
-                    put(key, reason)
+                    check(put(key, reason) == null) { "Duplicate entry in conformance/core-wasm/skip.txt: $key" }
                 }
         }
     }
@@ -96,23 +97,56 @@ class CoreWasmConformanceTest {
         snapshot.forEach { it.close() }
     }
 
+    private fun findFileOrDirSkip(rel: String): Pair<String, String>? {
+        skips[rel]?.let { return rel to it }
+        for ((key, reason) in skips) {
+            if (key.endsWith("/") && rel.startsWith(key)) {
+                return key to reason
+            }
+        }
+        return null
+    }
+
     @TestFactory
-    fun `core wasm 2_0 spec conformance tests on AOT bytecode compiler`(): List<DynamicNode> {
+    fun `core wasm 3_0 spec conformance tests on AOT bytecode compiler`(): List<DynamicNode> {
         val wastFiles = Files.walk(suite).use { s ->
             s.filter { Files.isRegularFile(it) && it.name.endsWith(".wast") }
                 .sorted(Comparator.comparing { suite.relativize(it).invariantSeparatorsPathString })
                 .toList()
         }
-        return wastFiles.map { wast ->
+        val matchedFileOrDirKeys = HashSet<String>()
+        val seenCommandKeys = HashSet<String>()
+        val nodes = ArrayList<DynamicNode>(wastFiles.size + 1)
+
+        for (wast in wastFiles) {
             val rel = suite.relativize(wast).invariantSeparatorsPathString
-            val fileSkip = skips[rel]
-            if (fileSkip != null) {
-                DynamicTest.dynamicTest(rel) { throw TestAbortedException("skipped: $fileSkip") }
+            val skipMatch = findFileOrDirSkip(rel)
+            if (skipMatch != null) {
+                matchedFileOrDirKeys.add(skipMatch.first)
+                nodes.add(DynamicTest.dynamicTest(rel) { throw TestAbortedException("skipped: ${skipMatch.second}") })
             } else {
                 val run = WastRun(wast, rel).also { activeRuns.add(it) }
-                DynamicContainer.dynamicContainer(rel, run.tests())
+                nodes.add(DynamicContainer.dynamicContainer(rel, run.tests(seenCommandKeys)))
             }
         }
+
+        val staleSkipEntries = skips.keys.filter { key ->
+            when {
+                key.endsWith("/") -> key !in matchedFileOrDirKeys
+                ':' in key -> key !in seenCommandKeys
+                else -> key !in matchedFileOrDirKeys
+            }
+        }
+        nodes.add(
+            DynamicTest.dynamicTest("skip.txt has no unmatched entries") {
+                if (staleSkipEntries.isNotEmpty()) {
+                    throw AssertionError(
+                        "conformance/core-wasm/skip.txt contains unmatched entries: $staleSkipEntries",
+                    )
+                }
+            },
+        )
+        return nodes
     }
 
     @TestFactory
@@ -272,7 +306,11 @@ class CoreWasmConformanceTest {
         private val registry = HashMap<String, Map<String, ExportedItem>>()
         private val namedModules = HashMap<String, ModuleRuntime>()
         private val namedCompileFailed = HashSet<String>()
+        private val namedDefinitions = HashMap<String, ByteArray>()
+        private val namedDefinitionFailed = HashSet<String>()
         private val externRefs = HashMap<String, ExternHostRef>()
+        private var lastDefinition: ByteArray? = null
+        private var lastDefinitionBrokenReason: String? = null
         private var current: ModuleRuntime? = null
         private var brokenReason: String? = null
         private var nextModuleIndex = 0
@@ -284,10 +322,17 @@ class CoreWasmConformanceTest {
         override fun close() {
             registry.clear()
             namedModules.clear()
+            namedCompileFailed.clear()
+            namedDefinitions.clear()
+            namedDefinitionFailed.clear()
+            externRefs.clear()
+            lastDefinition = null
+            lastDefinitionBrokenReason = null
             current = null
+            brokenReason = null
         }
 
-        fun tests(): List<DynamicTest> {
+        fun tests(seenCommandKeys: MutableSet<String>? = null): List<DynamicTest> {
             val commands = convertWastToJson()
             if (commands.isEmpty()) {
                 close()
@@ -295,6 +340,7 @@ class CoreWasmConformanceTest {
             }
             return commands.mapIndexed { index, cmd ->
                 val line = cmd.getValue("line").jsonPrimitive.content
+                seenCommandKeys?.add("$rel:$line")
                 val type = cmd.getValue("type").jsonPrimitive.content
                 val actionField = cmd["action"]?.jsonObject?.get("field")?.jsonPrimitive?.content
                 val displayName = if (actionField != null) "$rel:$line $type ($actionField)" else "$rel:$line $type"
@@ -302,8 +348,10 @@ class CoreWasmConformanceTest {
                     try {
                         val skipReason = skips["$rel:$line"]
                         val failure = runCatching { withTimeout { runCommand(cmd) } }.exceptionOrNull()
-                        if (type == "module") {
+                        if (type == "module" || type == "module_instance") {
                             if (failure != null) brokenReason = "$rel:$line" else brokenReason = null
+                        } else if (type == "module_definition") {
+                            if (failure != null) lastDefinitionBrokenReason = "$rel:$line" else lastDefinitionBrokenReason = null
                         }
                         when {
                             failure is TestAbortedException -> throw failure
@@ -380,6 +428,52 @@ class CoreWasmConformanceTest {
                     if (modName != null) {
                         namedCompileFailed.remove(modName)
                         namedModules[modName] = inst
+                    }
+                }
+                "module_definition" -> {
+                    val defName = c["name"]?.jsonPrimitive?.content
+                    lastDefinition = null
+                    val wasmPath = resolveWasmFile(c)
+                    val wasmBytes = try {
+                        val bytes = Files.readAllBytes(wasmPath)
+                        compileAndVerifyOnly(bytes)
+                        bytes
+                    } catch (e: Throwable) {
+                        if (defName != null) namedDefinitionFailed.add(defName)
+                        throw e
+                    }
+                    lastDefinition = wasmBytes
+                    if (defName != null) {
+                        namedDefinitionFailed.remove(defName)
+                        namedDefinitions[defName] = wasmBytes
+                    }
+                }
+                "module_instance" -> {
+                    val defName = c["module"]?.jsonPrimitive?.content
+                    val instName = c["instance"]?.jsonPrimitive?.content
+                    current = null
+                    val wasmBytes = if (defName != null) {
+                        if (defName in namedDefinitionFailed) {
+                            if (instName != null) namedCompileFailed.add(instName)
+                            throw TestAbortedException("module definition $defName failed earlier")
+                        }
+                        namedDefinitions[defName] ?: error("Unknown module definition '$defName'")
+                    } else {
+                        lastDefinition ?: lastDefinitionBrokenReason?.let {
+                            if (instName != null) namedCompileFailed.add(instName)
+                            throw TestAbortedException("module definition failed at $it")
+                        } ?: error("No current module definition to instantiate")
+                    }
+                    val inst = try {
+                        compileAndInstantiate(wasmBytes)
+                    } catch (e: Throwable) {
+                        if (instName != null) namedCompileFailed.add(instName)
+                        throw e
+                    }
+                    current = inst
+                    if (instName != null) {
+                        namedCompileFailed.remove(instName)
+                        namedModules[instName] = inst
                     }
                 }
                 "register" -> {
@@ -536,6 +630,13 @@ class CoreWasmConformanceTest {
                 }
                 else -> throw UnsupportedOperationException("Unsupported action '$actType'")
             }
+        }
+
+        private fun compileAndVerifyOnly(wasmBytes: ByteArray) {
+            val modIdx = nextModuleIndex++
+            val ir = CoreWasmParser.parse(wasmBytes, moduleIndex = modIdx)
+            val compiled = AotCoreCompiler.compile(ir, "wasm2kt.conformance.core", "Core$modIdx")
+            AotCoreCompiler.verifyAll(compiled)
         }
 
         private fun compileAndInstantiate(wasmBytes: ByteArray): ModuleRuntime {
@@ -1035,6 +1136,7 @@ class CoreWasmConformanceTest {
                     "null" -> actual == null
                     else -> (actual as? ExternHostRef)?.id == value
                 }
+                "refnull" -> actual == null
                 else -> error("Unsupported expected type '$type' in $expected")
             }
         }
