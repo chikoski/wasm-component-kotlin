@@ -411,31 +411,165 @@ class WasmIrTest {
     }
 
     @Test
-    fun `rejects defined global in global elem and data constant initializers`() {
-        val globalInitMod = wasmModule(
+    fun `supports module-defined immutable globals in global elem and data constant initializers`() {
+        val modBytes = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            2 to importSection(
+                globalImport("env", "imp_base", I32, mutable = false),
+                globalImport("env", "imp_mut", I32, mutable = true),
+            ),
+            3 to funcSection(0),
+            4 to tableSection(funcrefTable(16)),
+            5 to memorySection(0x00 to 1, 0x00 to 1),
             6 to globalSection(
-                globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B)),
-                globalDef(I32, mutable = false, listOf(0x23, 0x00, 0x0B)),
+                // global 2: const i32 = global.get 0 + 10
+                globalDef(I32, mutable = false, listOf(0x23, 0x00, 0x41, 0x0A, 0x6A, 0x0B)),
+                // global 3: const i32 = global.get 2 * 3 - 4 (references earlier defined immutable global)
+                globalDef(I32, mutable = false, listOf(0x23, 0x02, 0x41, 0x03, 0x6C, 0x41, 0x04, 0x6B, 0x0B)),
+                // global 4: mut i32 = global.get 3 + 1 (mutable global initialized from defined immutable global)
+                globalDef(I32, mutable = true, listOf(0x23, 0x03, 0x41, 0x01, 0x6A, 0x0B)),
+                // global 5: const i64 = 100
+                globalDef(I64, mutable = false, listOf(0x42) + sleb(100) + listOf(0x0B)),
+                // global 6: const i64 = global.get 5 * 2 - 5
+                globalDef(I64, mutable = false, listOf(0x23, 0x05, 0x42, 0x02, 0x7E, 0x42, 0x05, 0x7D, 0x0B)),
+                // global 7: const funcref = ref.func 0
+                globalDef(FUNCREF, mutable = false, listOf(0xD2, 0x00, 0x0B)),
+                // global 8: const funcref = global.get 7
+                globalDef(FUNCREF, mutable = false, listOf(0x23, 0x07, 0x0B)),
+            ),
+            9 to elementSection(
+                // elem 0: active table 0, offset = global.get 3 + 1, item expr = [global.get 8]
+                listOf(0x04, 0x23, 0x03, 0x41, 0x01, 0x6A, 0x0B, 0x01, 0x23, 0x08, 0x0B),
+                // elem 1: passive funcref, item exprs = [global.get 7, global.get 8]
+                listOf(0x05, 0x70, 0x02, 0x23, 0x07, 0x0B, 0x23, 0x08, 0x0B),
+            ),
+            10 to codeSection(codeBody(emptyList(), emptyList())),
+            11 to dataSection(
+                // data 0: active mem 0, offset = global.get 2 + global.get 3
+                activeData(0, listOf(0x23, 0x02, 0x23, 0x03, 0x6A, 0x0B), byteArrayOf(0x41)),
+                // data 1: active mem 1, offset = global.get 3 * 2
+                activeData(1, listOf(0x23, 0x03, 0x41, 0x02, 0x6C, 0x0B), byteArrayOf(0x42)),
             ),
         )
-        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(globalInitMod, moduleIndex = 0) }
 
-        val elemInitMod = wasmModule(
-            1 to typeSection(funcType(emptyList(), emptyList())),
-            3 to funcSection(0),
-            4 to tableSection(listOf(0x70, 0x00, 0x01)),
-            6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B))),
-            9 to elementSection(listOf(0x00, 0x23, 0x00, 0x0B, 0x01, 0x00)),
-            10 to codeSection(codeBody(emptyList(), emptyList())),
-        )
-        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(elemInitMod, moduleIndex = 1) }
+        val ir = CoreWasmParser.parse(modBytes, moduleIndex = 0)
+        assertValidIrModule(ir, expectedModuleIndex = 0, context = "defined-immutable-globals")
 
-        val dataInitMod = wasmModule(
-            5 to memorySection(0x00 to 1),
-            6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B))),
-            11 to dataSection(activeData(0, listOf(0x23, 0x00, 0x0B), byteArrayOf(0x41))),
+        assertEquals(
+            listOf(
+                IrConstOp.GlobalGet(2, IrValType.I32),
+                IrConstOp.I32Const(3),
+                IrConstOp.I32Mul,
+                IrConstOp.I32Const(4),
+                IrConstOp.I32Sub,
+            ),
+            ir.definedGlobals[1].initExpr.ops,
         )
-        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(dataInitMod, moduleIndex = 2) }
+        assertEquals(
+            listOf(
+                IrConstOp.GlobalGet(5, IrValType.I64),
+                IrConstOp.I64Const(2L),
+                IrConstOp.I64Mul,
+                IrConstOp.I64Const(5L),
+                IrConstOp.I64Sub,
+            ),
+            ir.definedGlobals[4].initExpr.ops,
+        )
+        assertEquals(
+            listOf(IrConstOp.GlobalGet(7, IrValType.FUNCREF)),
+            ir.definedGlobals[6].initExpr.ops,
+        )
+        val activeElem = ir.elements[0] as IrElementSegment.Active
+        assertEquals(
+            listOf(IrConstOp.GlobalGet(3, IrValType.I32), IrConstOp.I32Const(1), IrConstOp.I32Add),
+            activeElem.offset.ops,
+        )
+        assertEquals(listOf(IrConstOp.GlobalGet(8, IrValType.FUNCREF)), activeElem.items.single().ops)
+        val passiveElem = ir.elements[1] as IrElementSegment.Passive
+        assertEquals(
+            listOf(
+                listOf(IrConstOp.GlobalGet(7, IrValType.FUNCREF)),
+                listOf(IrConstOp.GlobalGet(8, IrValType.FUNCREF)),
+            ),
+            passiveElem.items.map { it.ops },
+        )
+        val data0 = ir.dataSegments[0] as IrDataSegment.Active
+        assertEquals(
+            listOf(IrConstOp.GlobalGet(2, IrValType.I32), IrConstOp.GlobalGet(3, IrValType.I32), IrConstOp.I32Add),
+            data0.offset.ops,
+        )
+        val data1 = ir.dataSegments[1] as IrDataSegment.Active
+        assertEquals(1, data1.memoryIndex)
+        assertEquals(
+            listOf(IrConstOp.GlobalGet(3, IrValType.I32), IrConstOp.I32Const(2), IrConstOp.I32Mul),
+            data1.offset.ops,
+        )
+    }
+
+    @Test
+    fun `rejects self forward mutable and out-of-bounds defined globals in constant initializers`() {
+        val cases = listOf(
+            "self-reference in global init" to wasmModule(
+                6 to globalSection(globalDef(I32, mutable = false, listOf(0x23, 0x00, 0x0B))),
+            ),
+            "self-reference after imported global" to wasmModule(
+                2 to importSection(globalImport("env", "g0", I32, mutable = false)),
+                6 to globalSection(globalDef(I32, mutable = false, listOf(0x23, 0x01, 0x0B))),
+            ),
+            "forward reference in global init" to wasmModule(
+                6 to globalSection(
+                    globalDef(I32, mutable = false, listOf(0x23, 0x01, 0x0B)),
+                    globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B)),
+                ),
+            ),
+            "mutable defined global in global init" to wasmModule(
+                6 to globalSection(
+                    globalDef(I32, mutable = true, listOf(0x41, 0x00, 0x0B)),
+                    globalDef(I32, mutable = false, listOf(0x23, 0x00, 0x0B)),
+                ),
+            ),
+            "mutable defined global in elem offset" to wasmModule(
+                1 to typeSection(funcType(emptyList(), emptyList())),
+                3 to funcSection(0),
+                4 to tableSection(funcrefTable(1)),
+                6 to globalSection(globalDef(I32, mutable = true, listOf(0x41, 0x00, 0x0B))),
+                9 to elementSection(listOf(0x00, 0x23, 0x00, 0x0B, 0x01, 0x00)),
+                10 to codeSection(codeBody(emptyList(), emptyList())),
+            ),
+            "mutable defined global in elem item expression" to wasmModule(
+                4 to tableSection(funcrefTable(1)),
+                6 to globalSection(globalDef(FUNCREF, mutable = true, listOf(0xD0, 0x70, 0x0B))),
+                9 to elementSection(listOf(0x05, 0x70, 0x01, 0x23, 0x00, 0x0B)),
+            ),
+            "mutable defined global in data offset" to wasmModule(
+                5 to memorySection(0x00 to 1),
+                6 to globalSection(globalDef(I32, mutable = true, listOf(0x41, 0x00, 0x0B))),
+                11 to dataSection(activeData(0, listOf(0x23, 0x00, 0x0B), byteArrayOf(0x41))),
+            ),
+            "out-of-bounds global in elem offset" to wasmModule(
+                1 to typeSection(funcType(emptyList(), emptyList())),
+                3 to funcSection(0),
+                4 to tableSection(funcrefTable(1)),
+                6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B))),
+                9 to elementSection(listOf(0x00, 0x23, 0x01, 0x0B, 0x01, 0x00)),
+                10 to codeSection(codeBody(emptyList(), emptyList())),
+            ),
+            "out-of-bounds global in data offset" to wasmModule(
+                5 to memorySection(0x00 to 1),
+                6 to globalSection(globalDef(I32, mutable = false, listOf(0x41, 0x00, 0x0B))),
+                11 to dataSection(activeData(0, listOf(0x23, 0x01, 0x0B), byteArrayOf(0x41))),
+            ),
+            "type mismatch on defined global in data offset" to wasmModule(
+                5 to memorySection(0x00 to 1),
+                6 to globalSection(globalDef(I64, mutable = false, listOf(0x42, 0x00, 0x0B))),
+                11 to dataSection(activeData(0, listOf(0x23, 0x00, 0x0B), byteArrayOf(0x41))),
+            ),
+        )
+        for ((label, bytes) in cases) {
+            assertThrows<IllegalArgumentException>("Expected IllegalArgumentException for $label") {
+                CoreWasmParser.parse(bytes, moduleIndex = 0)
+            }
+        }
     }
 
     @Test

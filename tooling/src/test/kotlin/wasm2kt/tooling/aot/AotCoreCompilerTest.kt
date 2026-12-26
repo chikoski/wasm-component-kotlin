@@ -2694,4 +2694,175 @@ class AotCoreCompilerTest {
         assertEquals(0L or ((3_000_000_000L and 0xFFFF_FFFFL) shl 32), truncF64U.lo)
         assertEquals(0L, truncF64U.hi)
     }
+
+    @Test
+    fun `executes extended constant expressions referencing module-defined immutable globals across chunks, elem, and data`() {
+        val V128 = 0x7B
+        val EXTERNREF = 0x6F
+        fun externrefTable(min: Int): List<Int> = listOf(EXTERNREF, 0x00) + uleb(min)
+        fun f64LeBytes(rawBits: Long): List<Int> =
+            (0 until 8).map { i -> ((rawBits ushr (i * 8)) and 0xFFL).toInt() }
+        fun v128ConstBytes(lo: Long, hi: Long): List<Int> =
+            listOf(0xFD, 0x0C) +
+                (0 until 8).map { ((lo ushr (it * 8)) and 0xFFL).toInt() } +
+                (0 until 8).map { ((hi ushr (it * 8)) and 0xFFL).toInt() }
+
+        val v128Lo = 0x1122334455667788L
+        val v128Hi = -0x66554433221100FFL
+
+        // Imported globals:
+        //   0: const i32 (base = 7)
+        //   1: const externref (hostRef)
+        // Defined globals:
+        //   2: const i32 = g0 + 3 = 10
+        //   3: const i32 = g2 * 4 - 2 = 38
+        //   4: mut i32 (exported -> sharedGlobals) = g3 + g2 = 48
+        //   5: const i64 = 1_000_000_000_000L
+        //   6: const i64 = g5 * 3 - 500L
+        //   7: const f32 = 3.25f
+        //   8: const f32 = g7
+        //   9: const f64 = -12.5
+        //  10: const f64 = g9
+        //  11: const v128 = (v128Lo, v128Hi)
+        //  12: const v128 = g11
+        //  13: mut v128 (exported -> boxed V128Global) = g12
+        //  14: const funcref = ref.func 0
+        //  15: const funcref = g14
+        //  16: const externref = g1
+        //  17: const externref = g16
+        //  18..97: 80 chained const i32 globals crossing the 80-global chunk boundary (initGlobals_0 -> initGlobals_1):
+        //     g18 = g2 + 1 (= 11), g19 = g18 + 1 (= 12), ..., g96 = g95 + 1 (= 89)
+        //     g97 = g2 + g96 (= 99) -> references g2 (chunk 0) and g96 (chunk 1)
+        val definedGlobals = mutableListOf<List<Int>>(
+            globalDef(I32, false, listOf(0x23, 0x00, 0x41, 0x03, 0x6A, 0x0B)),
+            globalDef(I32, false, listOf(0x23, 0x02, 0x41, 0x04, 0x6C, 0x41, 0x02, 0x6B, 0x0B)),
+            globalDef(I32, true, listOf(0x23, 0x03, 0x23, 0x02, 0x6A, 0x0B)),
+            globalDef(I64, false, listOf(0x42) + sleb(1_000_000_000_000L) + listOf(0x0B)),
+            globalDef(I64, false, listOf(0x23, 0x05, 0x42, 0x03, 0x7E, 0x42) + sleb(500L) + listOf(0x7D, 0x0B)),
+            globalDef(F32, false, listOf(0x43) + f32LeBytes(java.lang.Float.floatToRawIntBits(3.25f)) + listOf(0x0B)),
+            globalDef(F32, false, listOf(0x23, 0x07, 0x0B)),
+            globalDef(F64, false, listOf(0x44) + f64LeBytes(java.lang.Double.doubleToRawLongBits(-12.5)) + listOf(0x0B)),
+            globalDef(F64, false, listOf(0x23, 0x09, 0x0B)),
+            globalDef(V128, false, v128ConstBytes(v128Lo, v128Hi) + listOf(0x0B)),
+            globalDef(V128, false, listOf(0x23, 0x0B, 0x0B)),
+            globalDef(V128, true, listOf(0x23, 0x0C, 0x0B)),
+            globalDef(FUNCREF, false, listOf(0xD2, 0x00, 0x0B)),
+            globalDef(FUNCREF, false, listOf(0x23, 0x0E, 0x0B)),
+            globalDef(EXTERNREF, false, listOf(0x23, 0x01, 0x0B)),
+            globalDef(EXTERNREF, false, listOf(0x23, 0x10, 0x0B)),
+        )
+        // g18 = g2 + 1; g19..g96 = prev + 1
+        definedGlobals += globalDef(I32, false, listOf(0x23, 0x02, 0x41, 0x01, 0x6A, 0x0B))
+        for (gIdx in 19..96) {
+            definedGlobals += globalDef(I32, false, listOf(0x23) + uleb(gIdx - 1) + listOf(0x41, 0x01, 0x6A, 0x0B))
+        }
+        // g97 = g2 + g96 (= 10 + 89 = 99)
+        definedGlobals += globalDef(I32, false, listOf(0x23, 0x02, 0x23) + uleb(96) + listOf(0x6A, 0x0B))
+
+        val mod = wasmModule(
+            1 to typeSection(
+                funcType(emptyList(), listOf(I32)),       // 0: () -> i32
+                funcType(listOf(I32), listOf(I32)),       // 1: (i32) -> i32
+                funcType(emptyList(), listOf(I64)),       // 2: () -> i64
+                funcType(emptyList(), listOf(F32)),       // 3: () -> f32
+                funcType(emptyList(), listOf(F64)),       // 4: () -> f64
+                funcType(emptyList(), listOf(V128)),      // 5: () -> v128
+                funcType(listOf(I32), listOf(EXTERNREF)), // 6: (i32) -> externref
+                funcType(emptyList(), emptyList()),       // 7: () -> ()
+            ),
+            2 to importSection(
+                globalImport("env", "base", I32, mutable = false),
+                globalImport("env", "hostRef", EXTERNREF, mutable = false),
+            ),
+            3 to funcSection(0, 1, 2, 3, 4, 5, 6, 7, 0, 0),
+            4 to tableSection(funcrefTable(16), externrefTable(8)),
+            5 to memorySection(0x00 to 1, 0x00 to 1),
+            6 to globalSection(*definedGlobals.toTypedArray()),
+            7 to exportSection(
+                "callTable0" to (0x00 to 1),
+                "getG6" to (0x00 to 2),
+                "getG8" to (0x00 to 3),
+                "getG10" to (0x00 to 4),
+                "getG13" to (0x00 to 5),
+                "getExtSlot" to (0x00 to 6),
+                "applyPassiveElem" to (0x00 to 7),
+                "getG4" to (0x00 to 8),
+                "getG97" to (0x00 to 9),
+                "g4" to (0x03 to 4),
+                "g13" to (0x03 to 13),
+                "m0" to (0x02 to 0),
+                "m1" to (0x02 to 1),
+            ),
+            9 to elementSection(
+                // elem 0: active table 0 (flags=4 exprs), offset = g2 - 8 (= 2), item = [global.get 15]
+                listOf(0x04, 0x23, 0x02, 0x41, 0x08, 0x6B, 0x0B, 0x01, 0x23, 0x0F, 0x0B),
+                // elem 1: active table 1 (flags=6 table=1 reftype=externref exprs), offset = g2 - 9 (= 1), item = [global.get 17]
+                listOf(0x06, 0x01, 0x23, 0x02, 0x41, 0x09, 0x6B, 0x0B, EXTERNREF, 0x01, 0x23, 0x11, 0x0B),
+                // elem 2: passive funcref (flags=5), item = [global.get 15]
+                listOf(0x05, FUNCREF, 0x01, 0x23, 0x0F, 0x0B),
+            ),
+            10 to codeSection(
+                // 0: targetFn() -> 777
+                codeBody(emptyList(), listOf(0x41) + sleb(777L)),
+                // 1: callTable0(slot) -> call_indirect type 0 table 0
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x11, 0x00, 0x00)),
+                // 2: getG6() -> global.get 6
+                codeBody(emptyList(), listOf(0x23, 0x06)),
+                // 3: getG8() -> global.get 8
+                codeBody(emptyList(), listOf(0x23, 0x08)),
+                // 4: getG10() -> global.get 10
+                codeBody(emptyList(), listOf(0x23, 0x0A)),
+                // 5: getG13() -> global.get 13
+                codeBody(emptyList(), listOf(0x23, 0x0D)),
+                // 6: getExtSlot(slot) -> table.get 1
+                codeBody(emptyList(), listOf(0x20, 0x00, 0x25, 0x01)),
+                // 7: applyPassiveElem() -> table.init elem=2 table=0 (dst=5, src=0, len=1)
+                codeBody(emptyList(), listOf(0x41, 0x05, 0x41, 0x00, 0x41, 0x01, 0xFC, 0x0C, 0x02, 0x00)),
+                // 8: getG4() -> global.get 4
+                codeBody(emptyList(), listOf(0x23, 0x04)),
+                // 9: getG97() -> global.get 97
+                codeBody(emptyList(), listOf(0x23) + uleb(97)),
+            ),
+            11 to dataSection(
+                // data 0: active mem 0, offset = g3 + 2 (= 40), bytes = "hello-g3"
+                activeData(0, listOf(0x23, 0x03, 0x41, 0x02, 0x6A, 0x0B), "hello-g3".encodeToByteArray()),
+                // data 1: active mem 1, offset = g97 (= 99, from initGlobals_1 chunk!), bytes = "chunk1"
+                activeData(1, listOf(0x23) + uleb(97) + listOf(0x0B), "chunk1".encodeToByteArray()),
+            ),
+        )
+
+        val ir = CoreWasmParser.parse(mod, moduleIndex = 0)
+        val compiled = AotCoreCompiler.compile(
+            ir,
+            "wasm2kt.test.extconst.globals",
+            "CoreExtConst",
+            options = AotCompileOptions(verifyClasses = true),
+        )
+        AotCoreCompiler.verifyAll(compiled)
+
+        val loader = CompiledModuleLoader(compiled)
+        val hostSentinel = Any()
+        val inst = loader.instantiate(7, hostSentinel)
+
+        assertEquals(48, loader.invoke(inst, "getG4"))
+        assertEquals(1_000_000_000_000L * 3L - 500L, loader.invoke(inst, "getG6"))
+        assertEquals(3.25f, loader.invoke(inst, "getG8"))
+        assertEquals(-12.5, loader.invoke(inst, "getG10"))
+        assertEquals(wasm2kt.runtime.aot.V128Result(v128Lo, v128Hi), loader.invoke(inst, "getG13"))
+        assertEquals(99, loader.invoke(inst, "getG97"))
+
+        // Active elem 0 at slot 2 and passive elem 2 applied at slot 5 both resolved through g14 -> g15
+        assertEquals(777, loader.invoke(inst, "callTable0", 2))
+        loader.invoke(inst, "applyPassiveElem")
+        assertEquals(777, loader.invoke(inst, "callTable0", 5))
+
+        // Active elem 1 on externref table 1 at slot 1 resolved through imported g1 -> g16 -> g17
+        assertSame(hostSentinel, loader.invoke(inst, "getExtSlot", 1))
+
+        // Active data 0 (mem 0, offset 40) and active data 1 (mem 1, offset 99 from chunk 1 global)
+        val m0 = loader.exportedMemory(inst, "m0")
+        val m1 = loader.exportedMemory(inst, "m1")
+        assertEquals("hello-g3", m0.readBytes(40, 8).decodeToString())
+        assertEquals("chunk1", m1.readBytes(99, 6).decodeToString())
+    }
 }

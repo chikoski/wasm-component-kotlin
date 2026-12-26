@@ -330,17 +330,26 @@ private class ModuleBinaryParser(
         val c = sectionCursor(range)
         val count = readVectorCount(c, "global section")
         val out = ArrayList<IrGlobal>(count)
+        // WebAssembly 3.0 allows constant initializers in the global section to reference
+        // imported immutable globals as well as previously defined immutable globals in the same
+        // module. Preserve exact global indices by appending every defined global's type after
+        // validating its own initializer; parseConstExpr rejects mutable entries and out-of-bounds
+        // (self/forward) indices.
+        val visibleGlobals = ArrayList<IrGlobalType>(importedGlobalTypes.size + count)
+        visibleGlobals.addAll(importedGlobalTypes)
         for (i in 0 until count) {
             val globalIdx = importedGlobalTypes.size + i
             val valType = readValType(c, null, "global[$globalIdx]")
             val mut = readMutability(c, "global[$globalIdx]")
-            val initExpr = parseConstExpr(c, valType, "global[$globalIdx].init", importedGlobalTypes)
+            val initExpr = parseConstExpr(c, valType, "global[$globalIdx].init", visibleGlobals)
+            val globalType = IrGlobalType(valType, mut)
             out += IrGlobal(
                 index = globalIdx,
-                type = IrGlobalType(valType, mut),
+                type = globalType,
                 initExpr = initExpr,
                 debugName = names?.globalNames?.get(globalIdx)?.takeIf { it.isNotEmpty() },
             )
+            visibleGlobals += globalType
         }
         requireSectionConsumed(c, "global")
         return out
@@ -434,7 +443,7 @@ private class ModuleBinaryParser(
             val offsetExpr: IrConstExpr?
             if (!isPassiveOrDeclarative) {
                 tableIndex = if (hasExplicitTableOrDeclarative) c.readUleb32() else 0
-                offsetExpr = parseConstExpr(c, IrValType.I32, "elem[$i].offset", importedGlobalTypes)
+                offsetExpr = parseConstExpr(c, IrValType.I32, "elem[$i].offset", allGlobalTypes)
             } else {
                 tableIndex = -1
                 offsetExpr = null
@@ -467,7 +476,7 @@ private class ModuleBinaryParser(
                 }
             } else {
                 for (itemIdx in 0 until itemCount) {
-                    items += parseConstExpr(c, elemType, "elem[$i].item[$itemIdx]", importedGlobalTypes)
+                    items += parseConstExpr(c, elemType, "elem[$i].item[$itemIdx]", allGlobalTypes)
                 }
             }
 
@@ -527,7 +536,7 @@ private class ModuleBinaryParser(
                             "Active data segment $i references out-of-bounds memory $memIndex in core module $moduleIndex",
                         )
                     }
-                    val offset = parseConstExpr(c, IrValType.I32, "data[$i].offset", importedGlobalTypes)
+                    val offset = parseConstExpr(c, IrValType.I32, "data[$i].offset", allGlobalTypes)
                     val len = c.readUleb32()
                     val data = c.readBytes(len)
                     out += IrDataSegment.Active(index = i, memoryIndex = memIndex, offset = offset, bytes = data)
