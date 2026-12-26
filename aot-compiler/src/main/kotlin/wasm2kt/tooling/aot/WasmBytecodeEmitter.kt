@@ -2808,15 +2808,19 @@ internal object WasmBytecodeEmitter {
                 SimdUnaryOp.F64X2_NEG -> emitSimdMaskBothHalves(Opcodes.LXOR, Long.MIN_VALUE)
                 SimdUnaryOp.F64X2_SQRT -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsSqrt")
 
-                SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_S -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF32x2S")
-                SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_U -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF32x2U")
+                SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_S,
+                SimdUnaryOp.I32X4_RELAXED_TRUNC_F32X4_S -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF32x2S")
+                SimdUnaryOp.I32X4_TRUNC_SAT_F32X4_U,
+                SimdUnaryOp.I32X4_RELAXED_TRUNC_F32X4_U -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF32x2U")
                 SimdUnaryOp.F32X4_CONVERT_I32X4_S -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2ConvertI32x2S")
                 SimdUnaryOp.F32X4_CONVERT_I32X4_U -> emitSimdUnaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2ConvertI32x2U")
-                SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_S_ZERO -> {
+                SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_S_ZERO,
+                SimdUnaryOp.I32X4_RELAXED_TRUNC_F64X2_S_ZERO -> {
                     insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF64x2S", "(JJ)J", false))
                     insns.add(InsnNode(Opcodes.LCONST_0))
                 }
-                SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_U_ZERO -> {
+                SimdUnaryOp.I32X4_TRUNC_SAT_F64X2_U_ZERO,
+                SimdUnaryOp.I32X4_RELAXED_TRUNC_F64X2_U_ZERO -> {
                     insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.SIMD_FLOAT_OPS_INTERNAL, "i32x2TruncSatF64x2U", "(JJ)J", false))
                     insns.add(InsnNode(Opcodes.LCONST_0))
                 }
@@ -2894,7 +2898,8 @@ internal object WasmBytecodeEmitter {
 
         private fun emitSimdBinary(op: SimdBinaryOp) {
             when (op) {
-                SimdBinaryOp.I8X16_SWIZZLE -> withScratchScope {
+                SimdBinaryOp.I8X16_SWIZZLE,
+                SimdBinaryOp.I8X16_RELAXED_SWIZZLE -> withScratchScope {
                     val bSlot = allocSingleScratch(IrValType.V128)
                     val aSlot = allocSingleScratch(IrValType.V128)
                     AotNames.emitStoreLocal(insns, IrValType.V128, bSlot)
@@ -2980,7 +2985,9 @@ internal object WasmBytecodeEmitter {
                 SimdBinaryOp.I16X8_LE_U -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4LeU")
                 SimdBinaryOp.I16X8_GE_S -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4GeS")
                 SimdBinaryOp.I16X8_GE_U -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4GeU")
-                SimdBinaryOp.I16X8_Q15MULR_SAT_S -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4Q15mulrSatS")
+                SimdBinaryOp.I16X8_Q15MULR_SAT_S,
+                SimdBinaryOp.I16X8_RELAXED_Q15MULR_S -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4Q15mulrSatS")
+                SimdBinaryOp.I16X8_RELAXED_DOT_I8X16_I7X16_S -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4RelaxedDotI8x8I7x8S")
                 SimdBinaryOp.I16X8_ADD -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4Add")
                 SimdBinaryOp.I16X8_ADD_SAT_S -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4AddSatS")
                 SimdBinaryOp.I16X8_ADD_SAT_U -> emitSimdBinaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i16x4AddSatU")
@@ -3033,8 +3040,10 @@ internal object WasmBytecodeEmitter {
                 SimdBinaryOp.F32X4_SUB -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Sub")
                 SimdBinaryOp.F32X4_MUL -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Mul")
                 SimdBinaryOp.F32X4_DIV -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Div")
-                SimdBinaryOp.F32X4_MIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Min")
-                SimdBinaryOp.F32X4_MAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Max")
+                SimdBinaryOp.F32X4_MIN,
+                SimdBinaryOp.F32X4_RELAXED_MIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Min")
+                SimdBinaryOp.F32X4_MAX,
+                SimdBinaryOp.F32X4_RELAXED_MAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Max")
                 SimdBinaryOp.F32X4_PMIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Pmin")
                 SimdBinaryOp.F32X4_PMAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f32x2Pmax")
 
@@ -3049,8 +3058,10 @@ internal object WasmBytecodeEmitter {
                 SimdBinaryOp.F64X2_SUB -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsSub")
                 SimdBinaryOp.F64X2_MUL -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsMul")
                 SimdBinaryOp.F64X2_DIV -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsDiv")
-                SimdBinaryOp.F64X2_MIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsMin")
-                SimdBinaryOp.F64X2_MAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsMax")
+                SimdBinaryOp.F64X2_MIN,
+                SimdBinaryOp.F64X2_RELAXED_MIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsMin")
+                SimdBinaryOp.F64X2_MAX,
+                SimdBinaryOp.F64X2_RELAXED_MAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsMax")
                 SimdBinaryOp.F64X2_PMIN -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsPmin")
                 SimdBinaryOp.F64X2_PMAX -> emitSimdBinaryHalf(AotNames.SIMD_FLOAT_OPS_INTERNAL, "f64BitsPmax")
             }
@@ -3225,7 +3236,11 @@ internal object WasmBytecodeEmitter {
 
         private fun emitSimdTernary(op: SimdTernaryOp) = withScratchScope {
             when (op) {
-                SimdTernaryOp.V128_BITSELECT -> {
+                SimdTernaryOp.V128_BITSELECT,
+                SimdTernaryOp.I8X16_RELAXED_LANESELECT,
+                SimdTernaryOp.I16X8_RELAXED_LANESELECT,
+                SimdTernaryOp.I32X4_RELAXED_LANESELECT,
+                SimdTernaryOp.I64X2_RELAXED_LANESELECT -> {
                     // Stack: [v1Lo, v1Hi, v2Lo, v2Hi, cLo, cHi] -> (v1 & c) | (v2 & ~c) == v2 ^ ((v1 ^ v2) & c)
                     val cSlot = allocSingleScratch(IrValType.V128)
                     val v2Slot = allocSingleScratch(IrValType.V128)
@@ -3249,7 +3264,30 @@ internal object WasmBytecodeEmitter {
                     insns.add(VarInsnNode(Opcodes.LLOAD, v2Slot + 2))
                     insns.add(InsnNode(Opcodes.LXOR))
                 }
+                SimdTernaryOp.F32X4_RELAXED_MADD -> emitSimdTernaryHalf(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL, "f32x2RelaxedMadd")
+                SimdTernaryOp.F32X4_RELAXED_NMADD -> emitSimdTernaryHalf(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL, "f32x2RelaxedNmadd")
+                SimdTernaryOp.F64X2_RELAXED_MADD -> emitSimdTernaryHalf(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL, "f64BitsRelaxedMadd")
+                SimdTernaryOp.F64X2_RELAXED_NMADD -> emitSimdTernaryHalf(AotNames.RELAXED_SIMD_FMA_OPS_INTERNAL, "f64BitsRelaxedNmadd")
+                SimdTernaryOp.I32X4_RELAXED_DOT_I8X16_I7X16_ADD_S -> emitSimdTernaryHalf(AotNames.SIMD_INT_OPS_INTERNAL, "i32x2RelaxedDotI8x8I7x8AddS")
             }
+        }
+
+        private fun emitSimdTernaryHalf(owner: String, helperName: String) = withScratchScope {
+            val cSlot = allocSingleScratch(IrValType.V128)
+            val bSlot = allocSingleScratch(IrValType.V128)
+            val aHiSlot = allocSingleScratch(IrValType.I64)
+            AotNames.emitStoreLocal(insns, IrValType.V128, cSlot)
+            AotNames.emitStoreLocal(insns, IrValType.V128, bSlot)
+            insns.add(VarInsnNode(Opcodes.LSTORE, aHiSlot))
+            // Stack: [aLo] -> helper(aLo, bLo, cLo)
+            insns.add(VarInsnNode(Opcodes.LLOAD, bSlot))
+            insns.add(VarInsnNode(Opcodes.LLOAD, cSlot))
+            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, owner, helperName, "(JJJ)J", false))
+            // helper(aHi, bHi, cHi)
+            insns.add(VarInsnNode(Opcodes.LLOAD, aHiSlot))
+            insns.add(VarInsnNode(Opcodes.LLOAD, bSlot + 2))
+            insns.add(VarInsnNode(Opcodes.LLOAD, cSlot + 2))
+            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, owner, helperName, "(JJJ)J", false))
         }
     }
 

@@ -68,6 +68,8 @@ During the `:tooling` build, `decomposer/dist/` is AOT-compiled with `:aot-compi
 
 For user components, `CoreWasmParser` converts Core Wasm modules to typed IR, and `AotCoreCompiler` / `IrMethodSplitter` emit `CoreNInstance` JVM bytecode and static `.data` segment files directly. Runtime execution requires no `plan.json`, `.meta`, Chicory, or reflection.
 
+All 236 Core Wasm 2.0 Fixed-Width SIMD128 instructions and all 20 Core Wasm 3.0 Relaxed SIMD instructions compile using the 2-`long` representation defined in [ADR-0029](../../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) (Japanese). Complex lane operations are factored into stateless top-level helpers in `:runtime-aot` to preserve Android API 26 compatibility and R8 tree-shaking, while the 4 `Math.fma`-backed Relaxed SIMD FMA instructions are isolated in `:runtime-aot-relaxed-simd` with per-variant Android `minSdk` 33+ build-time verification per [ADR-0028](../../adr/0028-relaxed-simd-android-api-33-requirement.md) (Japanese).
+
 ## 5. Runtime Execution Paths
 
 ### Synchronous Components

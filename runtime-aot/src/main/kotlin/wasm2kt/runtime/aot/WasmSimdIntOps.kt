@@ -810,3 +810,41 @@ fun i64LeSMask(a: Long, b: Long): Long = if (a <= b) -1L else 0L
 
 @InternalWasm2KtApi
 fun i64GeSMask(a: Long, b: Long): Long = if (a >= b) -1L else 0L
+
+// ---------------------------------------------------------------- Relaxed SIMD integer dot (API 26)
+
+/**
+ * Half-vector `i16x8.relaxed_dot_i8x16_i7x16_s`: interprets both operands as signed `i8` lanes
+ * and performs 16-bit wrapping pairwise multiply-add (deterministic profile compliant).
+ */
+@InternalWasm2KtApi
+fun i16x4RelaxedDotI8x8I7x8S(a: Long, b: Long): Long {
+    var res = 0L
+    var shift = 0
+    while (shift < 64) {
+        val p0 = (a ushr shift).toByte().toInt() * (b ushr shift).toByte().toInt()
+        val p1 = (a ushr (shift + 8)).toByte().toInt() * (b ushr (shift + 8)).toByte().toInt()
+        res = res or (((p0 + p1).toLong() and 0xFFFFL) shl shift)
+        shift += 16
+    }
+    return res
+}
+
+/**
+ * Half-vector `i32x4.relaxed_dot_i8x16_i7x16_add_s`: interprets `a` and `b` as signed `i8` lanes,
+ * accumulates 4-way products into each 32-bit lane of `c` with 32-bit wrapping arithmetic.
+ */
+@InternalWasm2KtApi
+fun i32x2RelaxedDotI8x8I7x8AddS(a: Long, b: Long, c: Long): Long {
+    val d0 = c.toInt() +
+        a.toByte().toInt() * b.toByte().toInt() +
+        (a ushr 8).toByte().toInt() * (b ushr 8).toByte().toInt() +
+        (a ushr 16).toByte().toInt() * (b ushr 16).toByte().toInt() +
+        (a ushr 24).toByte().toInt() * (b ushr 24).toByte().toInt()
+    val d1 = (c ushr 32).toInt() +
+        (a ushr 32).toByte().toInt() * (b ushr 32).toByte().toInt() +
+        (a ushr 40).toByte().toInt() * (b ushr 40).toByte().toInt() +
+        (a ushr 48).toByte().toInt() * (b ushr 48).toByte().toInt() +
+        (a ushr 56).toByte().toInt() * (b ushr 56).toByte().toInt()
+    return packI32x2(d0, d1)
+}

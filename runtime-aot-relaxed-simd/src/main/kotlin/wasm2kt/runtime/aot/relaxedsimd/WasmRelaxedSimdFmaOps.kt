@@ -35,3 +35,65 @@ fun f64RelaxedMadd(a: Double, b: Double, c: Double): Double = Math.fma(a, b, c)
  */
 @InternalWasm2KtApi
 fun f64RelaxedNmadd(a: Double, b: Double, c: Double): Double = Math.fma(-a, b, c)
+
+/** Half-vector (`f32x2` packed in `Long`) `f32x4.relaxed_madd` with canonical qNaN output. */
+@InternalWasm2KtApi
+fun f32x2RelaxedMadd(a: Long, b: Long, c: Long): Long {
+    val r0 = java.lang.Float.floatToIntBits(
+        Math.fma(
+            java.lang.Float.intBitsToFloat(a.toInt()),
+            java.lang.Float.intBitsToFloat(b.toInt()),
+            java.lang.Float.intBitsToFloat(c.toInt()),
+        ),
+    )
+    val r1 = java.lang.Float.floatToIntBits(
+        Math.fma(
+            java.lang.Float.intBitsToFloat((a ushr 32).toInt()),
+            java.lang.Float.intBitsToFloat((b ushr 32).toInt()),
+            java.lang.Float.intBitsToFloat((c ushr 32).toInt()),
+        ),
+    )
+    return (r0.toLong() and 0xFFFF_FFFFL) or (r1.toLong() shl 32)
+}
+
+/** Half-vector (`f32x2` packed in `Long`) `f32x4.relaxed_nmadd` with canonical qNaN output. */
+@InternalWasm2KtApi
+fun f32x2RelaxedNmadd(a: Long, b: Long, c: Long): Long {
+    val r0 = java.lang.Float.floatToIntBits(
+        Math.fma(
+            -java.lang.Float.intBitsToFloat(a.toInt()),
+            java.lang.Float.intBitsToFloat(b.toInt()),
+            java.lang.Float.intBitsToFloat(c.toInt()),
+        ),
+    )
+    val r1 = java.lang.Float.floatToIntBits(
+        Math.fma(
+            -java.lang.Float.intBitsToFloat((a ushr 32).toInt()),
+            java.lang.Float.intBitsToFloat((b ushr 32).toInt()),
+            java.lang.Float.intBitsToFloat((c ushr 32).toInt()),
+        ),
+    )
+    return (r0.toLong() and 0xFFFF_FFFFL) or (r1.toLong() shl 32)
+}
+
+/** Half-vector (raw `f64` bits) `f64x2.relaxed_madd` with canonical qNaN output. */
+@InternalWasm2KtApi
+fun f64BitsRelaxedMadd(a: Long, b: Long, c: Long): Long =
+    java.lang.Double.doubleToLongBits(
+        Math.fma(
+            java.lang.Double.longBitsToDouble(a),
+            java.lang.Double.longBitsToDouble(b),
+            java.lang.Double.longBitsToDouble(c),
+        ),
+    )
+
+/** Half-vector (raw `f64` bits) `f64x2.relaxed_nmadd` with canonical qNaN output. */
+@InternalWasm2KtApi
+fun f64BitsRelaxedNmadd(a: Long, b: Long, c: Long): Long =
+    java.lang.Double.doubleToLongBits(
+        Math.fma(
+            -java.lang.Double.longBitsToDouble(a),
+            java.lang.Double.longBitsToDouble(b),
+            java.lang.Double.longBitsToDouble(c),
+        ),
+    )

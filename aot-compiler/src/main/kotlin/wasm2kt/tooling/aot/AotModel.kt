@@ -160,6 +160,7 @@ object AotNames {
     const val SIMD_INT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdIntOps"
     const val SIMD_FLOAT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdFloatOps"
     const val SIMD_SHUFFLE_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdShuffleOps"
+    const val RELAXED_SIMD_FMA_OPS_INTERNAL = "$RUNTIME_PACKAGE/relaxedsimd/WasmRelaxedSimdFmaOps"
 
     const val MAX_DIRECT_JVM_PARAM_SLOTS = 240
 

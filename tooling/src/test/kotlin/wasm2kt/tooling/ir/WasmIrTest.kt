@@ -440,23 +440,23 @@ class WasmIrTest {
 
     @Test
     fun `reports structured UnsupportedWasmFeatureException for unsupported proposals`() {
-        // 1. Unimplemented Relaxed SIMD instruction (f32x4.relaxed_madd = 0xFD 0x105) inside
+        // 1. Unimplemented threads instruction (atomic.fence = 0xFE 0x03) inside
         // imported=1 + body=0 => functionIndex = 1, moduleIndex = 3
-        val simdMod = wasmModule(
+        val threadsMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             2 to importSection(funcImport("env", "imp", 0)),
             3 to funcSection(0),
             10 to codeSection(
-                codeBody(emptyList(), listOf(0xFD, 0x85, 0x02)),
+                codeBody(emptyList(), listOf(0xFE, 0x03)),
             ),
         )
-        val simdErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(simdMod, moduleIndex = 3) }
-        assertEquals("relaxed-simd", simdErr.feature)
-        assertEquals(3, simdErr.moduleIndex)
-        assertEquals(1, simdErr.functionIndex)
-        assertEquals("RELAXED_SIMD_0X105", simdErr.instructionName)
-        assertTrue("core module 3" in simdErr.message!!)
-        assertTrue("function 1" in simdErr.message!!)
+        val threadsErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(threadsMod, moduleIndex = 3) }
+        assertEquals("threads", threadsErr.feature)
+        assertEquals(3, threadsErr.moduleIndex)
+        assertEquals(1, threadsErr.functionIndex)
+        assertEquals("ATOMIC_FENCE", threadsErr.instructionName)
+        assertTrue("core module 3" in threadsErr.message!!)
+        assertTrue("function 1" in threadsErr.message!!)
 
         // 2. SIMD128 v128 param type is supported in Phase 1 and uses canonical type code 'X'
         val simdTypeMod = wasmModule(
@@ -870,28 +870,30 @@ class WasmIrTest {
     }
 
     @Test
-    fun `CoreWasmParser distinguishes Relaxed SIMD from unassigned 0xFD sub-opcodes and checks memarg alignment`() {
-        // 1. Relaxed SIMD 0xFD 0x105 (f32x4.relaxed_madd: ULEB128 0x85 0x02) -> UnsupportedWasmFeatureException("relaxed-simd")
+    fun `CoreWasmParser decodes Relaxed SIMD, rejects unassigned 0xFD sub-opcodes, and checks memarg alignment`() {
+        val V128 = 0x7B
+        // 1. Relaxed SIMD 0xFD 0x105 (f32x4.relaxed_madd: ULEB128 0x85 0x02) decodes cleanly
         val relaxedMod = wasmModule(
-            1 to typeSection(funcType(emptyList(), emptyList())),
+            1 to typeSection(funcType(listOf(V128, V128, V128), listOf(V128))),
             3 to funcSection(0),
-            10 to codeSection(codeBody(emptyList(), listOf(0xFD, 0x85, 0x02))),
+            10 to codeSection(codeBody(emptyList(), listOf(0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFD, 0x85, 0x02))),
         )
-        val relaxedErr = assertThrows<UnsupportedWasmFeatureException> {
-            CoreWasmParser.parse(relaxedMod, moduleIndex = 4)
-        }
-        assertEquals("relaxed-simd", relaxedErr.feature)
-        assertEquals(4, relaxedErr.moduleIndex)
-        assertEquals(0, relaxedErr.functionIndex)
+        val relaxedIr = CoreWasmParser.parse(relaxedMod, moduleIndex = 4)
+        assertEquals(
+            WasmOp.SimdTernary(SimdTernaryOp.F32X4_RELAXED_MADD),
+            relaxedIr.definedFunctions[0].instructions[3].op,
+        )
 
-        // 2. Unassigned 0xFD sub-opcode 154 (0x9A -> ULEB128 0x9A 0x01) -> malformed IllegalArgumentException
-        val unassignedSimdMod = wasmModule(
-            1 to typeSection(funcType(emptyList(), emptyList())),
-            3 to funcSection(0),
-            10 to codeSection(codeBody(emptyList(), listOf(0xFD, 0x9A, 0x01))),
-        )
-        assertThrows<IllegalArgumentException> {
-            CoreWasmParser.parse(unassignedSimdMod, moduleIndex = 5)
+        // 2. Unassigned 0xFD sub-opcodes 154 (0x9A -> ULEB128 0x9A 0x01) and 276 (0x114 -> ULEB128 0x94 0x02) -> malformed
+        for (badSubOp in listOf(listOf(0xFD, 0x9A, 0x01), listOf(0xFD, 0x94, 0x02))) {
+            val unassignedSimdMod = wasmModule(
+                1 to typeSection(funcType(emptyList(), emptyList())),
+                3 to funcSection(0),
+                10 to codeSection(codeBody(emptyList(), badSubOp)),
+            )
+            assertThrows<IllegalArgumentException> {
+                CoreWasmParser.parse(unassignedSimdMod, moduleIndex = 5)
+            }
         }
 
         // 3. memarg alignment larger than natural (i32.load max align = 2; align = 3 must fail)
@@ -960,10 +962,10 @@ class WasmIrTest {
 
         for (subOp in 0x100..0x113) {
             val bytes = moduleWithSimdSubOp(subOp)
-            val err = assertThrows<UnsupportedWasmFeatureException>("Relaxed SIMD 0xFD $subOp must report relaxed-simd") {
+            // All 20 Relaxed SIMD opcodes are decoded by CoreWasmParser (and fail stack validation on the bare opcode).
+            assertThrows<IllegalArgumentException>("Relaxed SIMD 0xFD $subOp without operands must fail validation") {
                 CoreWasmParser.parse(bytes, moduleIndex = 0)
             }
-            assertEquals("relaxed-simd", err.feature)
             val scanned = CoreWasmFeatureScanner.scanCoreModule(bytes)
             assertTrue(scanned.usesSimd128)
             assertTrue(scanned.usesRelaxedSimd, "Scanner must detect Relaxed SIMD for 0xFD $subOp")

@@ -82,6 +82,12 @@ pub fn create_engine() -> Result<Engine> {
     let mut config = Config::new();
     config.wasm_component_model(true);
     config.wasm_component_model_map(true);
+    // Keep Relaxed SIMD execution deterministic across host CPUs (Issue #345).
+    // Note: Wasmtime's deterministic profile uses double-rounded `a * b + c` for
+    // `relaxed_madd`/`relaxed_nmadd`, whereas `wasm2kt`'s AOT runtime uses single-rounding
+    // `Math.fma` (ADR-0028). Future Relaxed SIMD oracle scenarios must therefore use inputs
+    // whose FMA and unfused multiply-add results coincide (avoiding double-rounding boundary cases).
+    config.relaxed_simd_deterministic(true);
     Engine::new(&config)
 }
 

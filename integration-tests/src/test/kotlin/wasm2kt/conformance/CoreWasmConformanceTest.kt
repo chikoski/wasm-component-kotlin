@@ -51,8 +51,8 @@ import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 
 /**
- * Core WebAssembly 2.0 specification reference test runner (`conformance/core-wasm/spec`, including
- * `simd/`).
+ * Core WebAssembly 2.0 + Relaxed SIMD specification reference test runner
+ * (`conformance/core-wasm/spec`, including `simd/` and `relaxed-simd/`).
  *
  * Each `.wast` file is lowered via `wasm-tools json-from-wast`; every binary module is lowered
  * through [CoreWasmParser], compiled to JVM bytecode with [AotCoreCompiler], verified with
@@ -913,6 +913,10 @@ class CoreWasmConformanceTest {
 
         private fun matchesValue(expected: JsonObject, actual: Any?): Boolean {
             val type = expected.getValue("type").jsonPrimitive.content
+            if (type == "either") {
+                val alternatives = expected.getValue("values").jsonArray
+                return alternatives.any { alt -> matchesValue(alt.jsonObject, actual) }
+            }
             if (type == "v128") {
                 return matchesV128(expected, actual)
             }

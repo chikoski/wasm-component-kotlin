@@ -1421,19 +1421,29 @@ class Wasm2KtPluginFunctionalTest {
             "Failed verification must not write stamp file",
         )
 
-        // 2. Same Relaxed SIMD component on modern (minSdk = 33) must pass verification, while both
-        //    the fixed-width SIMD128 component and the scalar component pass on legacy (minSdk = 26).
+        // 2. Same Relaxed SIMD component on modern (minSdk = 33) must pass verification, compilation, and
+        //    code generation, while both the fixed-width SIMD128 component and scalar component pass on legacy (minSdk = 26).
         val modernVerified = runner(
             dir,
-            "wasm2ktVerifyAndroidApiRelaxedModernDebug",
-            "wasm2ktVerifyAndroidApiSimd128LegacyDebug",
+            "wasm2ktGenerateRelaxedModernDebug",
+            "wasm2ktGenerateSimd128LegacyDebug",
             "wasm2ktVerifyAndroidApiRoundtripLegacyDebug",
             "--configuration-cache",
             "--build-cache",
             withPluginClasspath = false,
         ).build()
         assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiRelaxedModernDebug")?.outcome, modernVerified.output)
+        assertTrue(
+            modernVerified.task(":wasm2ktCompileRelaxed")?.outcome in setOf(TaskOutcome.SUCCESS, TaskOutcome.UP_TO_DATE),
+            modernVerified.output,
+        )
+        assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktGenerateRelaxedModernDebug")?.outcome, modernVerified.output)
         assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiSimd128LegacyDebug")?.outcome, modernVerified.output)
+        assertTrue(
+            modernVerified.task(":wasm2ktCompileSimd128")?.outcome in setOf(TaskOutcome.SUCCESS, TaskOutcome.UP_TO_DATE),
+            modernVerified.output,
+        )
+        assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktGenerateSimd128LegacyDebug")?.outcome, modernVerified.output)
         assertEquals(TaskOutcome.SUCCESS, modernVerified.task(":wasm2ktVerifyAndroidApiRoundtripLegacyDebug")?.outcome, modernVerified.output)
         assertEquals(
             "usesSimd128=true\nusesRelaxedSimd=false\n",
