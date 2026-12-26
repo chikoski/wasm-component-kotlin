@@ -1,6 +1,6 @@
 # 0029. Core Wasm SIMD128 および Relaxed SIMD の AOT コンパイラとランタイム設計
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-26
 * 関連: [ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、[ADR-0028](0028-relaxed-simd-android-api-33-requirement.md)、[ADR-0030](0030-self-contained-core-wasm-binary-parser.md)、Issue #326、Issue #345、Issue #346、Issue #352、Issue #353
 

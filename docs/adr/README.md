@@ -30,11 +30,11 @@
 | [0020](0020-wasi03-filesystem-sandboxing-and-mounts.md) | WASI 0.3 ファイルシステムのサンドボックス方針と宣言的マウント設定 | 承認 |
 | [0021](0021-split-large-chicory-methods.md) | Chicory が生成する大きなメソッドをバイトコード単位で分割する | 置き換え済み（→ ADR-0027） |
 | [0022](0022-wasi03-scope-and-host-configuration.md) | WASI 0.3 の対応範囲とホスト側設定 API の設計 | 承認 |
-| [0023](0023-custom-wasm-compiler-and-static-jvm-backend.md) | R8 と ART 最適化に向けた自作 Core Wasm コンパイラと静的 Kotlin 配線バックエンドの設計 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028 |
+| [0023](0023-custom-wasm-compiler-and-static-jvm-backend.md) | R8 と ART 最適化に向けた自作 Core Wasm コンパイラと静的 Kotlin 配線バックエンドの設計 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028、SIMD128 と Relaxed SIMD の AOT 設計は → ADR-0029、自前 Core Wasm バイナリパーサーは → ADR-0030 |
 | [0024](0024-default-backend-and-chicory-role.md) | Gradle プラグインの既定バックエンドの切り替えと Chicory バックエンドの位置づけ | 置き換え済み（→ ADR-0027） |
 | [0025](0025-async-aot-wire-layer-r8-stripping.md) | AOT バックエンドの非同期および WASI 0.3 コンポーネントにおけるワイヤ層 R8 除去の方針 | 承認、Phase 5 再評価でも維持 → [評価記録](../notes/adr-0027-phase5-evaluation.md) |
 | [0026](0026-map-type-support.md) | Component Model の `map<K, V>` 型サポート設計 | 承認 |
-| [0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) | AOT 専用アーキテクチャへの一本化、記録型 Wasmtime オラクル、および decomposer のセルフホスト化 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028 |
+| [0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) | AOT 専用アーキテクチャへの一本化、記録型 Wasmtime オラクル、および decomposer のセルフホスト化 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028、残存 `chicory-wasm` 置換による完全脱 Chicory は → ADR-0030 |
 | [0028](0028-relaxed-simd-android-api-33-requirement.md) | Relaxed SIMD 利用時に限った Android API 33 要件と Math.fma の隔離設計 | 承認 |
-| [0029](0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) | Core Wasm SIMD128 および Relaxed SIMD の AOT コンパイラとランタイム設計 | 提案 |
-| [0030](0030-self-contained-core-wasm-binary-parser.md) | chicory-wasm を置き換える自前 Kotlin Core Wasm バイナリパーサーの設計 | 提案 |
+| [0029](0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) | Core Wasm SIMD128 および Relaxed SIMD の AOT コンパイラとランタイム設計 | 承認 |
+| [0030](0030-self-contained-core-wasm-binary-parser.md) | chicory-wasm を置き換える自前 Kotlin Core Wasm バイナリパーサーの設計 | 承認 |
