@@ -160,6 +160,8 @@ object WasmIrDump {
         is WasmOp.Return -> "return ${op.resultTypes.joinToString(",") { it.mnemonic }}"
         is WasmOp.Call -> "call ${op.funcIndex} ${formatSig(op.funcType.params, op.funcType.results)}"
         is WasmOp.CallIndirect -> "call_indirect type=${op.typeIndex} table=${op.tableIndex}"
+        is WasmOp.ReturnCall -> "return_call ${op.funcIndex} ${formatSig(op.funcType.params, op.funcType.results)}"
+        is WasmOp.ReturnCallIndirect -> "return_call_indirect type=${op.typeIndex} table=${op.tableIndex}"
         is WasmOp.TryTable -> {
             val clauses = op.catches.joinToString(", ") { formatCatchClause(it) }
             "try_table #${op.blockId} ${formatSig(op.params, op.results)} [$clauses]"

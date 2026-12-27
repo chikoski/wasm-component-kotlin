@@ -159,6 +159,10 @@ object AotNames {
     const val SPILL_FRAME_DESC = "L$SPILL_FRAME_INTERNAL;"
     const val CORE_INSTANCE_IFACE_INTERNAL = "$RUNTIME_PACKAGE/CoreModuleInstance"
     const val RAW_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL = "$RUNTIME_PACKAGE/RawCallableCoreModule"
+    const val TAIL_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL = "$RUNTIME_PACKAGE/TailCallableCoreModule"
+    const val TAIL_CALL_FRAME_INTERNAL = "$RUNTIME_PACKAGE/TailCallFrame"
+    const val TAIL_CALL_FRAME_DESC = "L$TAIL_CALL_FRAME_INTERNAL;"
+    const val TAIL_CALL_TRAMPOLINE_INTERNAL = "$RUNTIME_PACKAGE/TailCallTrampoline"
     const val DISPATCH_SUPPORT_INTERNAL = "$RUNTIME_PACKAGE/AotDispatchSupport"
     const val TRAP_SUPPORT_INTERNAL = "$RUNTIME_PACKAGE/AotTrapSupport"
     const val NUMERICS_INTERNAL = "$RUNTIME_PACKAGE/WasmNumerics"
@@ -332,6 +336,22 @@ object AotNames {
         append(returnTypeDesc(instanceInternalName, funcType.results))
     }
 
+    fun staticTailStepDescriptor(
+        instanceInternalName: String,
+        funcType: IrFuncType,
+        directParamCount: Int = countDirectParams(funcType.params),
+    ): String = buildString {
+        append('(')
+        for (i in 0 until directParamCount) {
+            append(paramJvmDesc(funcType.params[i]))
+        }
+        append('L')
+        append(instanceInternalName)
+        append(';')
+        append(TAIL_CALL_FRAME_DESC)
+        append(")V")
+    }
+
     fun countDirectParams(params: List<IrValType>): Int {
         var slots = 0
         var count = 0
@@ -364,6 +384,7 @@ object AotNames {
     fun globalLoFieldName(index: Int): String = "glob_${index}_lo"
     fun globalHiFieldName(index: Int): String = "glob_${index}_hi"
     fun funcMethodName(index: Int): String = "func_$index"
+    fun funcTailMethodName(index: Int): String = "func_${index}\$tail"
     fun importBridgeName(index: Int): String = "imp_$index"
 }
 

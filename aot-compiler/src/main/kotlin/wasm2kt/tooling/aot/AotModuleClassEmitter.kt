@@ -124,6 +124,16 @@ internal object AotModuleClassEmitter {
             }
         }
 
+        val hasTrampolineFuncs = plans.any { it.usesTrampoline }
+        val tailCallableFuncs: Set<Int> = if (hasTrampolineFuncs) {
+            TreeSet<Int>().apply {
+                addAll(indirectlyCallableFuncs)
+                addAll(collectDirectReturnCallTargets(ir))
+            }
+        } else {
+            emptySet()
+        }
+
         // Collect all call_indirect signatures and allocate Dispatch class slots.
         val indirectSignatures = collectCallIndirectSignatures(ir)
         val dispatchAllocation = planDispatchers(
@@ -260,6 +270,9 @@ internal object AotModuleClassEmitter {
             maxSpill = maxSpill,
             multiValueTupleTypes = multiValueTupleTypes,
             funcTargets = funcTargets,
+            planByFuncIndex = planByFuncIndex,
+            hasTrampolineFuncs = hasTrampolineFuncs,
+            tailCallableFuncs = tailCallableFuncs,
             options = options,
             fixedSizeMemories = fixedSizeMemories,
         )
@@ -400,6 +413,19 @@ internal object AotModuleClassEmitter {
         }
         for (exp in ir.exports) {
             if (exp.kind == IrExportKind.FUNCTION) funcs.add(exp.index)
+        }
+        return funcs
+    }
+
+    private fun collectDirectReturnCallTargets(ir: IrModule): TreeSet<Int> {
+        val funcs = TreeSet<Int>()
+        for (fn in ir.definedFunctions) {
+            for (insn in fn.instructions) {
+                val op = insn.op
+                if (op is WasmOp.ReturnCall) {
+                    funcs.add(op.funcIndex)
+                }
+            }
         }
         return funcs
     }
@@ -1185,21 +1211,28 @@ internal object AotModuleClassEmitter {
         maxSpill: SpillCounts,
         multiValueTupleTypes: Map<String, List<IrValType>>,
         funcTargets: Map<Int, CompiledFunctionTarget>,
+        planByFuncIndex: Map<Int, FunctionSplitPlan>,
+        hasTrampolineFuncs: Boolean,
+        tailCallableFuncs: Set<Int>,
         options: AotCompileOptions,
         fixedSizeMemories: Map<Int, Int>,
     ): ClassNode {
+        val ifaces = mutableListOf(
+            if (options.emitRawCallDispatch) {
+                AotNames.RAW_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL
+            } else {
+                AotNames.CORE_INSTANCE_IFACE_INTERNAL
+            },
+        )
+        if (hasTrampolineFuncs) {
+            ifaces += AotNames.TAIL_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL
+        }
         val cn = ClassNode().apply {
             version = Opcodes.V17
             access = Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL or Opcodes.ACC_SUPER
             name = instanceInternalName
             superName = "java/lang/Object"
-            interfaces = mutableListOf(
-                if (options.emitRawCallDispatch) {
-                    AotNames.RAW_CALLABLE_CORE_INSTANCE_IFACE_INTERNAL
-                } else {
-                    AotNames.CORE_INSTANCE_IFACE_INTERNAL
-                },
-            )
+            interfaces = ifaces
             sourceFile = "core${ir.moduleIndex}.wasm"
         }
         if (importsIfaceInternal != null) {
@@ -1312,6 +1345,7 @@ internal object AotModuleClassEmitter {
             funcTargets = funcTargets,
             maxBucketSize = minOf(64, options.maxDispatchBucketSize),
         )
+        emitImportedFuncRefOrNull(cn, ir, instanceInternalName)
 
         if (options.emitRawCallDispatch) {
             // RawCallableCoreModule.invokeRaw(int funcIndex, long[] args): long[]
@@ -1320,6 +1354,19 @@ internal object AotModuleClassEmitter {
                 ir = ir,
                 instanceInternalName = instanceInternalName,
                 funcTargets = funcTargets,
+                maxBucketSize = minOf(64, options.maxDispatchBucketSize),
+            )
+        }
+
+        if (hasTrampolineFuncs) {
+            // TailCallableCoreModule.invokeTailStep(int funcIndex, TailCallFrame frame): void
+            emitInvokeTailStep(
+                cn = cn,
+                ir = ir,
+                instanceInternalName = instanceInternalName,
+                tailCallableFuncs = tailCallableFuncs,
+                funcTargets = funcTargets,
+                planByFuncIndex = planByFuncIndex,
                 maxBucketSize = minOf(64, options.maxDispatchBucketSize),
             )
         }
@@ -2062,18 +2109,19 @@ internal object AotModuleClassEmitter {
         insns: InsnList,
         maxFanout: Int,
         helperCounter: IntArray,
+        returnOpcode: Int = Opcodes.ARETURN,
     ) {
         if (chunks.size > maxFanout) {
             val grouped = chunks.chunked(maxFanout).map { sub ->
                 val hName = "$methodPrefix\$r${helperCounter[0]++}"
                 val hm = MethodNode(Opcodes.ACC_PRIVATE, hName, desc, null, null)
-                emitDispatchChunkRouter(cn, instanceInternalName, desc, methodPrefix, sub, hm.instructions, maxFanout, helperCounter)
+                emitDispatchChunkRouter(cn, instanceInternalName, desc, methodPrefix, sub, hm.instructions, maxFanout, helperCounter, returnOpcode)
                 hm.maxStack = 16
                 hm.maxLocals = 3
                 cn.methods.add(hm)
                 ChunkTarget(sub.first().minFunc, sub.last().maxFunc, instanceInternalName, hName)
             }
-            emitDispatchChunkRouter(cn, instanceInternalName, desc, methodPrefix, grouped, insns, maxFanout, helperCounter)
+            emitDispatchChunkRouter(cn, instanceInternalName, desc, methodPrefix, grouped, insns, maxFanout, helperCounter, returnOpcode)
             return
         }
         fun emitTree(lo: Int, hi: Int) {
@@ -2083,7 +2131,7 @@ internal object AotModuleClassEmitter {
                 insns.add(VarInsnNode(Opcodes.ILOAD, 1))
                 insns.add(VarInsnNode(Opcodes.ALOAD, 2))
                 insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, instanceInternalName, c.methodName, desc, false))
-                insns.add(InsnNode(Opcodes.ARETURN))
+                insns.add(InsnNode(returnOpcode))
                 return
             }
             val mid = (lo + hi) ushr 1
@@ -2367,6 +2415,367 @@ internal object AotModuleClassEmitter {
         }
         insns.add(dfltLbl)
         emitTrapInstruction(insns, "raw call target function index out of bounds")
+    }
+
+    private fun emitImportedFuncRefOrNull(
+        cn: ClassNode,
+        ir: IrModule,
+        instanceInternalName: String,
+    ) {
+        val desc = "(I)${AotNames.FUNC_REF_DESC}"
+        val mn = MethodNode(Opcodes.ACC_PUBLIC, "importedFuncRefOrNull", desc, null, null)
+        val insns = mn.instructions
+        if (ir.importedFunctions.isEmpty()) {
+            insns.add(InsnNode(Opcodes.ACONST_NULL))
+            insns.add(InsnNode(Opcodes.ARETURN))
+            mn.maxStack = 1
+            mn.maxLocals = 2
+        } else {
+            val retNull = LabelNode()
+            insns.add(VarInsnNode(Opcodes.ILOAD, 1))
+            insns.add(JumpInsnNode(Opcodes.IFLT, retNull))
+            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "importedFuncRefs", "[${AotNames.FUNC_REF_DESC}"))
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(VarInsnNode(Opcodes.ASTORE, 2))
+            insns.add(JumpInsnNode(Opcodes.IFNULL, retNull))
+            insns.add(VarInsnNode(Opcodes.ILOAD, 1))
+            insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+            insns.add(InsnNode(Opcodes.ARRAYLENGTH))
+            insns.add(JumpInsnNode(Opcodes.IF_ICMPGE, retNull))
+            insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+            insns.add(VarInsnNode(Opcodes.ILOAD, 1))
+            insns.add(InsnNode(Opcodes.AALOAD))
+            insns.add(InsnNode(Opcodes.ARETURN))
+            insns.add(retNull)
+            insns.add(InsnNode(Opcodes.ACONST_NULL))
+            insns.add(InsnNode(Opcodes.ARETURN))
+            mn.maxStack = 3
+            mn.maxLocals = 3
+        }
+        cn.methods.add(mn)
+    }
+
+    // ---------------------------------------------------------------- TailCallableCoreModule.invokeTailStep
+
+    private fun emitInvokeTailStep(
+        cn: ClassNode,
+        ir: IrModule,
+        instanceInternalName: String,
+        tailCallableFuncs: Set<Int>,
+        funcTargets: Map<Int, CompiledFunctionTarget>,
+        planByFuncIndex: Map<Int, FunctionSplitPlan>,
+        maxBucketSize: Int,
+    ) {
+        val desc = "(I${AotNames.TAIL_CALL_FRAME_DESC})V"
+        val mn = MethodNode(Opcodes.ACC_PUBLIC, "invokeTailStep", desc, null, null)
+        val insns = mn.instructions
+        val sorted = tailCallableFuncs.sorted()
+        if (sorted.isEmpty()) {
+            emitTrapInstruction(insns, "module has no tail-callable functions")
+            mn.maxStack = 4
+            mn.maxLocals = 3
+            cn.methods.add(mn)
+            return
+        }
+
+        if (sorted.size <= maxBucketSize) {
+            emitInvokeTailStepLeafSwitch(insns, ir, instanceInternalName, sorted, funcTargets, planByFuncIndex)
+        } else {
+            val helperCounter = intArrayOf(0)
+            val chunks = sorted.chunked(maxBucketSize).map { chunk ->
+                val hName = "invokeTailStep\$b${helperCounter[0]++}"
+                val hm = MethodNode(Opcodes.ACC_PRIVATE, hName, desc, null, null)
+                emitInvokeTailStepLeafSwitch(hm.instructions, ir, instanceInternalName, chunk, funcTargets, planByFuncIndex)
+                hm.maxStack = 256
+                hm.maxLocals = 12
+                cn.methods.add(hm)
+                ChunkTarget(chunk.first(), chunk.last(), instanceInternalName, hName)
+            }
+            emitDispatchChunkRouter(
+                cn = cn,
+                instanceInternalName = instanceInternalName,
+                desc = desc,
+                methodPrefix = "invokeTailStep",
+                chunks = chunks,
+                insns = insns,
+                maxFanout = maxBucketSize,
+                helperCounter = helperCounter,
+                returnOpcode = Opcodes.RETURN,
+            )
+        }
+        mn.maxStack = 256
+        mn.maxLocals = 12
+        cn.methods.add(mn)
+    }
+
+    private fun emitInvokeTailStepLeafSwitch(
+        insns: InsnList,
+        ir: IrModule,
+        instanceInternalName: String,
+        candidates: List<Int>,
+        funcTargets: Map<Int, CompiledFunctionTarget>,
+        planByFuncIndex: Map<Int, FunctionSplitPlan>,
+    ) {
+        val dfltLbl = LabelNode()
+        val caseLabels = Array(candidates.size) { LabelNode() }
+        val min = candidates.first()
+        val max = candidates.last()
+        val span = max.toLong() - min.toLong() + 1L
+
+        insns.add(VarInsnNode(Opcodes.ILOAD, 1))
+        if (span <= candidates.size.toLong() * 2L + 16L && span <= 256L) {
+            val map = candidates.withIndex().associate { (i, fnIdx) -> fnIdx to caseLabels[i] }
+            val tableLabels = Array(span.toInt()) { offset -> map[min + offset] ?: dfltLbl }
+            insns.add(TableSwitchInsnNode(min, max, dfltLbl, *tableLabels))
+        } else {
+            insns.add(LookupSwitchInsnNode(dfltLbl, candidates.toIntArray(), caseLabels))
+        }
+
+        for (i in candidates.indices) {
+            val fnIdx = candidates[i]
+            val target = funcTargets.getValue(fnIdx)
+            val ft = target.funcType
+            val directCount = AotNames.countDirectParams(ft.params)
+            val isImported = fnIdx < ir.importedFunctions.size
+            val usesTrampoline = !isImported && (planByFuncIndex[fnIdx]?.usesTrampoline == true)
+            insns.add(caseLabels[i])
+
+            if (isImported) {
+                val localCallLbl = LabelNode()
+                insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "importedFuncRefs", "[${AotNames.FUNC_REF_DESC}"))
+                WasmBytecodeEmitter.pushInt(insns, fnIdx)
+                insns.add(InsnNode(Opcodes.AALOAD))
+                insns.add(
+                    MethodInsnNode(
+                        Opcodes.INVOKEVIRTUAL,
+                        AotNames.TAIL_CALL_FRAME_INTERNAL,
+                        "tryForwardImported",
+                        "(Ljava/lang/Object;${AotNames.FUNC_REF_DESC})Z",
+                        false,
+                    ),
+                )
+                insns.add(JumpInsnNode(Opcodes.IFEQ, localCallLbl))
+                insns.add(InsnNode(Opcodes.RETURN))
+                insns.add(localCallLbl)
+            }
+
+            // Compute per-parameter index inside TailCallFrame's typed buffers (spanning 0 until params.size).
+            val frameBufIndices = IntArray(ft.params.size)
+            val frameCounter = WasmBytecodeEmitter.TypeSlotCounters()
+            var hasRefParam = false
+            for (p in ft.params.indices) {
+                val vt = ft.params[p]
+                frameBufIndices[p] = frameCounter.next(vt)
+                if (AotNames.isRef(vt)) hasRefParam = true
+            }
+
+            // Copy overflow parameters (directCount until params.size) into this.spill (0-based per type).
+            if (directCount < ft.params.size) {
+                val spillCounter = WasmBytecodeEmitter.TypeSlotCounters()
+                for (p in directCount until ft.params.size) {
+                    val vt = ft.params[p]
+                    val fIdx = frameBufIndices[p]
+                    val sIdx = spillCounter.next(vt)
+                    if (vt == IrValType.V128) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "v128Buf", "[J"))
+                        insns.add(VarInsnNode(Opcodes.ASTORE, 3))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, instanceInternalName, "spill", AotNames.SPILL_FRAME_DESC))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, "v128", "[J"))
+                        insns.add(InsnNode(Opcodes.DUP))
+                        WasmBytecodeEmitter.pushInt(insns, sIdx * 2)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        WasmBytecodeEmitter.pushInt(insns, fIdx * 2)
+                        insns.add(InsnNode(Opcodes.LALOAD))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                        WasmBytecodeEmitter.pushInt(insns, sIdx * 2 + 1)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, 3))
+                        WasmBytecodeEmitter.pushInt(insns, fIdx * 2 + 1)
+                        insns.add(InsnNode(Opcodes.LALOAD))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                    } else {
+                        emitLoadFromTailBuf(insns, frameSlot = 2, vt = vt, idx = fIdx)
+                        emitStoreTopIntoSpill(insns, instanceInternalName, 0, vt, sIdx, 3)
+                    }
+                }
+            }
+
+            // Load direct parameters onto the operand stack.
+            for (p in 0 until directCount) {
+                emitLoadFromTailBuf(insns, frameSlot = 2, vt = ft.params[p], idx = frameBufIndices[p])
+            }
+
+            // Release reference arguments from TailCallFrame before invoking target.
+            if (hasRefParam) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+                insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.TAIL_CALL_FRAME_INTERNAL, "clearRefs", "()V", false))
+            }
+
+            if (usesTrampoline) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(VarInsnNode(Opcodes.ALOAD, 2))
+                val tailDesc = AotNames.staticTailStepDescriptor(instanceInternalName, ft, directCount)
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, target.ownerInternalName, AotNames.funcTailMethodName(fnIdx), tailDesc, false))
+                insns.add(InsnNode(Opcodes.RETURN))
+            } else {
+                insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, target.ownerInternalName, target.methodName, target.methodDescriptor, false))
+                emitStoreReturnTopToTailFrame(insns, ft.results, target.multiValueClassInternalName, frameSlot = 2, scratchBase = 3)
+                insns.add(InsnNode(Opcodes.RETURN))
+            }
+        }
+        insns.add(dfltLbl)
+        emitTrapInstruction(insns, "tail call target function not callable")
+    }
+
+    private fun emitLoadFromTailBuf(insns: InsnList, frameSlot: Int, vt: IrValType, idx: Int) {
+        if (vt == IrValType.V128) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "v128Buf", "[J"))
+            insns.add(InsnNode(Opcodes.DUP))
+            WasmBytecodeEmitter.pushInt(insns, idx * 2)
+            insns.add(InsnNode(Opcodes.LALOAD))
+            insns.add(InsnNode(Opcodes.DUP2_X1))
+            insns.add(InsnNode(Opcodes.POP2))
+            WasmBytecodeEmitter.pushInt(insns, idx * 2 + 1)
+            insns.add(InsnNode(Opcodes.LALOAD))
+        } else {
+            val (fieldName, fieldDesc, loadOp) = WasmBytecodeEmitter.tailBufFieldTriplet(vt)
+            insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+            insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, fieldName, fieldDesc))
+            WasmBytecodeEmitter.pushInt(insns, idx)
+            insns.add(InsnNode(loadOp))
+            when (vt) {
+                IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                IrValType.EXNREF, IrValType.NULLEXNREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
+                else -> {}
+            }
+        }
+    }
+
+    private fun emitStoreReturnTopToTailFrame(
+        insns: InsnList,
+        results: List<IrValType>,
+        multiValueClassInternalName: String?,
+        frameSlot: Int,
+        scratchBase: Int,
+    ) {
+        when (results.size) {
+            0 -> {}
+            1 -> {
+                val vt = results[0]
+                when (vt) {
+                    IrValType.I32 -> {
+                        insns.add(VarInsnNode(Opcodes.ISTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.ILOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI32", "I"))
+                    }
+                    IrValType.I64 -> {
+                        insns.add(VarInsnNode(Opcodes.LSTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.LLOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI64", "J"))
+                    }
+                    IrValType.F32 -> {
+                        insns.add(VarInsnNode(Opcodes.FSTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.FLOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF32", "F"))
+                    }
+                    IrValType.F64 -> {
+                        insns.add(VarInsnNode(Opcodes.DSTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.DLOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF64", "D"))
+                    }
+                    IrValType.V128 -> {
+                        insns.add(VarInsnNode(Opcodes.ASTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Lo", "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Hi", "J"))
+                    }
+                    IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> {
+                        insns.add(VarInsnNode(Opcodes.ASTORE, scratchBase))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchBase))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resRef", "Ljava/lang/Object;"))
+                    }
+                }
+            }
+            else -> {
+                val tupleClass = multiValueClassInternalName!!
+                val tupleSlot = scratchBase
+                insns.add(VarInsnNode(Opcodes.ASTORE, tupleSlot))
+                val counts = IntArray(LocalFrameLayout.KIND_COUNT)
+                for (r in results) counts[LocalFrameLayout.kindOf(r)]++
+
+                val bufSlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
+                var nextSlot = scratchBase + 1
+                for (kind in 0 until LocalFrameLayout.KIND_COUNT) {
+                    val cnt = counts[kind]
+                    if (cnt == 0) continue
+                    val slot = nextSlot++
+                    bufSlots[kind] = slot
+                    val (ensureName, ensureDesc) = when (kind) {
+                        0 -> "ensureI32" to "(I)[I"
+                        1 -> "ensureI64" to "(I)[J"
+                        2 -> "ensureF32" to "(I)[F"
+                        3 -> "ensureF64" to "(I)[D"
+                        4 -> "ensureRef" to "(I)[Ljava/lang/Object;"
+                        else -> "ensureV128" to "(I)[J"
+                    }
+                    insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                    WasmBytecodeEmitter.pushInt(insns, cnt)
+                    insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.TAIL_CALL_FRAME_INTERNAL, ensureName, ensureDesc, false))
+                    insns.add(VarInsnNode(Opcodes.ASTORE, slot))
+                }
+
+                val cursors = IntArray(LocalFrameLayout.KIND_COUNT)
+                for (r in results.indices) {
+                    val vt = results[r]
+                    val kind = LocalFrameLayout.kindOf(vt)
+                    val idx = cursors[kind]++
+                    val arrSlot = bufSlots[kind]
+                    if (vt == IrValType.V128) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        WasmBytecodeEmitter.pushInt(insns, idx * 2)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${r}_lo", "J"))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        WasmBytecodeEmitter.pushInt(insns, idx * 2 + 1)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v${r}_hi", "J"))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                    } else {
+                        val storeOp = when (vt) {
+                            IrValType.I32 -> Opcodes.IASTORE
+                            IrValType.I64 -> Opcodes.LASTORE
+                            IrValType.F32 -> Opcodes.FASTORE
+                            IrValType.F64 -> Opcodes.DASTORE
+                            IrValType.V128 -> error("unreachable")
+                            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.AASTORE
+                        }
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        WasmBytecodeEmitter.pushInt(insns, idx)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, tupleSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, tupleClass, "v$r", AotNames.jvmDesc(vt)))
+                        insns.add(InsnNode(storeOp))
+                    }
+                }
+            }
+        }
     }
 
     private fun emitUnpackLongToType(insns: InsnList, vt: IrValType) {

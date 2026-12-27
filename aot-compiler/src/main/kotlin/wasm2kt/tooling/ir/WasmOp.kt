@@ -88,6 +88,21 @@ sealed interface WasmOp {
         override val mnemonic: String get() = "call_indirect"
     }
 
+    data class ReturnCall(
+        val funcIndex: Int,
+        val funcType: IrFuncType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "return_call"
+    }
+
+    data class ReturnCallIndirect(
+        val typeIndex: Int,
+        val tableIndex: Int,
+        val funcType: IrFuncType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "return_call_indirect"
+    }
+
     data class TryTable(
         val blockId: Int,
         val blockType: IrBlockType,

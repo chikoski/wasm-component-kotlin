@@ -57,6 +57,7 @@ internal data class HelperMethodSpec(
     val estimatedBytes: Int,
     val maxSpillUsage: SpillCounts,
     val mayThrow: Boolean,
+    val hasTailCall: Boolean = false,
 )
 
 internal data class SpillCounts(
@@ -83,6 +84,7 @@ internal data class SpillCounts(
 
 internal class LocalFrameLayout(
     val counts: IntArray,
+    val paramCounts: IntArray,
     val indexInTypeArray: IntArray,
     val arrayParams: List<Pair<Int, String>>,
 ) {
@@ -120,11 +122,14 @@ internal class LocalFrameLayout(
 
         fun build(fn: IrFunction, frameLocals: BitSet): LocalFrameLayout {
             val counts = IntArray(KIND_COUNT)
+            val paramCounts = IntArray(KIND_COUNT)
             val idxArr = IntArray(fn.allLocals.size) { -1 }
+            val numParams = fn.params.size
             var i = frameLocals.nextSetBit(0)
             while (i >= 0) {
                 val k = kindOf(fn.allLocals[i].valType)
                 idxArr[i] = counts[k]++
+                if (i < numParams) paramCounts[k]++
                 i = frameLocals.nextSetBit(i + 1)
             }
             val params = buildList {
@@ -132,7 +137,7 @@ internal class LocalFrameLayout(
                     if (counts[k] > 0) add(k to descOf(k))
                 }
             }
-            return LocalFrameLayout(counts, idxArr, params)
+            return LocalFrameLayout(counts, paramCounts, idxArr, params)
         }
     }
 }
@@ -146,6 +151,8 @@ internal class FunctionSplitPlan(
     val maxSpillUsage: SpillCounts,
     val overflowParamCount: Int,
     val frameLayout: LocalFrameLayout? = null,
+    val hasRootSelfTailCall: Boolean = false,
+    val usesTrampoline: Boolean = false,
 )
 
 internal sealed class IrNode {
@@ -251,6 +258,9 @@ internal data class BranchRef(
  * stack-transparent static helper methods before bytecode emission.
  */
 internal object IrMethodSplitter {
+    const val TAIL_CALL_BLOCK_ID: Int = -1
+    const val TAIL_CALL_EXIT_CODE: Int = -1
+
     private const val MIN_REGION_BYTES = 160
     private const val MIN_GAIN_BYTES = 32
     private const val MAX_LIVE_IN_DIRECT_SLOTS = 235
@@ -374,6 +384,7 @@ internal object IrMethodSplitter {
                         arrayParams = finalArrayParams,
                         directParams = emptyList(),
                         returnShape = h.returnShape,
+                        hasTailCall = h.hasTailCall,
                     )
                 }
             }
@@ -382,7 +393,38 @@ internal object IrMethodSplitter {
         val rootExitReachable = rawTree.lastOrNull()?.exitJvmReachable ?: true
         val rootReferenced = collectReferencedLocals(rawTree)
         for (idx in 0 until fn.params.size) rootReferenced.set(idx)
-        // Include any spill-in locals required at top level? Root already initializes params/referenced.
+
+        var hasRootSelfTailCall = false
+        var hasRootNonSelfTailCall = false
+        fun scanRootTailCalls(nodes: List<IrNode>) {
+            for (n in nodes) {
+                if (!n.entryJvmReachable) continue
+                when (n) {
+                    is IrNode.InsnNode -> {
+                        if (!n.insn.polymorphicBefore) {
+                            when (val op = n.insn.op) {
+                                is WasmOp.ReturnCall -> {
+                                    if (op.funcIndex == fn.index) hasRootSelfTailCall = true
+                                    else hasRootNonSelfTailCall = true
+                                }
+                                is WasmOp.ReturnCallIndirect -> hasRootNonSelfTailCall = true
+                                else -> {}
+                            }
+                        }
+                    }
+                    is IrNode.BlockNode -> scanRootTailCalls(n.body)
+                    is IrNode.LoopNode -> scanRootTailCalls(n.body)
+                    is IrNode.IfNode -> {
+                        scanRootTailCalls(n.thenBody)
+                        scanRootTailCalls(n.elseBody)
+                    }
+                    is IrNode.TryTableNode -> scanRootTailCalls(n.body)
+                    is IrNode.OutlinedCallNode -> {}
+                }
+            }
+        }
+        scanRootTailCalls(rawTree)
+        val usesTrampoline = hasRootNonSelfTailCall || helpers.any { it.hasTailCall }
 
         var maxSpill = computeFunctionSignatureSpill(fn, directParams)
         for (h in helpers) {
@@ -398,6 +440,8 @@ internal object IrMethodSplitter {
             maxSpillUsage = maxSpill,
             overflowParamCount = overflowParams,
             frameLayout = activeFrameLayout,
+            hasRootSelfTailCall = hasRootSelfTailCall,
+            usesTrampoline = usesTrampoline,
         )
     }
 
@@ -422,9 +466,13 @@ internal object IrMethodSplitter {
         arrayParams: List<Pair<Int, String>>?,
         directParams: List<Pair<Int, IrValType>>,
         returnShape: ReturnShape,
+        hasTailCall: Boolean = false,
     ): String = buildString {
         append('(')
         append('L').append(instanceInternalName).append(';')
+        if (hasTailCall) {
+            append(AotNames.TAIL_CALL_FRAME_DESC)
+        }
         if (arrayParams != null) {
             for ((_, arrDesc) in arrayParams) append(arrDesc)
         } else {
@@ -703,10 +751,16 @@ internal object IrMethodSplitter {
             val netSavings = sliceBytes - callerCost
             if (netSavings < MIN_GAIN_BYTES) return null
 
-            val externalExits = externalTargetsByBlock.values.mapIndexed { idx, b ->
-                val lTypes = if (b.target == null) ctx.fn.type.results else b.target.labelTypes
+            var nextNormalExitCode = 1
+            val externalExits = externalTargetsByBlock.values.map { b ->
+                val isTail = b.targetBlockId == TAIL_CALL_BLOCK_ID
+                val lTypes = when {
+                    isTail -> emptyList()
+                    b.target == null -> ctx.fn.type.results
+                    else -> b.target.labelTypes
+                }
                 ExternalExitSpec(
-                    exitCode = idx + 1,
+                    exitCode = if (isTail) TAIL_CALL_EXIT_CODE else nextNormalExitCode++,
                     target = b.target,
                     blockId = b.targetBlockId,
                     labelTypes = lTypes,
@@ -781,10 +835,16 @@ internal object IrMethodSplitter {
         val netSavings = sliceBytes - callerCost
         if (netSavings < MIN_GAIN_BYTES) return null
 
-        val externalExits = externalTargetsByBlock.values.mapIndexed { idx, b ->
-            val lTypes = if (b.target == null) ctx.fn.type.results else b.target.labelTypes
+        var nextNormalExitCode = 1
+        val externalExits = externalTargetsByBlock.values.map { b ->
+            val isTail = b.targetBlockId == TAIL_CALL_BLOCK_ID
+            val lTypes = when {
+                isTail -> emptyList()
+                b.target == null -> ctx.fn.type.results
+                else -> b.target.labelTypes
+            }
             ExternalExitSpec(
-                exitCode = idx + 1,
+                exitCode = if (isTail) TAIL_CALL_EXIT_CODE else nextNormalExitCode++,
                 target = b.target,
                 blockId = b.targetBlockId,
                 labelTypes = lTypes,
@@ -899,11 +959,13 @@ internal object IrMethodSplitter {
             }
         }
 
+        val hasTailCall = cand.externalExits.any { it.blockId == TAIL_CALL_BLOCK_ID }
         val desc = buildHelperDescriptor(
             instanceInternalName = ctx.instanceInternalName,
             arrayParams = if (ctx.useFrameLayout) emptyList() else null,
             directParams = directParams,
             returnShape = returnShape,
+            hasTailCall = hasTailCall,
         )
 
         val subList = ArrayList<IrNode>(cand.end - cand.start + 1)
@@ -932,6 +994,7 @@ internal object IrMethodSplitter {
             estimatedBytes = cand.helperBodyEst,
             maxSpillUsage = helperSpillMax,
             mayThrow = cand.mayThrow,
+            hasTailCall = hasTailCall,
         )
         ctx.helpers += helperSpec
 
@@ -1089,7 +1152,7 @@ internal object IrMethodSplitter {
                 when (node) {
                     is IrNode.InsnNode -> {
                         when (val op = node.insn.op) {
-                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.Throw, WasmOp.ThrowRef -> {
+                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect, is WasmOp.Throw, WasmOp.ThrowRef -> {
                                 reachable = false
                             }
                             is WasmOp.Br -> {
@@ -1169,8 +1232,9 @@ internal object IrMethodSplitter {
         @Suppress("UNUSED_PARAMETER") funcTypes: (Int) -> IrFuncType,
     ): Map<Int, BitSet> {
         val targetLive = HashMap<Int, BitSet>()
-        // Return target (block 0) needs zero caller locals.
+        // Return target (block 0) and tail-call exit (-1) need zero caller locals.
         targetLive[0] = BitSet()
+        targetLive[TAIL_CALL_BLOCK_ID] = BitSet()
 
         fun analyzeSeq(nodes: List<IrNode>, liveAfterSeq: BitSet, enclosingCatchTargets: Set<Int>): BitSet {
             var curLive = BitSet().apply { or(liveAfterSeq) }
@@ -1185,7 +1249,7 @@ internal object IrMethodSplitter {
                 curLive = when (node) {
                     is IrNode.InsnNode -> {
                         val before = when (val op = node.insn.op) {
-                            is WasmOp.Unreachable, is WasmOp.Return -> BitSet()
+                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect -> BitSet()
                             is WasmOp.Throw, WasmOp.ThrowRef -> BitSet().apply {
                                 for (cid in enclosingCatchTargets) targetLive[cid]?.let { or(it) }
                             }
@@ -1314,6 +1378,9 @@ internal object IrMethodSplitter {
                     is WasmOp.LocalTee -> node.writes.set(op.localIndex)
                     is WasmOp.Return -> {
                         node.externalBranches += BranchRef(0, null, op.resultTypes.size, insn.stackBefore.size)
+                    }
+                    is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect -> {
+                        node.externalBranches += BranchRef(TAIL_CALL_BLOCK_ID, null, 0, insn.stackBefore.size)
                     }
                     is WasmOp.Br -> {
                         node.externalBranches += BranchRef(
@@ -1626,6 +1693,8 @@ internal object IrMethodSplitter {
         is WasmOp.Return -> op.resultTypes.size
         is WasmOp.Call -> op.funcType.params.size
         is WasmOp.CallIndirect -> op.funcType.params.size + 1
+        is WasmOp.ReturnCall -> op.funcType.params.size
+        is WasmOp.ReturnCallIndirect -> op.funcType.params.size + 1
         is WasmOp.TryTable -> op.params.size
         is WasmOp.Throw -> op.tagType.params.size
         WasmOp.ThrowRef -> 1
@@ -1681,6 +1750,8 @@ internal object IrMethodSplitter {
             8 + ft.results.size * 4
         }
         is WasmOp.CallIndirect -> 18 + op.funcType.params.size * 2 + op.funcType.results.size * 4
+        is WasmOp.ReturnCall -> 24 + op.funcType.params.size * 12 + (insn.stackBefore.size - op.funcType.params.size).coerceAtLeast(0) * 2
+        is WasmOp.ReturnCallIndirect -> 36 + op.funcType.params.size * 12 + (insn.stackBefore.size - op.funcType.params.size - 1).coerceAtLeast(0) * 2
         is WasmOp.Throw -> 20 + op.tagType.params.size * 10
         WasmOp.ThrowRef -> 14
         is WasmOp.Drop -> 3

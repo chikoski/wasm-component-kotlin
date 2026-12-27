@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-27。対象ブランチは `feat/341-core-wasm-exceptions`。主な変更点は、[#341](https://github.com/chikoski/wasm-component-kotlin/issues/341) および [ADR-0031](adr/0031-core-wasm-exception-handling-aot-design.md) に基づく Core Wasm 3.0 例外処理であるタグセクション、`exnref` と `nullexnref`、`try_table`、`throw`、`throw_ref` の実装、`decomposer` での `WasmFeatures::EXCEPTIONS` 有効化、および公式適合テスト `exceptions/` 群の有効化です。
+> 最終更新: 2026-12-27。対象ブランチは `feat/issue-340-tail-call`。主な変更点は、[#340](https://github.com/chikoski/wasm-component-kotlin/issues/340) および [ADR-0032](adr/0032-core-wasm-tail-call-aot-design.md) に基づく Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` の実装、`decomposer` での `WasmFeatures::TAIL_CALL` 有効化、および公式適合テスト `exceptions/try_table.wast` 全面通過と末尾呼び出しテスト群の追加です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #340 と ADR-0032 の Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` 実装、`decomposer` の `WasmFeatures::TAIL_CALL` 有効化、および公式適合テストと E2E 検証の追加
 * Issue #341 と ADR-0031 の Core Wasm 3.0 例外処理 `try_table`・`throw`・`throw_ref`・`exnref`・`nullexnref`・タグセクション実装、`decomposer` の `WasmFeatures::EXCEPTIONS` 有効化、および公式 `exceptions/`・`imports.wast`・`linking.wast` 適合テスト有効化
 * Issue #346 の Core Wasm 公式適合テストスイート WebAssembly 3.0 移行、`multi-memory/` 41 ファイル即時有効化、および `decomposer` の段階的 Wasm 3.0 検証フラグ整備
 * Issue #339 の Core Wasm 3.0 拡張定数式におけるモジュール内定義不変グローバル参照対応と `decomposer` の `WasmFeatures::EXTENDED_CONST` 有効化
@@ -170,6 +171,8 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#340](https://github.com/chikoski/wasm-component-kotlin/issues/340) と [ADR-0032](adr/0032-core-wasm-tail-call-aot-design.md) に基づき、Core Wasm 3.0 の末尾呼び出し命令である `return_call` と `return_call_indirect` を実装しました。純粋な自己末尾再帰は JVM バイトコード内の `goto` ループへ直接低下させます。相互末尾再帰、間接末尾呼び出し、モジュール跨ぎ呼び出し、および `IrMethodSplitter` の分割ヘルパー内末尾呼び出しは、呼び出しごとにローカル変数で割り当てる `TailCallFrame` と例外を使わない `TailCallTrampoline` で定数スタック空間のまま実行します。`return_call_ref` は型付き関数参照を扱う [#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) の対象として `UnsupportedWasmFeatureException` による明示的拒否を維持しています。検証では公式 `exceptions/try_table.wast` の全 47 アサーション、および `return_call.wast` と `return_call_indirect.wast` の型付き関数参照を除く全ケースを通過しました。あわせて 256 KiB スタック上での 100 万回深部再帰、同期 Phase 2・同期 Phase 1・非同期 `StackSwitching` 並行実行の E2E テスト、および `animalsnifferMain` による API 26 互換検証を通過しています。`samples/android` と `samples/android-wasi-fs` の R8 リリースビルドでは、非末尾呼び出しモジュールから `TailCall*` 関連クラスと `importedFuncRefOrNull` がすべて除去されることを確認しました。Host JVM 上の 100 万回反復計測では、自己末尾再帰は通常の `loop` と同じ `0.24 ns/step`、直接相互末尾呼び出しは `2.93 ns/step`、間接相互末尾呼び出しは `4.47 ns/step` です。
 
 [#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) の Phase 5 として、`:runtime-chicory` 廃止後の [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) 再評価を実施しました。AGP `9.5.3` と R8 最適化有効の Release APK を計測した結果、純ローカル非同期最小アプリ `async-pipeline-all` の狭義ワイヤ層は Dalvik 命令比 `3.55%`、実用構成の `samples/android-wasi-fs` では `0.64%` にとどまりました。そのため ADR-0025 の非採用方針を維持しています。また `AsyncBackendHost` は `:runtime-canonical` 単体テストの分離境界および `AotComponentBackend` 公開面の抑制のため維持し、レガシー名の `WasmtimeSession`、`BackendWasmtimeSession`、および `InMemoryWasmtimeSession` をそれぞれ `ComponentSession`、`BackendComponentSession`、`InMemoryComponentSession` へ改名しました。あわせて `docs/explanation/architecture.md` と `docs/en/explanation/architecture.md` を AOT 専用構成へ改訂しています。詳細と実測表は [adr-0027-phase5-evaluation.md](notes/adr-0027-phase5-evaluation.md) に記録しています。
 

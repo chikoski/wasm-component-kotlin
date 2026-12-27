@@ -8,17 +8,14 @@
 # immediately when they start passing, and unmatched directory/file/line entries fail the
 # staleness check in CoreWasmConformanceTest.
 
-# Tail Call (#340): return_call, return_call_indirect, return_call_ref
-return_call.wast            # #340: tail-call not yet implemented
-return_call_indirect.wast   # #340: tail-call not yet implemented
-return_call_ref.wast        # #340 / #343: tail-call and typed function references not yet implemented
-exceptions/try_table.wast:10   # #340: module uses return_call / return_call_indirect (pure EH cases covered in _custom/exceptions_try_table_core.wast)
-
 # Memory64 / Table64 (#342): 64-bit linear memory and table addressing
 memory64/                   # #342: memory64 and table64 not yet implemented
 
 # Typed Function References and Generalized Reference Types (#343):
 # function-references, non-null reference types, and typed table initializers
+return_call.wast:3          # #343: module contains typed function reference (ref null $t); pure tail-call cases covered in _custom/return_call_core.wast
+return_call_indirect.wast:3 # #343: module contains typed function reference (ref null $t); pure tail-call cases covered in _custom/return_call_indirect_core.wast
+return_call_ref.wast        # #343: return_call_ref and typed function references not yet implemented
 instance.wast               # #343: typed table initializers not yet implemented
 exceptions/try_table.wast:511  # #343: non-null typed function reference (ref $t) and (ref exn)
 br_on_non_null.wast         # #343: function-references not yet implemented

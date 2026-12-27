@@ -142,6 +142,9 @@ class CoreWasmFeatureScannerTest {
             write(0xFC); writeUleb32(10); writeUleb32(0); writeUleb32(1)
             // block with typed ref blocktype (0x64 + sleb) and end
             write(0x02); write(0x64); write(0x00); write(0x0B)
+            // return_call (0x12, 1 uleb) and return_call_indirect (0x13, 2 ulebs) with multibyte immediates
+            write(0x12); writeUleb32(300)
+            write(0x13); writeUleb32(150); writeUleb32(2)
             // Trailing Relaxed SIMD opcode: must be reached without cursor drift
             write(0xFD); writeUleb32(0x105)
             write(0x0B)

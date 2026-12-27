@@ -613,17 +613,25 @@ class WasmIrTest {
         assertEquals(0, parsedEh.definedTags.single().typeIndex)
         assertTrue(parsedEh.definedFunctions.single().instructions.any { it.op == WasmOp.Throw(0, IrFuncType(emptyList(), emptyList())) })
 
-        // 4. Tail-call (return_call)
+        // 4. Standard tail calls (return_call) are supported (ADR-0032); return_call_ref remains gated on #343
         val tailCallMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0x12, 0x00))),
         )
-        val tcErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(tailCallMod, moduleIndex = 2) }
-        assertEquals("tail-call", tcErr.feature)
-        assertEquals(2, tcErr.moduleIndex)
-        assertEquals(0, tcErr.functionIndex)
-        assertEquals("RETURN_CALL", tcErr.instructionName)
+        val parsedTailCall = CoreWasmParser.parse(tailCallMod, moduleIndex = 2)
+        assertTrue(parsedTailCall.definedFunctions.single().instructions.any { it.op == WasmOp.ReturnCall(0, IrFuncType(emptyList(), emptyList())) })
+
+        val returnCallRefMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0x15, 0x00))),
+        )
+        val tcrErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(returnCallRefMod, moduleIndex = 2) }
+        assertEquals("function-references", tcrErr.feature)
+        assertEquals(2, tcrErr.moduleIndex)
+        assertEquals(0, tcrErr.functionIndex)
+        assertEquals("RETURN_CALL_REF", tcrErr.instructionName)
 
         // 5. Wasm GC composite struct type (0x5F)
         val gcTypeMod = wasmModule(

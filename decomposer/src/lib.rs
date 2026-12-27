@@ -824,11 +824,12 @@ fn validate_component_constraints(component_bytes: &[u8], features: WasmFeatures
 ///   `wasmparser` 0.254 still gates `global.get` of locally defined globals behind `GC`)
 /// - `EXCEPTIONS` (#341 / ADR-0031; WebAssembly 3.0 standard `try_table`, `throw`, `throw_ref`,
 ///   `exnref`/`nullexnref`, and tag section; legacy EH remains disabled)
+/// - `TAIL_CALL` (#340 / ADR-0032; `return_call` and `return_call_indirect`; `return_call_ref`
+///   remains gated behind `FUNCTION_REFERENCES` #343)
 ///
 /// Pending (enable as each issue completes, then update `wasm3_feature_flags_match_implemented_subset`,
 /// run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`, and remove the
 /// corresponding entries from `conformance/core-wasm/skip.txt`):
-/// - `TAIL_CALL` (#340)
 /// - `MEMORY64` (#342)
 /// - `FUNCTION_REFERENCES` (#343)
 /// - `GC` (#344)
@@ -838,6 +839,7 @@ fn core_wasm_features() -> WasmFeatures {
         | WasmFeatures::RELAXED_SIMD
         | WasmFeatures::EXTENDED_CONST
         | WasmFeatures::EXCEPTIONS
+        | WasmFeatures::TAIL_CALL
 }
 
 /// Complete `WasmFeatures` passed to `wasmparser::Validator` and `wasmtime_environ::component::Translator`.
@@ -2063,6 +2065,33 @@ mod tests {
     }
 
     #[test]
+    fn standard_wasm3_tail_call_component_decomposes() {
+        // Core module with return_call (0x12) and return_call_indirect (0x13) (#340, ADR-0032).
+        let mut core_mod = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        // type 0: () -> ()
+        core_mod.extend_from_slice(&[0x01, 0x04, 0x01, 0x60, 0x00, 0x00]);
+        // func 0, func 1: type 0
+        core_mod.extend_from_slice(&[0x03, 0x03, 0x02, 0x00, 0x00]);
+        // table 0: funcref min 1
+        core_mod.extend_from_slice(&[0x04, 0x04, 0x01, 0x70, 0x00, 0x01]);
+        // code 0: return_call 1; end
+        // code 1: i32.const 0; return_call_indirect 0 0; end
+        core_mod.extend_from_slice(&[
+            0x0a, 0x0e, 0x02,
+            0x04, 0x00, 0x12, 0x01, 0x0b,
+            0x07, 0x00, 0x41, 0x00, 0x13, 0x00, 0x00, 0x0b,
+        ]);
+
+        let mut component = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01];
+        component.push(core_mod.len() as u8);
+        component.extend_from_slice(&core_mod);
+        let (_plan, modules) =
+            decompose(&component).expect("Standard Wasm 3.0 tail-call component should decompose (#340)");
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "core0.wasm");
+    }
+
+    #[test]
     fn wasm3_feature_flags_match_implemented_subset() {
         let features = decompose_features();
         assert!(features.contains(WasmFeatures::WASM2));
@@ -2070,11 +2099,11 @@ mod tests {
         assert!(features.contains(WasmFeatures::RELAXED_SIMD));
         assert!(features.contains(WasmFeatures::EXTENDED_CONST));
         assert!(features.contains(WasmFeatures::EXCEPTIONS));
+        assert!(features.contains(WasmFeatures::TAIL_CALL));
         assert!(features.contains(WasmFeatures::COMPONENT_MODEL));
         assert!(!features.contains(WasmFeatures::LEGACY_EXCEPTIONS));
 
-        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#340, #342-#344).
-        assert!(!features.contains(WasmFeatures::TAIL_CALL));
+        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#342-#344).
         assert!(!features.contains(WasmFeatures::MEMORY64));
         assert!(!features.contains(WasmFeatures::FUNCTION_REFERENCES));
         assert!(!features.contains(WasmFeatures::GC));
