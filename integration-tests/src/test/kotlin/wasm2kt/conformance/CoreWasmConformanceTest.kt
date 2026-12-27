@@ -26,7 +26,9 @@ import wasm2kt.runtime.aot.I64Global
 import wasm2kt.runtime.aot.LinearMemory
 import wasm2kt.runtime.aot.V128Global
 import wasm2kt.runtime.aot.V128Result
+import wasm2kt.runtime.aot.WasmException
 import wasm2kt.runtime.aot.WasmTable
+import wasm2kt.runtime.aot.WasmTag
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.tooling.aot.AotCoreCompiler
 import wasm2kt.tooling.aot.CompiledAotModule
@@ -242,6 +244,601 @@ class CoreWasmConformanceTest {
         return listOf(DynamicContainer.dynamicContainer(rel, run.tests()))
     }
 
+    @TestFactory
+    fun `core wasm 3_0 exception handling try_table core conformance tests`(): List<DynamicNode> {
+        val customDir = work.resolve("_custom")
+        Files.createDirectories(customDir)
+        val wastFile = customDir.resolve("exceptions_try_table_core.wast")
+        Files.writeString(
+            wastFile,
+            """
+            ;; Pure exception-handling subset of spec/exceptions/try_table.wast module 2
+            ;; (excluding return_call / return_call_indirect tracked under #340),
+            ;; plus additional boundary cases (throw_ref null trap, v128/sNaN payloads,
+            ;; non-empty stack prefix preservation, nullexnref subtyping, and loop catch targets).
+            (module
+              (tag ${'$'}e0 (export "e0"))
+              (func (export "throw") (throw ${'$'}e0))
+            )
+
+            (register "test")
+
+            (module
+              (tag ${'$'}imported-e0 (import "test" "e0"))
+              (tag ${'$'}imported-e0-alias (import "test" "e0"))
+              (func ${'$'}imported-throw (import "test" "throw"))
+              (tag ${'$'}e0)
+              (tag ${'$'}e1)
+              (tag ${'$'}e2)
+              (tag ${'$'}e-i32 (param i32))
+              (tag ${'$'}e-f32 (param f32))
+              (tag ${'$'}e-i64 (param i64))
+              (tag ${'$'}e-f64 (param f64))
+              (tag ${'$'}e-v128 (param v128))
+              (tag ${'$'}e-mixed (param i32 i64 f32 f64 v128 funcref externref exnref))
+
+              (func ${'$'}throw-if (param i32) (result i32)
+                (local.get 0)
+                (i32.const 0) (if (i32.ne) (then (throw ${'$'}e0)))
+                (i32.const 0)
+              )
+
+              (func (export "simple-throw-catch") (param i32) (result i32)
+                (block ${'$'}h
+                  (try_table (result i32) (catch ${'$'}e0 ${'$'}h)
+                    (if (i32.eqz (local.get 0)) (then (throw ${'$'}e0)) (else))
+                    (i32.const 42)
+                  )
+                  (return)
+                )
+                (i32.const 23)
+              )
+
+              (func (export "unreachable-not-caught")
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h) (unreachable))
+                  (return)
+                )
+              )
+
+              (func ${'$'}div (param i32 i32) (result i32)
+                (local.get 0) (local.get 1) (i32.div_u)
+              )
+              (func (export "trap-in-callee") (param i32 i32) (result i32)
+                (block ${'$'}h
+                  (try_table (result i32) (catch_all ${'$'}h)
+                    (call ${'$'}div (local.get 0) (local.get 1))
+                  )
+                  (return)
+                )
+                (i32.const 11)
+              )
+
+              (func (export "catch-complex-1") (param i32) (result i32)
+                (block ${'$'}h1
+                  (try_table (result i32) (catch ${'$'}e1 ${'$'}h1)
+                    (block ${'$'}h0
+                      (try_table (result i32) (catch ${'$'}e0 ${'$'}h0)
+                        (if (i32.eqz (local.get 0))
+                          (then (throw ${'$'}e0))
+                          (else
+                            (if (i32.eq (local.get 0) (i32.const 1))
+                              (then (throw ${'$'}e1))
+                              (else (throw ${'$'}e2))
+                            )
+                          )
+                        )
+                        (i32.const 2)
+                      )
+                      (br 1)
+                    )
+                    (i32.const 3)
+                  )
+                  (return)
+                )
+                (i32.const 4)
+              )
+
+              (func (export "catch-complex-2") (param i32) (result i32)
+                (block ${'$'}h0
+                  (block ${'$'}h1
+                    (try_table (result i32) (catch ${'$'}e0 ${'$'}h0) (catch ${'$'}e1 ${'$'}h1)
+                      (if (i32.eqz (local.get 0))
+                        (then (throw ${'$'}e0))
+                        (else
+                          (if (i32.eq (local.get 0) (i32.const 1))
+                            (then (throw ${'$'}e1))
+                            (else (throw ${'$'}e2))
+                          )
+                        )
+                       )
+                      (i32.const 2)
+                    )
+                    (return)
+                  )
+                  (return (i32.const 4))
+                )
+                (i32.const 3)
+              )
+
+              (func (export "throw-catch-param-i32") (param i32) (result i32)
+                (block ${'$'}h (result i32)
+                  (try_table (result i32) (catch ${'$'}e-i32 ${'$'}h)
+                    (throw ${'$'}e-i32 (local.get 0))
+                    (i32.const 2)
+                  )
+                  (return)
+                )
+                (return)
+              )
+
+              (func (export "throw-catch-param-f32") (param f32) (result f32)
+                (block ${'$'}h (result f32)
+                  (try_table (result f32) (catch ${'$'}e-f32 ${'$'}h)
+                    (throw ${'$'}e-f32 (local.get 0))
+                    (f32.const 0)
+                  )
+                  (return)
+                )
+                (return)
+              )
+
+              (func (export "throw-catch-param-i64") (param i64) (result i64)
+                (block ${'$'}h (result i64)
+                  (try_table (result i64) (catch ${'$'}e-i64 ${'$'}h)
+                    (throw ${'$'}e-i64 (local.get 0))
+                    (i64.const 2)
+                  )
+                  (return)
+                )
+                (return)
+              )
+
+              (func (export "throw-catch-param-f64") (param f64) (result f64)
+                (block ${'$'}h (result f64)
+                  (try_table (result f64) (catch ${'$'}e-f64 ${'$'}h)
+                    (throw ${'$'}e-f64 (local.get 0))
+                    (f64.const 0)
+                  )
+                  (return)
+                )
+                (return)
+              )
+
+              (func (export "throw-catch_ref-param-i32") (param i32) (result i32)
+                (block ${'$'}h (result i32 exnref)
+                  (try_table (result i32) (catch_ref ${'$'}e-i32 ${'$'}h)
+                    (throw ${'$'}e-i32 (local.get 0))
+                    (i32.const 2)
+                  )
+                  (return)
+                )
+                (drop) (return)
+              )
+
+              (func (export "throw-catch_ref-param-f32") (param f32) (result f32)
+                (block ${'$'}h (result f32 exnref)
+                  (try_table (result f32) (catch_ref ${'$'}e-f32 ${'$'}h)
+                    (throw ${'$'}e-f32 (local.get 0))
+                    (f32.const 0)
+                  )
+                  (return)
+                )
+                (drop) (return)
+              )
+
+              (func (export "throw-catch_ref-param-i64") (param i64) (result i64)
+                (block ${'$'}h (result i64 exnref)
+                  (try_table (result i64) (catch_ref ${'$'}e-i64 ${'$'}h)
+                    (throw ${'$'}e-i64 (local.get 0))
+                    (i64.const 2)
+                  )
+                  (return)
+                )
+                (drop) (return)
+              )
+
+              (func (export "throw-catch_ref-param-f64") (param f64) (result f64)
+                (block ${'$'}h (result f64 exnref)
+                  (try_table (result f64) (catch_ref ${'$'}e-f64 ${'$'}h)
+                    (throw ${'$'}e-f64 (local.get 0))
+                    (f64.const 0)
+                  )
+                  (return)
+                )
+                (drop) (return)
+              )
+
+              (func ${'$'}throw-param-i32 (param i32) (throw ${'$'}e-i32 (local.get 0)))
+              (func (export "catch-param-i32") (param i32) (result i32)
+                (block ${'$'}h (result i32)
+                  (try_table (result i32) (catch ${'$'}e-i32 ${'$'}h)
+                    (i32.const 0)
+                    (call ${'$'}throw-param-i32 (local.get 0))
+                  )
+                  (return)
+                )
+              )
+
+              (func (export "catch-imported") (result i32)
+                (block ${'$'}h
+                  (try_table (result i32) (catch ${'$'}imported-e0 ${'$'}h)
+                    (call ${'$'}imported-throw (i32.const 1))
+                  )
+                  (return)
+                )
+                (i32.const 2)
+              )
+
+              (func (export "catch-imported-alias") (result i32)
+                (block ${'$'}h
+                  (try_table (result i32) (catch ${'$'}imported-e0 ${'$'}h)
+                    (throw ${'$'}imported-e0-alias (i32.const 1))
+                  )
+                  (return)
+                )
+                (i32.const 2)
+              )
+
+              (func (export "catchless-try") (param i32) (result i32)
+                (block ${'$'}h
+                  (try_table (result i32) (catch ${'$'}e0 ${'$'}h)
+                    (try_table (result i32) (call ${'$'}throw-if (local.get 0)))
+                  )
+                  (return)
+                )
+                (i32.const 1)
+              )
+
+              (func (export "try-with-param")
+                (i32.const 0) (try_table (param i32) (drop))
+              )
+
+              (func (export "duplicated-catches") (result i32)
+                (block
+                  (block
+                    (try_table (catch ${'$'}e0 0) (catch ${'$'}e0 1)
+                      (throw ${'$'}e0)
+                    )
+                  )
+                  (return (i32.const 2))
+                )
+                (return (i32.const 3))
+              )
+
+              (func (export "catch-all-before-catch") (result i32)
+                (block
+                  (block
+                    (try_table (catch_all 0) (catch ${'$'}e0 1)
+                      (throw ${'$'}e0)
+                    )
+                  )
+                  (return (i32.const 2))
+                )
+                (return (i32.const 3))
+              )
+
+              (func (export "catch-all-param") (result i32)
+                (i32.const 1)
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h) (throw ${'$'}e-i32 (i32.const 42)))
+                  (unreachable)
+                )
+              )
+
+              (func (export "catch-all-ref-param") (result i32)
+                (i32.const 1)
+                (block ${'$'}h (result exnref)
+                  (try_table (catch_all_ref ${'$'}h) (throw ${'$'}e-i32 (i32.const 42)))
+                  (unreachable)
+                )
+                (drop)
+              )
+
+              (func (export "break-try-catch") (result i32)
+                (local ${'$'}n i32)
+                (block ${'$'}h (result i32)
+                  (try_table (catch ${'$'}e-i32 ${'$'}h)
+                    (block ${'$'}l
+                      (i32.const 1) (i32.const 2) (i32.const 3)
+                      (try_table (catch_all ${'$'}l) (br ${'$'}l))
+                      (unreachable)
+                    )
+                    (local.set ${'$'}n (i32.add (local.get ${'$'}n) (i32.const 1)))
+                    (throw ${'$'}e-i32 (i32.const 6))
+                  )
+                  (unreachable)
+                )
+                (i32.add (local.get ${'$'}n))
+              )
+
+              (func (export "break-try-catch-loop") (result i32)
+                (local ${'$'}i i32)
+                (local ${'$'}n i32)
+                (block ${'$'}h (result i32)
+                  (try_table (catch ${'$'}e-i32 ${'$'}h)
+                    (loop ${'$'}continue
+                      (block ${'$'}l
+                        (i32.const 1) (i32.const 2) (i32.const 3)
+                        (try_table (catch_all ${'$'}l) (br ${'$'}l))
+                        (unreachable)
+                      )
+                      (local.set ${'$'}i (i32.add (local.get ${'$'}i) (i32.const 1)))
+                      (br_if ${'$'}continue (i32.lt_u (local.get ${'$'}i) (i32.const 3)))
+                    )
+                    (local.set ${'$'}n (i32.add (local.get ${'$'}n) (i32.const 1)))
+                    (throw ${'$'}e-i32 (i32.const 6))
+                  )
+                  (unreachable)
+                )
+                (i32.add (local.get ${'$'}n))
+              )
+
+              (func (export "break-try-catch-uncaught")
+                (block ${'$'}l
+                  (i32.const 1) (i32.const 2) (i32.const 3)
+                  (try_table (catch ${'$'}e0 ${'$'}l) (br ${'$'}l))
+                  (unreachable)
+                )
+                (try_table (catch ${'$'}e0 0) (throw ${'$'}e-i32 (i32.const 6)))
+              )
+
+              (func ${'$'}return-in-try-catch
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h) (return))
+                )
+              )
+              (func (export "return-try-catch") (result i32)
+                (local ${'$'}n i32)
+                (block ${'$'}h (result i32)
+                  (try_table (catch ${'$'}e-i32 ${'$'}h)
+                    (call ${'$'}return-in-try-catch)
+                    (local.set ${'$'}n (i32.add (local.get ${'$'}n) (i32.const 1)))
+                    (throw ${'$'}e-i32 (i32.const 6))
+                  )
+                  (unreachable)
+                )
+                (i32.add (local.get ${'$'}n))
+              )
+
+              ;; Additional boundary tests
+              (func (export "throw-ref-null-exn")
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h)
+                    (throw_ref (ref.null exn))
+                  )
+                )
+              )
+
+              (func (export "throw-ref-null-noexn")
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h)
+                    (throw_ref (ref.null noexn))
+                  )
+                )
+              )
+
+              (func (export "throw-catch-v128") (param v128) (result v128)
+                (block ${'$'}h (result v128)
+                  (try_table (result v128) (catch ${'$'}e-v128 ${'$'}h)
+                    (throw ${'$'}e-v128 (local.get 0))
+                  )
+                  (return)
+                )
+              )
+
+              (func (export "throw-catch-snan-f32") (result i32)
+                (block ${'$'}h (result f32)
+                  (try_table (result f32) (catch ${'$'}e-f32 ${'$'}h)
+                    (throw ${'$'}e-f32 (f32.reinterpret_i32 (i32.const 0x7f800001)))
+                  )
+                  (return (i32.const 0))
+                )
+                (i32.reinterpret_f32)
+              )
+
+              (func (export "throw-catch-snan-f64") (result i64)
+                (block ${'$'}h (result f64)
+                  (try_table (result f64) (catch ${'$'}e-f64 ${'$'}h)
+                    (throw ${'$'}e-f64 (f64.reinterpret_i64 (i64.const 0x7ff0000000000001)))
+                  )
+                  (return (i64.const 0))
+                )
+                (i64.reinterpret_f64)
+              )
+
+              (func ${'$'}dummy-fn (result i32) (i32.const 77))
+              (elem declare func ${'$'}dummy-fn)
+              (func (export "throw-catch-mixed") (param externref) (result i32 i64 i32 i64 v128 i32 externref i32)
+                (local ${'$'}inner exnref)
+                (local ${'$'}r_exn exnref)
+                (local ${'$'}r_ext externref)
+                (local ${'$'}r_fn funcref)
+                (local ${'$'}r_v128 v128)
+                (local ${'$'}r_f64 f64)
+                (local ${'$'}r_f32 f32)
+                (local ${'$'}r_i64 i64)
+                (local ${'$'}r_i32 i32)
+                (block ${'$'}h0 (result exnref)
+                  (try_table (catch_ref ${'$'}e0 ${'$'}h0) (throw ${'$'}e0))
+                  (unreachable)
+                )
+                (local.set ${'$'}inner)
+                (block ${'$'}h (result i32 i64 f32 f64 v128 funcref externref exnref)
+                  (try_table (catch ${'$'}e-mixed ${'$'}h)
+                    (throw ${'$'}e-mixed
+                      (i32.const 123)
+                      (i64.const 456789012345)
+                      (f32.reinterpret_i32 (i32.const 0x7f800005))
+                      (f64.reinterpret_i64 (i64.const 0x7ff0000000000009))
+                      (v128.const i64x2 0x1122334455667788 0x99aabbccddeeff00)
+                      (ref.func ${'$'}dummy-fn)
+                      (local.get 0)
+                      (local.get ${'$'}inner)
+                    )
+                  )
+                  (unreachable)
+                )
+                (local.set ${'$'}r_exn)
+                (local.set ${'$'}r_ext)
+                (local.set ${'$'}r_fn)
+                (local.set ${'$'}r_v128)
+                (local.set ${'$'}r_f64)
+                (local.set ${'$'}r_f32)
+                (local.set ${'$'}r_i64)
+                (local.set ${'$'}r_i32)
+                (local.get ${'$'}r_i32)
+                (local.get ${'$'}r_i64)
+                (i32.reinterpret_f32 (local.get ${'$'}r_f32))
+                (i64.reinterpret_f64 (local.get ${'$'}r_f64))
+                (local.get ${'$'}r_v128)
+                (ref.is_null (local.get ${'$'}r_fn))
+                (local.get ${'$'}r_ext)
+                (ref.is_null (local.get ${'$'}r_exn))
+              )
+
+              ;; Non-empty operand stack prefix preservation across catch
+              (func (export "preserve-prefix-stack") (result i32 i64 v128 i32)
+                (i32.const 10)
+                (i64.const 20)
+                (v128.const i64x2 0xaaaaaaaaaaaaaaaa 0x5555555555555555)
+                (block ${'$'}h (result i32)
+                  (try_table (result i32) (catch ${'$'}e-i32 ${'$'}h)
+                    (i32.const 999)
+                    (throw ${'$'}e-i32 (i32.const 30))
+                  )
+                )
+              )
+
+              ;; Catch targeting a loop label (re-enters loop with caught payload as loop param)
+              (func (export "catch-to-loop") (result i32)
+                (local ${'$'}acc i32)
+                (local ${'$'}n i32)
+                (i32.const 3)
+                (loop ${'$'}again (param i32) (result i32)
+                  (local.set ${'$'}n)
+                  (if (i32.le_s (local.get ${'$'}n) (i32.const 0))
+                    (then (return (local.get ${'$'}acc)))
+                  )
+                  (local.set ${'$'}acc (i32.add (local.get ${'$'}acc) (local.get ${'$'}n)))
+                  (try_table (catch ${'$'}e-i32 ${'$'}again)
+                    (throw ${'$'}e-i32 (i32.sub (local.get ${'$'}n) (i32.const 1)))
+                  )
+                  (unreachable)
+                )
+              )
+
+              ;; nullexnref <: exnref subtyping in global, table, and element segment
+              (global ${'$'}g-exn (mut exnref) (ref.null noexn))
+              (table ${'$'}t-exn 2 exnref)
+              (elem (table ${'$'}t-exn) (i32.const 0) exnref (item (ref.null noexn)))
+              (func (export "nullexnref-subtyping") (result i32)
+                (local ${'$'}e exnref)
+                (block ${'$'}h (result exnref)
+                  (try_table (catch_all_ref ${'$'}h) (throw ${'$'}e0))
+                  (unreachable)
+                )
+                (local.set ${'$'}e)
+                (global.set ${'$'}g-exn (local.get ${'$'}e))
+                (table.set ${'$'}t-exn (i32.const 1) (global.get ${'$'}g-exn))
+                (i32.add
+                  (ref.is_null (table.get ${'$'}t-exn (i32.const 0)))
+                  (i32.mul (i32.const 10) (ref.is_null (table.get ${'$'}t-exn (i32.const 1))))
+                )
+              )
+
+              ;; Empty-body try_table (no real JVM instructions inside try region)
+              (func (export "empty-try-table") (result i32)
+                (block ${'$'}h
+                  (try_table (catch_all ${'$'}h))
+                )
+                (i32.const 88)
+              )
+            )
+
+            (assert_return (invoke "simple-throw-catch" (i32.const 0)) (i32.const 23))
+            (assert_return (invoke "simple-throw-catch" (i32.const 1)) (i32.const 42))
+            (assert_trap (invoke "unreachable-not-caught") "unreachable")
+            (assert_return (invoke "trap-in-callee" (i32.const 7) (i32.const 2)) (i32.const 3))
+            (assert_trap (invoke "trap-in-callee" (i32.const 1) (i32.const 0)) "integer divide by zero")
+            (assert_return (invoke "catch-complex-1" (i32.const 0)) (i32.const 3))
+            (assert_return (invoke "catch-complex-1" (i32.const 1)) (i32.const 4))
+            (assert_exception (invoke "catch-complex-1" (i32.const 2)))
+            (assert_return (invoke "catch-complex-2" (i32.const 0)) (i32.const 3))
+            (assert_return (invoke "catch-complex-2" (i32.const 1)) (i32.const 4))
+            (assert_exception (invoke "catch-complex-2" (i32.const 2)))
+            (assert_return (invoke "throw-catch-param-i32" (i32.const 0)) (i32.const 0))
+            (assert_return (invoke "throw-catch-param-i32" (i32.const 1)) (i32.const 1))
+            (assert_return (invoke "throw-catch-param-i32" (i32.const 10)) (i32.const 10))
+            (assert_return (invoke "throw-catch-param-f32" (f32.const 5.0)) (f32.const 5.0))
+            (assert_return (invoke "throw-catch-param-f32" (f32.const 10.5)) (f32.const 10.5))
+            (assert_return (invoke "throw-catch-param-i64" (i64.const 5)) (i64.const 5))
+            (assert_return (invoke "throw-catch-param-i64" (i64.const 0)) (i64.const 0))
+            (assert_return (invoke "throw-catch-param-i64" (i64.const -1)) (i64.const -1))
+            (assert_return (invoke "throw-catch-param-f64" (f64.const 5.0)) (f64.const 5.0))
+            (assert_return (invoke "throw-catch-param-f64" (f64.const 10.5)) (f64.const 10.5))
+            (assert_return (invoke "throw-catch_ref-param-i32" (i32.const 0)) (i32.const 0))
+            (assert_return (invoke "throw-catch_ref-param-i32" (i32.const 1)) (i32.const 1))
+            (assert_return (invoke "throw-catch_ref-param-i32" (i32.const 10)) (i32.const 10))
+            (assert_return (invoke "throw-catch_ref-param-f32" (f32.const 5.0)) (f32.const 5.0))
+            (assert_return (invoke "throw-catch_ref-param-f32" (f32.const 10.5)) (f32.const 10.5))
+            (assert_return (invoke "throw-catch_ref-param-i64" (i64.const 5)) (i64.const 5))
+            (assert_return (invoke "throw-catch_ref-param-i64" (i64.const 0)) (i64.const 0))
+            (assert_return (invoke "throw-catch_ref-param-i64" (i64.const -1)) (i64.const -1))
+            (assert_return (invoke "throw-catch_ref-param-f64" (f64.const 5.0)) (f64.const 5.0))
+            (assert_return (invoke "throw-catch_ref-param-f64" (f64.const 10.5)) (f64.const 10.5))
+            (assert_return (invoke "catch-param-i32" (i32.const 5)) (i32.const 5))
+            (assert_return (invoke "catch-imported") (i32.const 2))
+            (assert_return (invoke "catch-imported-alias") (i32.const 2))
+            (assert_return (invoke "catchless-try" (i32.const 0)) (i32.const 0))
+            (assert_return (invoke "catchless-try" (i32.const 1)) (i32.const 1))
+            (assert_return (invoke "try-with-param"))
+            (assert_return (invoke "duplicated-catches") (i32.const 2))
+            (assert_return (invoke "catch-all-before-catch") (i32.const 2))
+            (assert_return (invoke "catch-all-param") (i32.const 1))
+            (assert_return (invoke "catch-all-ref-param") (i32.const 1))
+            (assert_return (invoke "break-try-catch") (i32.const 7))
+            (assert_return (invoke "break-try-catch-loop") (i32.const 7))
+            (assert_exception (invoke "break-try-catch-uncaught"))
+            (assert_return (invoke "return-try-catch") (i32.const 7))
+
+            ;; Boundary assertions
+            (assert_trap (invoke "throw-ref-null-exn") "null exception reference")
+            (assert_trap (invoke "throw-ref-null-noexn") "null exception reference")
+            (assert_return
+              (invoke "throw-catch-v128" (v128.const i64x2 0x0123456789abcdef 0xfedcba9876543210))
+              (v128.const i64x2 0x0123456789abcdef 0xfedcba9876543210)
+            )
+            (assert_return (invoke "throw-catch-snan-f32") (i32.const 0x7f800001))
+            (assert_return (invoke "throw-catch-snan-f64") (i64.const 0x7ff0000000000001))
+            (assert_return
+              (invoke "throw-catch-mixed" (ref.extern 42))
+              (i32.const 123)
+              (i64.const 456789012345)
+              (i32.const 0x7f800005)
+              (i64.const 0x7ff0000000000009)
+              (v128.const i64x2 0x1122334455667788 0x99aabbccddeeff00)
+              (i32.const 0)
+              (ref.extern 42)
+              (i32.const 0)
+            )
+            (assert_return
+              (invoke "preserve-prefix-stack")
+              (i32.const 10)
+              (i64.const 20)
+              (v128.const i64x2 0xaaaaaaaaaaaaaaaa 0x5555555555555555)
+              (i32.const 30)
+            )
+            (assert_return (invoke "catch-to-loop") (i32.const 6))
+            (assert_return (invoke "nullexnref-subtyping") (i32.const 1))
+            (assert_return (invoke "empty-try-table") (i32.const 88))
+            """.trimIndent(),
+        )
+        val rel = "_custom/exceptions_try_table_core.wast"
+        val run = WastRun(wastFile, rel).also { activeRuns.add(it) }
+        return listOf(DynamicContainer.dynamicContainer(rel, run.tests()))
+    }
+
     private class LinkageException(message: String) : RuntimeException(message)
 
     private data class ExternHostRef(val id: String) {
@@ -274,6 +871,11 @@ class CoreWasmConformanceTest {
             val mutability: IrMutability,
             val reader: () -> Any?,
             val importArgValue: Any?,
+        ) : ExportedItem
+
+        data class Tag(
+            val tag: WasmTag,
+            val canonicalSig: String,
         ) : ExportedItem
     }
 
@@ -512,6 +1114,14 @@ class CoreWasmConformanceTest {
                         throw AssertionError("Trap message mismatch for '$expectedText': got '${trap.message}'", trap)
                     }
                 }
+                "assert_exception" -> {
+                    val e = runCatching { executeAction(c.getValue("action").jsonObject) }.exceptionOrNull()
+                    if (e is TestAbortedException) throw e
+                    val exn = e?.let { generateSequence(it) { cur -> cur.cause }.filterIsInstance<WasmException>().firstOrNull() }
+                    if (exn == null) {
+                        throw AssertionError("Expected a WasmException, got ${e ?: "a normal return"}", e)
+                    }
+                }
                 "assert_exhaustion" -> {
                     val e = runCatching { executeAction(c.getValue("action").jsonObject) }.exceptionOrNull()
                     if (e is TestAbortedException) throw e
@@ -648,6 +1258,7 @@ class CoreWasmConformanceTest {
             val resolvedMemories = resolveImportedMemories(ir)
             val resolvedTables = resolveImportedTables(ir)
             val resolvedGlobals = resolveImportedGlobals(ir)
+            val resolvedTags = resolveImportedTags(ir)
             val resolvedFuncs = resolveImportedFuncs(ir)
 
             val loader = CompiledModuleClassLoader(compiled)
@@ -665,6 +1276,7 @@ class CoreWasmConformanceTest {
                     ctorArgs += g.importArgValue
                 }
             }
+            for (tag in resolvedTags) ctorArgs += tag.tag
 
             val importsInterface = compiled.importsInterfaceInternalName?.let { internal ->
                 val ifaceClass = loader.loadClass(internal.replace('/', '.'))
@@ -700,7 +1312,7 @@ class CoreWasmConformanceTest {
                 throw e.targetException
             }
 
-            val exportMap = buildExportsMap(ir, compiled, loader, instance, resolvedMemories, resolvedTables, resolvedGlobals, resolvedFuncs)
+            val exportMap = buildExportsMap(ir, compiled, loader, instance, resolvedMemories, resolvedTables, resolvedGlobals, resolvedTags, resolvedFuncs)
             return ModuleRuntime(exportMap)
         }
 
@@ -756,10 +1368,28 @@ class CoreWasmConformanceTest {
             ir.importedGlobals.map { imp ->
                 val item = lookupImport(imp.module, imp.name) as? ExportedItem.Global
                     ?: throw LinkageException("incompatible import type for global '${imp.module}'.'${imp.name}'")
-                if (item.valType != imp.globalType.valueType || item.mutability != imp.globalType.mutability) {
+                val typeMatches = when (imp.globalType.mutability) {
+                    IrMutability.CONST -> item.valType.isAssignableTo(imp.globalType.valueType)
+                    IrMutability.VAR -> item.valType == imp.globalType.valueType
+                }
+                if (!typeMatches || item.mutability != imp.globalType.mutability) {
                     throw LinkageException(
                         "incompatible import type for global '${imp.module}'.'${imp.name}': " +
                             "${item.mutability} ${item.valType} vs ${imp.globalType.mutability} ${imp.globalType.valueType}",
+                    )
+                }
+                item
+            }
+
+        private fun resolveImportedTags(ir: IrModule): List<ExportedItem.Tag> =
+            ir.importedTags.map { imp ->
+                val expectedSig = ir.types[imp.typeIndex].compactSignature
+                val item = lookupImport(imp.module, imp.name) as? ExportedItem.Tag
+                    ?: throw LinkageException("incompatible import type for tag '${imp.module}'.'${imp.name}'")
+                if (item.canonicalSig != expectedSig) {
+                    throw LinkageException(
+                        "incompatible import type for tag '${imp.module}'.'${imp.name}': " +
+                            "${item.canonicalSig} vs $expectedSig",
                     )
                 }
                 item
@@ -838,6 +1468,7 @@ class CoreWasmConformanceTest {
             resolvedMemories: List<ExportedItem.Memory>,
             resolvedTables: List<ExportedItem.Table>,
             resolvedGlobals: List<ExportedItem.Global>,
+            resolvedTags: List<ExportedItem.Tag>,
             resolvedFuncs: List<ExportedItem.Func>,
         ): Map<String, ExportedItem> {
             val map = LinkedHashMap<String, ExportedItem>(compiled.exports.size)
@@ -847,6 +1478,8 @@ class CoreWasmConformanceTest {
             resolvedTables.forEachIndexed { idx, t -> tabByIndex[idx] = t }
             val globByIndex = HashMap<Int, ExportedItem.Global>()
             resolvedGlobals.forEachIndexed { idx, g -> globByIndex[idx] = g }
+            val tagByIndex = HashMap<Int, ExportedItem.Tag>()
+            resolvedTags.forEachIndexed { idx, tag -> tagByIndex[idx] = tag }
 
             for (exp in compiled.exports) {
                 when (exp) {
@@ -961,6 +1594,13 @@ class CoreWasmConformanceTest {
                             }
                         }
                     }
+                    is CompiledExport.Tag -> {
+                        val existing = tagByIndex[exp.index]
+                        map[exp.name] = existing ?: ExportedItem.Tag(
+                            tag = instance.javaClass.getField(exp.fieldName).get(instance) as WasmTag,
+                            canonicalSig = exp.tagType.compactSignature,
+                        )
+                    }
                 }
             }
             return map
@@ -991,7 +1631,11 @@ class CoreWasmConformanceTest {
                         spill.v128[base] = r.lo
                         spill.v128[base + 1] = r.hi
                     }
-                    IrValType.FUNCREF, IrValType.EXTERNREF -> spill.refs[ref++] = v
+                    IrValType.FUNCREF,
+                    IrValType.EXTERNREF,
+                    IrValType.EXNREF,
+                    IrValType.NULLEXNREF,
+                    -> spill.refs[ref++] = v
                 }
             }
         }
@@ -1020,7 +1664,11 @@ class CoreWasmConformanceTest {
                         val base = v128++ * 2
                         V128Result(spill.v128[base], spill.v128[base + 1])
                     }
-                    IrValType.FUNCREF, IrValType.EXTERNREF -> spill.refs[ref++]
+                    IrValType.FUNCREF,
+                    IrValType.EXTERNREF,
+                    IrValType.EXNREF,
+                    IrValType.NULLEXNREF,
+                    -> spill.refs[ref++]
                 }
             }
             return out
@@ -1069,6 +1717,10 @@ class CoreWasmConformanceTest {
                     null -> error("Missing externref arg value: $obj")
                     "null" -> null
                     else -> externRefs.getOrPut(value) { ExternHostRef(value) }
+                }
+                "exnref", "nullexnref" -> when (value) {
+                    "null" -> null
+                    else -> error("Unsupported $type arg value: $obj")
                 }
                 else -> error("Unsupported arg type '$type' in $obj")
             }
@@ -1135,6 +1787,11 @@ class CoreWasmConformanceTest {
                     null -> actual != null
                     "null" -> actual == null
                     else -> (actual as? ExternHostRef)?.id == value
+                }
+                "exnref", "nullexnref" -> when (value) {
+                    null -> actual is WasmException
+                    "null" -> actual == null
+                    else -> false
                 }
                 "refnull" -> actual == null
                 else -> error("Unsupported expected type '$type' in $expected")

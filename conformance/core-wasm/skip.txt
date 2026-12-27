@@ -12,34 +12,15 @@
 return_call.wast            # #340: tail-call not yet implemented
 return_call_indirect.wast   # #340: tail-call not yet implemented
 return_call_ref.wast        # #340 / #343: tail-call and typed function references not yet implemented
-
-# Exception Handling (#341): try_table, throw, throw_ref, exnref, and tag section
-exceptions/                 # #341: exception handling not yet implemented
-instance.wast               # #341 / #343: exception tags and typed table initializers not yet implemented
-imports.wast:3              # #341: auxiliary test module exports exception tags
-imports.wast:35             # #341: module imports exception tags
-imports.wast:128            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:129            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:130            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:131            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:132            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:133            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:134            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:240            # #341: assert_unlinkable for exception tag import
-imports.wast:244            # #341: assert_unlinkable for exception tag import
-imports.wast:248            # #341: assert_unlinkable for exception tag import
-imports.wast:252            # #341: assert_unlinkable for exception tag import
-imports.wast:256            # #341: assert_unlinkable for exception tag import
-imports.wast:291            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:292            # #341: depends on module "test" registered after imports.wast:3
-imports.wast:293            # #341: depends on module "test" registered after imports.wast:3
-linking.wast:686            # #341: assert_unlinkable with exception tag import
+exceptions/try_table.wast:10   # #340: module uses return_call / return_call_indirect (pure EH cases covered in _custom/exceptions_try_table_core.wast)
 
 # Memory64 / Table64 (#342): 64-bit linear memory and table addressing
 memory64/                   # #342: memory64 and table64 not yet implemented
 
 # Typed Function References and Generalized Reference Types (#343):
 # function-references, non-null reference types, and typed table initializers
+instance.wast               # #343: typed table initializers not yet implemented
+exceptions/try_table.wast:511  # #343: non-null typed function reference (ref $t) and (ref exn)
 br_on_non_null.wast         # #343: function-references not yet implemented
 br_on_null.wast             # #343: function-references not yet implemented
 call_ref.wast               # #343: function-references not yet implemented
@@ -95,9 +76,9 @@ linking.wast:443            # #343: concrete indexed heap type in table
 linking.wast:451            # #343: concrete indexed heap type in imported table
 linking.wast:468            # #343: assert_unlinkable with typed ref table
 linking.wast:472            # #343: assert_unlinkable with typed ref table
-linking.wast:632            # #341 / #343: concrete indexed heap type table and exception tag
-linking.wast:642            # #341 / #343: concrete indexed heap type table and exception tag import
-linking.wast:656            # #341 / #343: concrete indexed heap type table and exception tag import
+linking.wast:632            # #343: concrete indexed heap type table
+linking.wast:642            # #343: concrete indexed heap type table import
+linking.wast:656            # #343: concrete indexed heap type table import
 linking.wast:672            # #343: assert_unlinkable with typed ref global
 linking.wast:679            # #343: assert_unlinkable with typed ref table
 table.wast:14               # #343: concrete indexed heap type in table
@@ -111,7 +92,15 @@ unreached-valid.wast:96     # #343: non-null ref funcref in function result
 
 # Garbage Collection (#344): wasm-gc types, recursive type groups, and subtyping
 gc/                         # #344: wasm-gc not yet implemented
-ref_null.wast               # #341 / #343 / #344: GC abstract heap types, exnref, and typed funcref not yet implemented
+exceptions/cast.wast        # #344: ref.test / ref.cast / subtyping not yet implemented
+exceptions/tag.wast:30      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:40      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:49      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:67      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:76      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:84      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:93      # #344: subtyping (sub) not yet implemented
+ref_null.wast               # #343 / #344: GC abstract heap types and typed funcref not yet implemented
 type-canon.wast             # #344: recursive type canonicalization not yet implemented
 type-equivalence.wast       # #344: recursive type equivalence not yet implemented
 type-rec.wast               # #344: recursive type groups not yet implemented
