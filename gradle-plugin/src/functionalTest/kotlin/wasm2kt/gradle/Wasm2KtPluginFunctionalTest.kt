@@ -1255,17 +1255,17 @@ class Wasm2KtPluginFunctionalTest {
 
     @Test
     fun `unsupported Core Wasm feature on AOT fails clearly at compile time`(@TempDir dir: File) {
-        // Minimal component wrapping one Core Wasm module with `return_call 0` (tail-call proposal).
-        val tailCallComponent = byteArrayOf(
+        // Minimal component wrapping one Core Wasm module with `atomic.fence` (threads proposal, outside Core Wasm 3.0).
+        val threadsComponent = byteArrayOf(
             0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
-            0x01, 0x1a,
+            0x01, 0x1b,
             0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
             0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
             0x03, 0x02, 0x01, 0x00,
-            0x0a, 0x06, 0x01, 0x04, 0x00, 0x12, 0x00, 0x0b,
+            0x0a, 0x07, 0x01, 0x05, 0x00, 0xfe.toByte(), 0x03, 0x00, 0x0b,
         )
-        Files.write(dir.resolve("tailcall.wasm").toPath(), tailCallComponent)
-        dir.resolve("settings.gradle.kts").writeText("rootProject.name = \"tailcall-consumer\"\n$ISOLATED_BUILD_CACHE")
+        Files.write(dir.resolve("threads.wasm").toPath(), threadsComponent)
+        dir.resolve("settings.gradle.kts").writeText("rootProject.name = \"threads-consumer\"\n$ISOLATED_BUILD_CACHE")
         dir.resolve("build.gradle.kts").writeText(
             """
             plugins { id("io.github.wasm2kt") }
@@ -1275,23 +1275,23 @@ class Wasm2KtPluginFunctionalTest {
             }
             wasm2kt {
                 components {
-                    register("tailcall") {
-                        source.set(file("tailcall.wasm"))
-                        packageName.set("com.example.tailcall")
+                    register("threads") {
+                        source.set(file("threads.wasm"))
+                        packageName.set("com.example.threads")
                     }
                 }
             }
             """.trimIndent(),
         )
 
-        val failed = runner(dir, "wasm2ktCompileTailcall").buildAndFail()
-        assertEquals(TaskOutcome.FAILED, failed.task(":wasm2ktCompileTailcall")?.outcome, failed.output)
-        assertTrue("tail-call" in failed.output, failed.output)
+        val failed = runner(dir, "wasm2ktCompileThreads").buildAndFail()
+        assertEquals(TaskOutcome.FAILED, failed.task(":wasm2ktCompileThreads")?.outcome, failed.output)
+        assertTrue("threads" in failed.output, failed.output)
         assertFalse("Wasm2KtBackend.CHICORY" in failed.output, failed.output)
 
-        val genFailed = runner(dir, "wasm2ktGenerateTailcall").buildAndFail()
-        assertEquals(TaskOutcome.FAILED, genFailed.task(":wasm2ktGenerateTailcall")?.outcome, genFailed.output)
-        assertTrue("tail-call" in genFailed.output, genFailed.output)
+        val genFailed = runner(dir, "wasm2ktGenerateThreads").buildAndFail()
+        assertEquals(TaskOutcome.FAILED, genFailed.task(":wasm2ktGenerateThreads")?.outcome, genFailed.output)
+        assertTrue("threads" in genFailed.output, genFailed.output)
         assertFalse("Wasm2KtBackend.CHICORY" in genFailed.output, genFailed.output)
     }
 

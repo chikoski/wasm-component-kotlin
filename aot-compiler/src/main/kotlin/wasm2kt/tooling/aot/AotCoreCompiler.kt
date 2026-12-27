@@ -403,10 +403,11 @@ object AotCoreCompiler {
         val cw = AotModuleClassEmitter.AotClassWriter(prefixSlash)
         cn.accept(cw)
         val lengths = AotModuleClassEmitter.readMethodCodeLengths(cw.toByteArray())
+        val tailMethodName = AotNames.funcTailMethodName(plan.fn.index)
         var rootBytes = 0
         var maxHelperBytes = 0
         for ((key, len) in lengths) {
-            if (key.name == rootMethodName) {
+            if (key.name == rootMethodName || key.name == tailMethodName) {
                 rootBytes = maxOf(rootBytes, len)
             } else {
                 maxHelperBytes = maxOf(maxHelperBytes, len)

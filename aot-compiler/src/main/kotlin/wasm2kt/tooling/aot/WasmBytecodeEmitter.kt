@@ -71,15 +71,20 @@ internal object WasmBytecodeEmitter {
         plan: FunctionSplitPlan,
         ctx: ModuleEmitContext,
     ): List<MethodNode> {
-        val methods = ArrayList<MethodNode>(1 + plan.helpers.size)
+        val methods = ArrayList<MethodNode>(1 + plan.helpers.size + if (plan.usesTrampoline) 1 else 0)
         for (helper in plan.helpers) {
             methods += emitHelperMethod(plan, helper, ctx)
         }
-        methods += emitRootMethod(plan, ctx)
+        if (plan.usesTrampoline) {
+            methods += emitTailEntryWrapper(plan, ctx)
+            methods += emitRootMethod(plan, ctx, isTailStep = true)
+        } else {
+            methods += emitRootMethod(plan, ctx, isTailStep = false)
+        }
         return methods
     }
 
-    private fun emitRootMethod(
+    private fun emitTailEntryWrapper(
         plan: FunctionSplitPlan,
         ctx: ModuleEmitContext,
     ): MethodNode {
@@ -87,6 +92,177 @@ internal object WasmBytecodeEmitter {
         val directCount = AotNames.countDirectParams(fn.type.params)
         val desc = AotNames.staticFuncDescriptor(ctx.instanceInternalName, fn.type, directCount)
         val mn = MethodNode(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, AotNames.funcMethodName(fn.index), desc, null, null)
+        val insns = mn.instructions
+
+        val paramSlots = IntArray(directCount)
+        var nextSlot = 0
+        for (i in 0 until directCount) {
+            paramSlots[i] = nextSlot
+            nextSlot += AotNames.slotSize(fn.type.params[i])
+        }
+        val instSlot = nextSlot++
+        val frameSlot = nextSlot++
+        val scratchSlot = nextSlot
+
+        insns.add(TypeInsnNode(Opcodes.NEW, AotNames.TAIL_CALL_FRAME_INTERNAL))
+        insns.add(InsnNode(Opcodes.DUP))
+        insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.TAIL_CALL_FRAME_INTERNAL, "<init>", "()V", false))
+        insns.add(VarInsnNode(Opcodes.ASTORE, frameSlot))
+
+        for (i in 0 until directCount) {
+            AotNames.emitLoadLocal(insns, fn.type.params[i], paramSlots[i])
+        }
+        insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+        val target = ctx.funcTarget(fn.index)
+        val tailDesc = AotNames.staticTailStepDescriptor(ctx.instanceInternalName, fn.type, directCount)
+        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, target.ownerInternalName, AotNames.funcTailMethodName(fn.index), tailDesc, false))
+
+        val doneLbl = LabelNode()
+        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "hasPending", "Z"))
+        insns.add(JumpInsnNode(Opcodes.IFEQ, doneLbl))
+        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.TAIL_CALL_TRAMPOLINE_INTERNAL, "run", "(${AotNames.TAIL_CALL_FRAME_DESC})V", false))
+        insns.add(doneLbl)
+
+        val results = fn.type.results
+        when (results.size) {
+            0 -> insns.add(InsnNode(Opcodes.RETURN))
+            1 -> {
+                val vt = results[0]
+                when (vt) {
+                    IrValType.I32 -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI32", "I"))
+                        insns.add(InsnNode(Opcodes.IRETURN))
+                    }
+                    IrValType.I64 -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI64", "J"))
+                        insns.add(InsnNode(Opcodes.LRETURN))
+                    }
+                    IrValType.F32 -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF32", "F"))
+                        insns.add(InsnNode(Opcodes.FRETURN))
+                    }
+                    IrValType.F64 -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF64", "D"))
+                        insns.add(InsnNode(Opcodes.DRETURN))
+                    }
+                    IrValType.V128 -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, "v128Ret", AotNames.V128_RESULT_DESC))
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Lo", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.V128_RESULT_INTERNAL, "lo", "J"))
+                        insns.add(InsnNode(Opcodes.DUP))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Hi", "J"))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
+                        insns.add(InsnNode(Opcodes.ARETURN))
+                    }
+                    IrValType.FUNCREF -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resRef", "Ljava/lang/Object;"))
+                        insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                        insns.add(InsnNode(Opcodes.ARETURN))
+                    }
+                    IrValType.EXNREF, IrValType.NULLEXNREF -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resRef", "Ljava/lang/Object;"))
+                        insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
+                        insns.add(InsnNode(Opcodes.ARETURN))
+                    }
+                    IrValType.EXTERNREF -> {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resRef", "Ljava/lang/Object;"))
+                        insns.add(InsnNode(Opcodes.ARETURN))
+                    }
+                }
+            }
+            else -> {
+                val tupleClass = ctx.multiValueReturnClass(results)
+                val hasRefs = results.any { AotNames.isRef(it) }
+                if (hasRefs) {
+                    insns.add(TypeInsnNode(Opcodes.NEW, tupleClass))
+                    insns.add(InsnNode(Opcodes.DUP))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, tupleClass, "<init>", "()V", false))
+                } else {
+                    val fieldName = "mv_${AotNames.multiValueKey(results)}"
+                    insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                    insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, fieldName, "L$tupleClass;"))
+                }
+                insns.add(VarInsnNode(Opcodes.ASTORE, scratchSlot))
+                val counters = TypeSlotCounters()
+                for (k in results.indices) {
+                    val vt = results[k]
+                    val idx = counters.next(vt)
+                    if (vt == IrValType.V128) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "v128Buf", "[J"))
+                        pushInt(insns, idx * 2)
+                        insns.add(InsnNode(Opcodes.LALOAD))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_lo", "J"))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "v128Buf", "[J"))
+                        pushInt(insns, idx * 2 + 1)
+                        insns.add(InsnNode(Opcodes.LALOAD))
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v${k}_hi", "J"))
+                    } else {
+                        val (bufField, bufDesc, loadOp) = tailBufFieldTriplet(vt)
+                        insns.add(VarInsnNode(Opcodes.ALOAD, scratchSlot))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
+                        insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, bufField, bufDesc))
+                        pushInt(insns, idx)
+                        insns.add(InsnNode(loadOp))
+                        when (vt) {
+                            IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                            IrValType.EXNREF, IrValType.NULLEXNREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
+                            else -> {}
+                        }
+                        insns.add(FieldInsnNode(Opcodes.PUTFIELD, tupleClass, "v$k", AotNames.jvmDesc(vt)))
+                    }
+                }
+                insns.add(VarInsnNode(Opcodes.ALOAD, scratchSlot))
+                insns.add(InsnNode(Opcodes.ARETURN))
+            }
+        }
+        mn.maxStack = 256
+        mn.maxLocals = scratchSlot + 2
+        return mn
+    }
+
+    internal fun tailBufFieldTriplet(vt: IrValType): Triple<String, String, Int> = when (vt) {
+        IrValType.I32 -> Triple("i32Buf", "[I", Opcodes.IALOAD)
+        IrValType.I64 -> Triple("i64Buf", "[J", Opcodes.LALOAD)
+        IrValType.F32 -> Triple("f32Buf", "[F", Opcodes.FALOAD)
+        IrValType.F64 -> Triple("f64Buf", "[D", Opcodes.DALOAD)
+        IrValType.V128 -> error("V128 uses v128Buf with 2-long indexing")
+        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF ->
+            Triple("refBuf", "[Ljava/lang/Object;", Opcodes.AALOAD)
+    }
+
+    private fun emitRootMethod(
+        plan: FunctionSplitPlan,
+        ctx: ModuleEmitContext,
+        isTailStep: Boolean,
+    ): MethodNode {
+        val fn = plan.fn
+        val directCount = AotNames.countDirectParams(fn.type.params)
+        val methodName = if (isTailStep) AotNames.funcTailMethodName(fn.index) else AotNames.funcMethodName(fn.index)
+        val desc = if (isTailStep) {
+            AotNames.staticTailStepDescriptor(ctx.instanceInternalName, fn.type, directCount)
+        } else {
+            AotNames.staticFuncDescriptor(ctx.instanceInternalName, fn.type, directCount)
+        }
+        val mn = MethodNode(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, methodName, desc, null, null)
+        val selfLoopStart = if (plan.hasRootSelfTailCall) LabelNode() else null
 
         val fl = plan.frameLayout
         if (fl != null) {
@@ -101,6 +277,7 @@ internal object WasmBytecodeEmitter {
                 nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
             }
             val instSlot = nextSlot++
+            val tailFrameSlot = if (isTailStep) nextSlot++ else -1
             val frameArraySlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
@@ -128,6 +305,8 @@ internal object WasmBytecodeEmitter {
                 baseWasmOffset = fn.instructions.firstOrNull()?.wasmOffset ?: 0,
                 frameLayout = fl,
                 frameArraySlots = frameArraySlots,
+                tailFrameSlot = tailFrameSlot,
+                selfLoopStart = selfLoopStart,
             )
             builder.emitFrameAllocations()
             for (i in 0 until directCount) {
@@ -149,6 +328,10 @@ internal object WasmBytecodeEmitter {
                         builder.emitSpillLoadToLocal(vt, spillIdx, localSlots[i])
                     }
                 }
+            }
+            if (selfLoopStart != null) {
+                mn.instructions.add(selfLoopStart)
+                builder.emitFrameNonParamZeroInit()
             }
             for (i in fn.params.size until fn.allLocals.size) {
                 val slot = localSlots[i]
@@ -182,6 +365,7 @@ internal object WasmBytecodeEmitter {
             nextSlot += AotNames.slotSize(fn.allLocals[i].valType)
         }
         val instSlot = nextSlot++
+        val tailFrameSlot = if (isTailStep) nextSlot++ else -1
 
         for (i in directCount until fn.params.size) {
             localSlots[i] = nextSlot
@@ -205,6 +389,8 @@ internal object WasmBytecodeEmitter {
             baseWasmOffset = fn.instructions.firstOrNull()?.wasmOffset ?: 0,
             frameLayout = null,
             frameArraySlots = IntArray(0),
+            tailFrameSlot = tailFrameSlot,
+            selfLoopStart = selfLoopStart,
         )
 
         if (directCount < fn.params.size) {
@@ -214,6 +400,9 @@ internal object WasmBytecodeEmitter {
                 i to SplitSpillSlot(vt, spillAlloc.next(vt))
             }
             builder.emitBatchSpillLoadsToLocals(overflowEntries) { localSlots[it] }
+        }
+        if (selfLoopStart != null) {
+            mn.instructions.add(selfLoopStart)
         }
         for (i in fn.params.size until fn.allLocals.size) {
             val slot = localSlots[i]
@@ -254,6 +443,7 @@ internal object WasmBytecodeEmitter {
             val localSlots = IntArray(fn.allLocals.size) { -1 }
             val instSlot = 0
             var nextSlot = 1
+            val tailFrameSlot = if (helper.hasTailCall) nextSlot++ else -1
             val frameArraySlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
             for ((kind, _) in fl.arrayParams) {
                 frameArraySlots[kind] = nextSlot++
@@ -282,6 +472,8 @@ internal object WasmBytecodeEmitter {
                 baseWasmOffset = fn.instructions.firstOrNull()?.wasmOffset ?: 0,
                 frameLayout = fl,
                 frameArraySlots = frameArraySlots,
+                tailFrameSlot = tailFrameSlot,
+                selfLoopStart = null,
             )
             var refLocal = helper.referencedLocals.nextSetBit(0)
             while (refLocal >= 0) {
@@ -299,6 +491,7 @@ internal object WasmBytecodeEmitter {
         val localSlots = IntArray(fn.allLocals.size) { -1 }
         val instSlot = 0
         var nextSlot = 1
+        val tailFrameSlot = if (helper.hasTailCall) nextSlot++ else -1
 
         val directSet = HashSet<Int>(helper.directParams.size)
         for ((localIdx, vt) in helper.directParams) {
@@ -338,6 +531,8 @@ internal object WasmBytecodeEmitter {
             baseWasmOffset = fn.instructions.firstOrNull()?.wasmOffset ?: 0,
             frameLayout = null,
             frameArraySlots = IntArray(0),
+            tailFrameSlot = tailFrameSlot,
+            selfLoopStart = null,
         )
 
         builder.emitBatchSpillLoadsToLocals(helper.spillInLocals) { localSlots[it] }
@@ -391,6 +586,8 @@ internal object WasmBytecodeEmitter {
         private val baseWasmOffset: Int,
         private val frameLayout: LocalFrameLayout?,
         private val frameArraySlots: IntArray,
+        private val tailFrameSlot: Int = -1,
+        private val selfLoopStart: LabelNode? = null,
     ) {
         private val methodNode: MethodNode = mn
         private val insns: InsnList = mn.instructions
@@ -428,6 +625,70 @@ internal object WasmBytecodeEmitter {
                     else -> insns.add(TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"))
                 }
                 insns.add(VarInsnNode(Opcodes.ASTORE, frameArraySlots[kind]))
+            }
+        }
+
+        fun emitFrameNonParamZeroInit() {
+            val fl = frameLayout ?: return
+            for ((kind, _) in fl.arrayParams) {
+                val from = if (kind == 5) fl.paramCounts[kind] * 2 else fl.paramCounts[kind]
+                val to = if (kind == 5) fl.counts[kind] * 2 else fl.counts[kind]
+                if (from >= to) continue
+                val arrSlot = frameArraySlots[kind]
+                if (to - from <= 4) {
+                    for (idx in from until to) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        pushInt(insns, idx)
+                        when (kind) {
+                            0 -> {
+                                insns.add(InsnNode(Opcodes.ICONST_0))
+                                insns.add(InsnNode(Opcodes.IASTORE))
+                            }
+                            1, 5 -> {
+                                insns.add(InsnNode(Opcodes.LCONST_0))
+                                insns.add(InsnNode(Opcodes.LASTORE))
+                            }
+                            2 -> {
+                                insns.add(InsnNode(Opcodes.FCONST_0))
+                                insns.add(InsnNode(Opcodes.FASTORE))
+                            }
+                            3 -> {
+                                insns.add(InsnNode(Opcodes.DCONST_0))
+                                insns.add(InsnNode(Opcodes.DASTORE))
+                            }
+                            else -> {
+                                insns.add(InsnNode(Opcodes.ACONST_NULL))
+                                insns.add(InsnNode(Opcodes.AASTORE))
+                            }
+                        }
+                    }
+                } else {
+                    insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                    pushInt(insns, from)
+                    pushInt(insns, to)
+                    when (kind) {
+                        0 -> {
+                            insns.add(InsnNode(Opcodes.ICONST_0))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Arrays", "fill", "([IIII)V", false))
+                        }
+                        1, 5 -> {
+                            insns.add(InsnNode(Opcodes.LCONST_0))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Arrays", "fill", "([JIIJ)V", false))
+                        }
+                        2 -> {
+                            insns.add(InsnNode(Opcodes.FCONST_0))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Arrays", "fill", "([FIIF)V", false))
+                        }
+                        3 -> {
+                            insns.add(InsnNode(Opcodes.DCONST_0))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Arrays", "fill", "([DIID)V", false))
+                        }
+                        else -> {
+                            insns.add(InsnNode(Opcodes.ACONST_NULL))
+                            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/util/Arrays", "fill", "([Ljava/lang/Object;IILjava/lang/Object;)V", false))
+                        }
+                    }
+                }
             }
         }
 
@@ -836,8 +1097,9 @@ internal object WasmBytecodeEmitter {
             }
 
             val commonEpilogueLabel = LabelNode()
-            val commonReached = jvmReachable ||
-                (helper.returnShape is ReturnShape.SpillAndExitCode && externalExitLabels.isNotEmpty())
+            val hasNonTailExternalExit = helper.returnShape is ReturnShape.SpillAndExitCode &&
+                helper.returnShape.externalExits.any { it.blockId != IrMethodSplitter.TAIL_CALL_BLOCK_ID }
+            val commonReached = jvmReachable || hasNonTailExternalExit
 
             when (val shape = helper.returnShape) {
                 is ReturnShape.Void -> {
@@ -884,13 +1146,18 @@ internal object WasmBytecodeEmitter {
                     for (ext in shape.externalExits) {
                         val stubLabel = externalExitLabels.getValue(ext.blockId)
                         insns.add(stubLabel)
-                        for (idx in ext.spillSlots.lastIndex downTo 0) {
-                            val slotSpec = ext.spillSlots[idx]
-                            emitSpillStoreFromStackTop(slotSpec.valType, slotSpec.typeIndex)
+                        if (ext.blockId == IrMethodSplitter.TAIL_CALL_BLOCK_ID) {
+                            insns.add(InsnNode(Opcodes.ICONST_M1))
+                            insns.add(InsnNode(Opcodes.IRETURN))
+                        } else {
+                            for (idx in ext.spillSlots.lastIndex downTo 0) {
+                                val slotSpec = ext.spillSlots[idx]
+                                emitSpillStoreFromStackTop(slotSpec.valType, slotSpec.typeIndex)
+                            }
+                            pushInt(insns, ext.exitCode)
+                            insns.add(VarInsnNode(Opcodes.ISTORE, exitCodeSlot))
+                            insns.add(JumpInsnNode(Opcodes.GOTO, commonEpilogueLabel))
                         }
-                        pushInt(insns, ext.exitCode)
-                        insns.add(VarInsnNode(Opcodes.ISTORE, exitCodeSlot))
-                        insns.add(JumpInsnNode(Opcodes.GOTO, commonEpilogueLabel))
                     }
 
                     if (commonReached) {
@@ -1044,7 +1311,7 @@ internal object WasmBytecodeEmitter {
                                         }
                                     }
                                 }
-                                is WasmOp.Call, is WasmOp.CallIndirect -> return false
+                                is WasmOp.Call, is WasmOp.CallIndirect, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect -> return false
                                 else -> {}
                             }
                         }
@@ -1525,6 +1792,9 @@ internal object WasmBytecodeEmitter {
             val fl = frameLayout
             if (fl != null) {
                 insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                if (helper.hasTailCall) {
+                    insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                }
                 for ((kind, _) in fl.arrayParams) {
                     insns.add(VarInsnNode(Opcodes.ALOAD, frameArraySlots[kind]))
                 }
@@ -1532,6 +1802,9 @@ internal object WasmBytecodeEmitter {
                 emitBatchSpillStoresFromLocals(helper.spillInLocals)
 
                 insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                if (helper.hasTailCall) {
+                    insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                }
                 for ((localIdx, vt) in helper.directParams) {
                     val srcSlot = localSlots[localIdx]
                     check(srcSlot >= 0) { "Unallocated local slot for Wasm local $localIdx in ${helper.name} directParams" }
@@ -1571,17 +1844,35 @@ internal object WasmBytecodeEmitter {
                     }
                 }
                 is ReturnShape.SpillAndExitCode -> withScratchScope {
+                    val tailExitSpec = shape.externalExits.firstOrNull { it.blockId == IrMethodSplitter.TAIL_CALL_BLOCK_ID }
+                    val normalExits = shape.externalExits.filter { it.blockId != IrMethodSplitter.TAIL_CALL_BLOCK_ID }
+
+                    if (tailExitSpec != null && !helper.normalExitReachable && normalExits.isEmpty()) {
+                        insns.add(InsnNode(Opcodes.POP))
+                        emitTailCallCallerExit(node)
+                        jvmReachable = false
+                        return@withScratchScope
+                    }
+
                     var exitCodeScratch = -1
                     if (shape.returnsExitCode) {
                         exitCodeScratch = allocSingleScratch(IrValType.I32)
                         insns.add(VarInsnNode(Opcodes.ISTORE, exitCodeScratch))
+                    }
+                    if (tailExitSpec != null) {
+                        val notTailLbl = LabelNode()
+                        insns.add(VarInsnNode(Opcodes.ILOAD, exitCodeScratch))
+                        insns.add(InsnNode(Opcodes.ICONST_M1))
+                        insns.add(JumpInsnNode(Opcodes.IF_ICMPNE, notTailLbl))
+                        emitTailCallCallerExit(node)
+                        insns.add(notTailLbl)
                     }
                     emitBatchSpillLoadsToLocals(shape.liveOutSlots) { localIdx ->
                         localSlots[localIdx].also { slot ->
                             check(slot >= 0) { "Unallocated local slot for Wasm local $localIdx in ${helper.name} liveOut" }
                         }
                     }
-                    if (!shape.returnsExitCode) {
+                    if (!shape.returnsExitCode || normalExits.isEmpty()) {
                         for (slotSpec in shape.normalStackSlots) {
                             emitSpillLoadToStack(slotSpec.valType, slotSpec.typeIndex)
                         }
@@ -1592,14 +1883,14 @@ internal object WasmBytecodeEmitter {
                         }
                     } else {
                         val normalLabel = LabelNode()
-                        val exitLabels = shape.externalExits.map { LabelNode() }
+                        val exitLabels = normalExits.map { LabelNode() }
                         val dflt = if (helper.normalExitReachable) normalLabel else exitLabels.last()
                         insns.add(VarInsnNode(Opcodes.ILOAD, exitCodeScratch))
-                        insns.add(TableSwitchInsnNode(1, shape.externalExits.size, dflt, *exitLabels.toTypedArray()))
+                        insns.add(TableSwitchInsnNode(1, normalExits.size, dflt, *exitLabels.toTypedArray()))
 
                         val prefixTypes = node.startStackBefore.subList(0, node.entryHeight)
-                        for (idx in shape.externalExits.indices) {
-                            val ext = shape.externalExits[idx]
+                        for (idx in normalExits.indices) {
+                            val ext = normalExits[idx]
                             val extLabel = exitLabels[idx]
                             insns.add(extLabel)
                             val fullStack = ArrayList<IrStackType>(node.entryHeight + ext.labelTypes.size).apply {
@@ -1703,6 +1994,8 @@ internal object WasmBytecodeEmitter {
                 }
                 is WasmOp.Call -> emitDirectCall(op)
                 is WasmOp.CallIndirect -> emitIndirectCall(op)
+                is WasmOp.ReturnCall -> emitReturnCall(op, insn.stackBefore)
+                is WasmOp.ReturnCallIndirect -> emitReturnCallIndirect(op, insn.stackBefore)
                 is WasmOp.Drop -> popStackItem(op.droppedType)
                 is WasmOp.Select -> {
                     val vt = (op.resolvedType as IrStackType.Concrete).valType
@@ -2154,6 +2447,11 @@ internal object WasmBytecodeEmitter {
         }
 
         private fun emitMethodReturnFromTop(results: List<IrValType>) {
+            if (helperSpec == null && tailFrameSlot >= 0) {
+                emitStoreValuesToTailFrameResults(results)
+                insns.add(InsnNode(Opcodes.RETURN))
+                return
+            }
             when (results.size) {
                 0 -> insns.add(InsnNode(Opcodes.RETURN))
                 1 -> if (results[0] == IrValType.V128) {
@@ -2240,6 +2538,247 @@ internal object WasmBytecodeEmitter {
             val dispatch = ctx.callIndirectDispatcher(op.funcType)
             insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, dispatch.ownerInternalName, dispatch.methodName, dispatch.methodDescriptor, false))
             unpackMultiValueIfNeeded(op.funcType.results)
+        }
+
+        private fun emitTailCallCallerExit(node: IrNode.OutlinedCallNode) {
+            if (helperSpec != null) {
+                for (idx in (node.entryHeight - 1) downTo helperEntryHeight) {
+                    popStackItem(node.startStackBefore[idx])
+                }
+                val extLbl = externalExitLabels[IrMethodSplitter.TAIL_CALL_BLOCK_ID]
+                    ?: error("Missing tail-call external exit label in helper ${helperSpec.name}")
+                insns.add(JumpInsnNode(Opcodes.GOTO, extLbl))
+            } else {
+                insns.add(InsnNode(Opcodes.RETURN))
+            }
+        }
+
+        private fun emitStoreValuesToTailFrameResults(results: List<IrValType>) {
+            when (results.size) {
+                0 -> {}
+                1 -> withScratchScope {
+                    val vt = results[0]
+                    val tmp = allocSingleScratch(vt)
+                    AotNames.emitStoreLocal(insns, vt, tmp)
+                    when (vt) {
+                        IrValType.I32 -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.ILOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI32", "I"))
+                        }
+                        IrValType.I64 -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resI64", "J"))
+                        }
+                        IrValType.F32 -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.FLOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF32", "F"))
+                        }
+                        IrValType.F64 -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.DLOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resF64", "D"))
+                        }
+                        IrValType.V128 -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.LLOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Lo", "J"))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.LLOAD, tmp + 2))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Hi", "J"))
+                        }
+                        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> {
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                            insns.add(VarInsnNode(Opcodes.ALOAD, tmp))
+                            insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resRef", "Ljava/lang/Object;"))
+                        }
+                    }
+                }
+                else -> emitStoreValuesToTailFrameBuffers(results)
+            }
+        }
+
+        private fun emitStoreValuesToTailFrameBuffers(types: List<IrValType>) {
+            if (types.isEmpty()) return
+            withScratchScope {
+                val tmpSlots = allocScratch(types)
+                for (k in types.lastIndex downTo 0) {
+                    AotNames.emitStoreLocal(insns, types[k], tmpSlots[k])
+                }
+                val counts = IntArray(LocalFrameLayout.KIND_COUNT)
+                for (vt in types) counts[LocalFrameLayout.kindOf(vt)]++
+
+                val bufSlots = IntArray(LocalFrameLayout.KIND_COUNT) { -1 }
+                for (kind in 0 until LocalFrameLayout.KIND_COUNT) {
+                    val cnt = counts[kind]
+                    if (cnt == 0) continue
+                    val slot = allocSingleScratch(IrValType.EXTERNREF)
+                    bufSlots[kind] = slot
+                    val (ensureName, ensureDesc) = when (kind) {
+                        0 -> "ensureI32" to "(I)[I"
+                        1 -> "ensureI64" to "(I)[J"
+                        2 -> "ensureF32" to "(I)[F"
+                        3 -> "ensureF64" to "(I)[D"
+                        4 -> "ensureRef" to "(I)[Ljava/lang/Object;"
+                        else -> "ensureV128" to "(I)[J"
+                    }
+                    insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                    pushInt(insns, cnt)
+                    insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, AotNames.TAIL_CALL_FRAME_INTERNAL, ensureName, ensureDesc, false))
+                    insns.add(VarInsnNode(Opcodes.ASTORE, slot))
+                }
+
+                val cursors = IntArray(LocalFrameLayout.KIND_COUNT)
+                for (k in types.indices) {
+                    val vt = types[k]
+                    val kind = LocalFrameLayout.kindOf(vt)
+                    val idx = cursors[kind]++
+                    val arrSlot = bufSlots[kind]
+                    if (vt == IrValType.V128) {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        pushInt(insns, idx * 2)
+                        insns.add(VarInsnNode(Opcodes.LLOAD, tmpSlots[k]))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        pushInt(insns, idx * 2 + 1)
+                        insns.add(VarInsnNode(Opcodes.LLOAD, tmpSlots[k] + 2))
+                        insns.add(InsnNode(Opcodes.LASTORE))
+                    } else {
+                        insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
+                        pushInt(insns, idx)
+                        insns.add(VarInsnNode(AotNames.loadOpcode(vt), tmpSlots[k]))
+                        insns.add(InsnNode(arrayStoreOpcode(vt)))
+                    }
+                }
+            }
+        }
+
+        private fun emitReturnCall(op: WasmOp.ReturnCall, stackBefore: List<IrStackType>) {
+            val params = op.funcType.params
+            if (helperSpec == null && op.funcIndex == fn.index) {
+                val fl = frameLayout
+                for (p in params.lastIndex downTo 0) {
+                    val vt = params[p]
+                    if (fl != null && fl.isFrameBacked(p)) {
+                        withScratchScope {
+                            val tmp = allocSingleScratch(vt)
+                            AotNames.emitStoreLocal(insns, vt, tmp)
+                            emitFrameArrayStoreFromLocal(LocalFrameLayout.kindOf(vt), fl.indexInTypeArray[p], vt, tmp)
+                        }
+                    } else {
+                        val slot = localSlots[p]
+                        if (slot >= 0) {
+                            AotNames.emitStoreLocal(insns, vt, slot)
+                        } else {
+                            popStackItem(IrStackType.Concrete(vt))
+                        }
+                    }
+                }
+                for (idx in (stackBefore.size - 1 - params.size) downTo 0) {
+                    popStackItem(stackBefore[idx])
+                }
+                insns.add(JumpInsnNode(Opcodes.GOTO, selfLoopStart ?: error("Missing selfLoopStart in function ${fn.index}")))
+                jvmReachable = false
+                return
+            }
+
+            check(tailFrameSlot >= 0) { "Missing tailFrameSlot for non-self return_call in function ${fn.index}" }
+            emitStoreValuesToTailFrameBuffers(params)
+            val sig = AotNames.canonicalSignature(op.funcType)
+            if (op.funcIndex < ctx.ir.importedFunctions.size) {
+                insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                pushInt(insns, op.funcIndex)
+                insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                insns.add(FieldInsnNode(Opcodes.GETFIELD, ctx.instanceInternalName, "importedFuncRefs", "[${AotNames.FUNC_REF_DESC}"))
+                pushInt(insns, op.funcIndex)
+                insns.add(InsnNode(Opcodes.AALOAD))
+                insns.add(LdcInsnNode(sig))
+                insns.add(
+                    MethodInsnNode(
+                        Opcodes.INVOKEVIRTUAL,
+                        AotNames.TAIL_CALL_FRAME_INTERNAL,
+                        "setImportedTarget",
+                        "(Ljava/lang/Object;I${AotNames.FUNC_REF_DESC}Ljava/lang/String;)V",
+                        false,
+                    ),
+                )
+            } else {
+                insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+                insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                pushInt(insns, op.funcIndex)
+                insns.add(LdcInsnNode(sig))
+                insns.add(
+                    MethodInsnNode(
+                        Opcodes.INVOKEVIRTUAL,
+                        AotNames.TAIL_CALL_FRAME_INTERNAL,
+                        "setCoreTarget",
+                        "(Ljava/lang/Object;ILjava/lang/String;)V",
+                        false,
+                    ),
+                )
+            }
+
+            if (helperSpec != null) {
+                for (idx in (stackBefore.size - 1 - params.size) downTo helperEntryHeight) {
+                    popStackItem(stackBefore[idx])
+                }
+                val extLbl = externalExitLabels[IrMethodSplitter.TAIL_CALL_BLOCK_ID]
+                    ?: error("Missing tail-call external exit label in helper ${helperSpec.name}")
+                insns.add(JumpInsnNode(Opcodes.GOTO, extLbl))
+            } else {
+                insns.add(InsnNode(Opcodes.RETURN))
+            }
+            jvmReachable = false
+        }
+
+        private fun emitReturnCallIndirect(op: WasmOp.ReturnCallIndirect, stackBefore: List<IrStackType>) = withScratchScope {
+            check(tailFrameSlot >= 0) { "Missing tailFrameSlot for return_call_indirect in function ${fn.index}" }
+            val params = op.funcType.params
+            val sig = AotNames.canonicalSignature(op.funcType)
+            val refSlot = allocSingleScratch(IrValType.FUNCREF)
+
+            // Stack top holds table index i32; validate lookup first before mutating TailCallFrame.
+            insns.add(LdcInsnNode(sig))
+            pushTable(op.tableIndex)
+            insns.add(
+                MethodInsnNode(
+                    Opcodes.INVOKESTATIC,
+                    AotNames.OPS_INTERNAL,
+                    "callIndirectLookup",
+                    "(ILjava/lang/String;${AotNames.WASM_TABLE_DESC})${AotNames.FUNC_REF_DESC}",
+                    false,
+                ),
+            )
+            insns.add(VarInsnNode(Opcodes.ASTORE, refSlot))
+
+            emitStoreValuesToTailFrameBuffers(params)
+
+            insns.add(VarInsnNode(Opcodes.ALOAD, tailFrameSlot))
+            insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+            insns.add(
+                MethodInsnNode(
+                    Opcodes.INVOKEVIRTUAL,
+                    AotNames.TAIL_CALL_FRAME_INTERNAL,
+                    "setTargetFromFuncRef",
+                    "(${AotNames.FUNC_REF_DESC})V",
+                    false,
+                ),
+            )
+
+            if (helperSpec != null) {
+                for (idx in (stackBefore.size - 1 - (params.size + 1)) downTo helperEntryHeight) {
+                    popStackItem(stackBefore[idx])
+                }
+                val extLbl = externalExitLabels[IrMethodSplitter.TAIL_CALL_BLOCK_ID]
+                    ?: error("Missing tail-call external exit label in helper ${helperSpec.name}")
+                insns.add(JumpInsnNode(Opcodes.GOTO, extLbl))
+            } else {
+                insns.add(InsnNode(Opcodes.RETURN))
+            }
+            jvmReachable = false
         }
 
         private fun unpackMultiValueIfNeeded(results: List<IrValType>) {

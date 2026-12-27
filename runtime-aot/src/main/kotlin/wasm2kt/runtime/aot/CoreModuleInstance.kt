@@ -12,6 +12,12 @@ import java.util.concurrent.ConcurrentHashMap
 @InternalWasm2KtApi
 interface CoreModuleInstance {
     fun invokeIndirect(funcIndex: Int, args: Array<Any?>): Array<Any?>?
+
+    /**
+     * Returns the backing [FuncRef] when [funcIndex] is an imported function of this core module
+     * instance, or `null` when [funcIndex] is a locally defined function.
+     */
+    fun importedFuncRefOrNull(funcIndex: Int): FuncRef? = null
 }
 
 /**
@@ -36,7 +42,7 @@ object AotDispatchSupport {
     private val EMPTY_BYTES: ByteArray = ByteArray(0)
     private val EMPTY_OBJECTS: Array<Any?> = emptyArray()
 
-    private class ParsedSignature(
+    internal class ParsedSignature(
         val paramCodes: ByteArray,
         val resultCodes: ByteArray,
     )
@@ -184,7 +190,7 @@ object AotDispatchSupport {
         return out
     }
 
-    private fun parseSignature(sig: String): ParsedSignature {
+    internal fun parseSignature(sig: String): ParsedSignature {
         signatureCache[sig]?.let { return it }
         val closeParen = sig.indexOf(')')
         if (sig.isEmpty() || sig[0] != '(' || closeParen < 1) {

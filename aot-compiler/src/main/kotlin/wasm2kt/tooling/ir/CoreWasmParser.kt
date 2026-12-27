@@ -1193,6 +1193,16 @@ private class ModuleBinaryParser(
             completedBlocks.sortBy { it.id }
         }
 
+        private fun requireReturnCallResults(calleeResults: List<IrValType>, opName: String) {
+            if (calleeResults.size != funcType.results.size ||
+                !calleeResults.indices.all { i -> calleeResults[i].isAssignableTo(funcType.results[i]) }
+            ) {
+                throw IllegalArgumentException(
+                    "$opName result type mismatch in core module $moduleIndex, function $funcIndex: callee returns ${calleeResults.map { it.mnemonic }}, caller returns ${funcType.results.map { it.mnemonic }}",
+                )
+            }
+        }
+
         private fun decodeAndValidateOne(c: WasmByteCursor): WasmOp {
             val opcode = c.readByte()
             UNARY_BY_OPCODE[opcode]?.let { unary ->
@@ -1272,6 +1282,30 @@ private class ModuleBinaryParser(
                     popTypes(calleeType.params, "call_indirect")
                     pushVals(calleeType.results)
                     WasmOp.CallIndirect(callTypeIdx, tableIdx, calleeType)
+                }
+                0x12 -> {
+                    val targetIdx = c.readUleb32()
+                    val calleeType = requireFunctionType(targetIdx, funcIndex)
+                    popTypes(calleeType.params, "return_call")
+                    requireReturnCallResults(calleeType.results, "return_call")
+                    setUnreachable()
+                    WasmOp.ReturnCall(targetIdx, calleeType)
+                }
+                0x13 -> {
+                    val callTypeIdx = c.readUleb32()
+                    val tableIdx = c.readUleb32()
+                    val tableType = requireTableType(tableIdx, funcIndex)
+                    if (tableType.elementType != IrValType.FUNCREF) {
+                        throw IllegalArgumentException(
+                            "return_call_indirect requires funcref table in core module $moduleIndex, function $funcIndex (table $tableIdx has ${tableType.elementType.mnemonic})",
+                        )
+                    }
+                    val calleeType = requireFuncType(callTypeIdx, funcIndex)
+                    popExpected(IrValType.I32, "return_call_indirect")
+                    popTypes(calleeType.params, "return_call_indirect")
+                    requireReturnCallResults(calleeType.results, "return_call_indirect")
+                    setUnreachable()
+                    WasmOp.ReturnCallIndirect(callTypeIdx, tableIdx, calleeType)
                 }
                 0x1A -> WasmOp.Drop(popAny())
                 0x1B -> handleUntypedSelect()
@@ -1414,16 +1448,12 @@ private class ModuleBinaryParser(
                     },
                     detail = "Legacy exception-handling instruction is not supported (WebAssembly 3.0 requires try_table)",
                 )
-                0x12, 0x13, 0x15 -> throw UnsupportedWasmFeatureException(
-                    feature = "tail-call",
+                0x15 -> throw UnsupportedWasmFeatureException(
+                    feature = "function-references",
                     moduleIndex = moduleIndex,
                     functionIndex = funcIndex,
-                    instructionName = when (opcode) {
-                        0x12 -> "RETURN_CALL"
-                        0x13 -> "RETURN_CALL_INDIRECT"
-                        else -> "RETURN_CALL_REF"
-                    },
-                    detail = "Tail-call instruction is not supported",
+                    instructionName = "RETURN_CALL_REF",
+                    detail = "return_call_ref requires typed function references (#343)",
                 )
                 0x14, 0xD3, 0xD4, 0xD5, 0xD6, 0xFB -> throw UnsupportedWasmFeatureException(
                     feature = "wasm-gc",
