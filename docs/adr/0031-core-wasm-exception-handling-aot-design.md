@@ -1,6 +1,6 @@
 # 0031. Core Wasm 3.0 例外処理の AOT コンパイラとランタイム設計
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-27
 * 関連: [ADR-0007](0007-canonical-abi-validation.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、[ADR-0029](0029-core-wasm-simd128-and-relaxed-simd-aot-design.md)、[ADR-0030](0030-self-contained-core-wasm-binary-parser.md)、Issue #327、Issue #341、Issue #346
 

@@ -38,4 +38,4 @@
 | [0028](0028-relaxed-simd-android-api-33-requirement.md) | Relaxed SIMD 利用時に限った Android API 33 要件と Math.fma の隔離設計 | 承認 |
 | [0029](0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) | Core Wasm SIMD128 および Relaxed SIMD の AOT コンパイラとランタイム設計 | 承認 |
 | [0030](0030-self-contained-core-wasm-binary-parser.md) | chicory-wasm を置き換える自前 Kotlin Core Wasm バイナリパーサーの設計 | 承認 |
-| [0031](0031-core-wasm-exception-handling-aot-design.md) | Core Wasm 3.0 例外処理の AOT コンパイラとランタイム設計 | 提案 |
+| [0031](0031-core-wasm-exception-handling-aot-design.md) | Core Wasm 3.0 例外処理の AOT コンパイラとランタイム設計 | 承認 |
