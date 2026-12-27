@@ -23,6 +23,7 @@ import wasm2kt.runtime.aot.AotSpillFrame
 import wasm2kt.runtime.aot.FuncRef
 import wasm2kt.runtime.aot.HostTrampoline
 import wasm2kt.runtime.aot.V128Result
+import wasm2kt.runtime.aot.WasmException
 import wasm2kt.runtime.canonical.CanonicalAbi
 import wasm2kt.runtime.canonical.FuncType
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
@@ -204,6 +205,15 @@ internal class AotPlanEmissionHelper(
             }
         }
 
+        // 3b. Imported tags.
+        for (tag in ir.importedTags) {
+            val arg = popInstantiateArg(argQueues, "tag", tag.module, tag.name, init)
+            val exportRef = (arg.def as? BuildCoreDef.Export)?.ref
+                ?: error("Core module ${init.module} tag import ${tag.module}::${tag.name} expects Export, got ${arg.def}")
+            val exp = tagExport(exportRef)
+            ctorArgs += CodeBlock.of("inst_%L.%L", exportRef.instance, exp.fieldName)
+        }
+
         // 4 & 5. Imports interface + importedFuncRefs array when the module imports functions.
         if (ir.importedFunctions.isNotEmpty()) {
             val funcArgs = ir.importedFunctions.map { f ->
@@ -264,6 +274,7 @@ internal class AotPlanEmissionHelper(
                             val field = spillArrayField(vt)
                             when (vt) {
                                 IrValType.FUNCREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, FuncRef::class)
+                                IrValType.EXNREF, IrValType.NULLEXNREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, WasmException::class)
                                 else -> importsObj.addStatement("val %L = spill.%L[%L]", opVar, field, sIdx)
                             }
                             paramExprs += CodeBlock.of("%L", opVar)
@@ -737,6 +748,7 @@ internal class AotPlanEmissionHelper(
             "Cannot marshal non-null externref across LongArray boundary",
         )
         IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
+        IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot marshal exnref across LongArray boundary")
     }
 
     fun packToLong(expr: CodeBlock, vt: IrValType, packFuncRef: Boolean = false): CodeBlock = when (vt) {
@@ -755,6 +767,7 @@ internal class AotPlanEmissionHelper(
             .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null externref across LongArray boundary")
             .build()
         IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
+        IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot marshal exnref across LongArray boundary")
     }
 
     fun funcExport(ref: BuildCoreExportRef): CompiledExport.Function =
@@ -773,6 +786,10 @@ internal class AotPlanEmissionHelper(
         exportIndex(ref.instance).globals[ref.name]
             ?: error("Core instance ${ref.instance} has no exported global '${ref.name}'")
 
+    fun tagExport(ref: BuildCoreExportRef): CompiledExport.Tag =
+        exportIndex(ref.instance).tags[ref.name]
+            ?: error("Core instance ${ref.instance} has no exported tag '${ref.name}'")
+
     fun exportIndex(instance: Int): ModuleExportIndex {
         val moduleIndex = instanceToModule[instance]
             ?: error("Core instance $instance is not instantiated by plan initializers")
@@ -787,6 +804,7 @@ internal class AotPlanEmissionHelper(
         IrValType.V128 -> V128Result::class.asTypeName()
         IrValType.FUNCREF -> FuncRef::class.asTypeName().copy(nullable = true)
         IrValType.EXTERNREF -> Any::class.asTypeName().copy(nullable = true)
+        IrValType.EXNREF, IrValType.NULLEXNREF -> WasmException::class.asTypeName().copy(nullable = true)
     }
 
     fun kotlinResultType(instanceInternalName: String, results: List<IrValType>): TypeName = when (results.size) {
@@ -800,7 +818,7 @@ internal class AotPlanEmissionHelper(
         IrValType.I64 -> "i64"
         IrValType.F32 -> "f32"
         IrValType.F64 -> "f64"
-        IrValType.FUNCREF, IrValType.EXTERNREF -> "refs"
+        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> "refs"
         IrValType.V128 -> "v128"
     }
 
@@ -829,6 +847,7 @@ internal class ModuleExportIndex(mod: CompiledAotModule) {
     val memories = LinkedHashMap<String, CompiledExport.Memory>()
     val tables = LinkedHashMap<String, CompiledExport.Table>()
     val globals = LinkedHashMap<String, CompiledExport.Global>()
+    val tags = LinkedHashMap<String, CompiledExport.Tag>()
 
     init {
         for (exp in mod.exports) {
@@ -837,6 +856,7 @@ internal class ModuleExportIndex(mod: CompiledAotModule) {
                 is CompiledExport.Memory -> memories[exp.name] = exp
                 is CompiledExport.Table -> tables[exp.name] = exp
                 is CompiledExport.Global -> globals[exp.name] = exp
+                is CompiledExport.Tag -> tags[exp.name] = exp
             }
         }
     }
@@ -851,7 +871,7 @@ internal class SpillSlotCounter {
             IrValType.I64 -> 1
             IrValType.F32 -> 2
             IrValType.F64 -> 3
-            IrValType.FUNCREF, IrValType.EXTERNREF -> 4
+            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> 4
             IrValType.V128 -> 5
         }
         return counts[k]++

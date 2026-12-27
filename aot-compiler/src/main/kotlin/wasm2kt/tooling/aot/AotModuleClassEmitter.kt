@@ -303,6 +303,12 @@ internal object AotModuleClassEmitter {
                     ir.globalTypeOrNull(exp.index)!!,
                     sharedGlobals[exp.index],
                 )
+                IrExportKind.TAG -> CompiledExport.Tag(
+                    exp.name,
+                    exp.index,
+                    AotNames.tagFieldName(exp.index),
+                    ir.tagTypeOrNull(exp.index)!!,
+                )
             }
         }
 
@@ -327,7 +333,7 @@ internal object AotModuleClassEmitter {
                 IrValType.I64 -> i64++
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
-                IrValType.FUNCREF, IrValType.EXTERNREF -> ref++
+                IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> ref++
                 IrValType.V128 -> v128++
             }
         }
@@ -1224,6 +1230,9 @@ internal object AotModuleClassEmitter {
         for (t in 0 until ir.totalTableCount) {
             cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, AotNames.tableFieldName(t), AotNames.WASM_TABLE_DESC, null, null)
         }
+        for (tag in 0 until ir.totalTagCount) {
+            cn.visitField(Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL, AotNames.tagFieldName(tag), AotNames.WASM_TAG_DESC, null, null)
+        }
         for (g in 0 until ir.totalGlobalCount) {
             val gt = ir.globalTypeOrNull(g)!!
             val fName = AotNames.globalFieldName(g)
@@ -1388,6 +1397,7 @@ internal object AotModuleClassEmitter {
                 ctorParams += AotNames.jvmDesc(g.globalType.valueType)
             }
         }
+        for (tag in ir.importedTags) ctorParams += AotNames.WASM_TAG_DESC
         if (importsIfaceInternal != null) ctorParams += "L$importsIfaceInternal;"
 
         val primaryDesc = "(${ctorParams.joinToString("")})V"
@@ -1546,6 +1556,21 @@ internal object AotModuleClassEmitter {
                 insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.globalFieldName(g.globalIndex), desc))
                 slot += step
             }
+        }
+
+        // 3b. Imported and defined tags
+        for (tag in ir.importedTags) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+            insns.add(VarInsnNode(Opcodes.ALOAD, slot++))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.tagFieldName(tag.tagIndex), AotNames.WASM_TAG_DESC))
+        }
+        for (tag in ir.definedTags) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+            insns.add(TypeInsnNode(Opcodes.NEW, AotNames.WASM_TAG_INTERNAL))
+            insns.add(InsnNode(Opcodes.DUP))
+            insns.add(LdcInsnNode(AotNames.canonicalSignature(tag.type)))
+            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.WASM_TAG_INTERNAL, "<init>", "(Ljava/lang/String;)V", false))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.tagFieldName(tag.index), AotNames.WASM_TAG_DESC))
         }
 
         // 4. Imports & importedFuncRefs
@@ -2225,7 +2250,8 @@ internal object AotModuleClassEmitter {
         val insns = mn.instructions
         val candidates = (0 until ir.totalFunctionCount).filter { fnIdx ->
             val ft = funcTargets.getValue(fnIdx).funcType
-            ft.params.none { it == IrValType.V128 } && ft.results.none { it == IrValType.V128 }
+            ft.params.none { it == IrValType.V128 || it == IrValType.EXNREF || it == IrValType.NULLEXNREF } &&
+                ft.results.none { it == IrValType.V128 || it == IrValType.EXNREF || it == IrValType.NULLEXNREF }
         }
         if (candidates.isEmpty()) {
             emitTrapInstruction(insns, "module has no callable functions")
@@ -2366,6 +2392,7 @@ internal object AotModuleClassEmitter {
                 insns.add(InsnNode(Opcodes.ACONST_NULL))
             }
             IrValType.V128 -> error("Cannot unpack v128 from LongArray")
+            IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot unpack exnref from LongArray")
         }
     }
 
@@ -2394,6 +2421,7 @@ internal object AotModuleClassEmitter {
                 insns.add(endLbl)
             }
             IrValType.V128 -> error("Cannot pack v128 into LongArray")
+            IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot pack exnref into LongArray")
         }
     }
 
@@ -2406,7 +2434,7 @@ internal object AotModuleClassEmitter {
             IrValType.F32 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false))
             IrValType.F64 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false))
             IrValType.V128 -> error("V128 boxing requires explicit V128Result construction")
-            IrValType.FUNCREF, IrValType.EXTERNREF -> {}
+            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> {}
         }
     }
 
@@ -2430,6 +2458,7 @@ internal object AotModuleClassEmitter {
             }
             IrValType.V128 -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
             IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+            IrValType.EXNREF, IrValType.NULLEXNREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
             IrValType.EXTERNREF -> {}
         }
     }
@@ -2449,6 +2478,8 @@ internal object AotModuleClassEmitter {
         insns.add(InsnNode(loadOp))
         if (vt == IrValType.FUNCREF) {
             insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+        } else if (vt == IrValType.EXNREF || vt == IrValType.NULLEXNREF) {
+            insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
         }
     }
 
@@ -2467,7 +2498,7 @@ internal object AotModuleClassEmitter {
             IrValType.F32 -> Opcodes.FASTORE
             IrValType.F64 -> Opcodes.DASTORE
             IrValType.V128 -> error("V128 spill store requires two-long handling")
-            IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.AASTORE
+            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.AASTORE
         }
         insns.add(VarInsnNode(AotNames.storeOpcode(vt), scratchSlot))
         insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
@@ -2484,7 +2515,7 @@ internal object AotModuleClassEmitter {
         IrValType.F32 -> Triple("f32", "[F", Opcodes.FALOAD)
         IrValType.F64 -> Triple("f64", "[D", Opcodes.DALOAD)
         IrValType.V128 -> error("V128 spill uses flattened 2-long indexing")
-        IrValType.FUNCREF, IrValType.EXTERNREF -> Triple("refs", "[Ljava/lang/Object;", Opcodes.AALOAD)
+        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Triple("refs", "[Ljava/lang/Object;", Opcodes.AALOAD)
     }
 
     private fun emitTrapInstruction(insns: InsnList, message: String) {

@@ -822,13 +822,13 @@ fn validate_component_constraints(component_bytes: &[u8], features: WasmFeatures
 /// - `RELAXED_SIMD` (#345 / ADR-0028 / ADR-0029; allows Gradle plugin Android API 33 inspection)
 /// - `EXTENDED_CONST` (#339; `i32`/`i64` `{add,sub,mul}` in constant expressions; note that
 ///   `wasmparser` 0.254 still gates `global.get` of locally defined globals behind `GC`)
+/// - `EXCEPTIONS` (#341 / ADR-0031; WebAssembly 3.0 standard `try_table`, `throw`, `throw_ref`,
+///   `exnref`/`nullexnref`, and tag section; legacy EH remains disabled)
 ///
 /// Pending (enable as each issue completes, then update `wasm3_feature_flags_match_implemented_subset`,
 /// run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`, and remove the
 /// corresponding entries from `conformance/core-wasm/skip.txt`):
 /// - `TAIL_CALL` (#340)
-/// - `EXCEPTIONS` (#341; keep explicitly cleared in `decompose_features()` until AOT supports
-///   `try_table` barriers emitted by `wasmtime-environ` adapters)
 /// - `MEMORY64` (#342)
 /// - `FUNCTION_REFERENCES` (#343)
 /// - `GC` (#344)
@@ -837,12 +837,12 @@ fn core_wasm_features() -> WasmFeatures {
         | WasmFeatures::MULTI_MEMORY
         | WasmFeatures::RELAXED_SIMD
         | WasmFeatures::EXTENDED_CONST
+        | WasmFeatures::EXCEPTIONS
 }
 
 /// Complete `WasmFeatures` passed to `wasmparser::Validator` and `wasmtime_environ::component::Translator`.
 fn decompose_features() -> WasmFeatures {
-    (core_wasm_features() | WasmFeatures::COMPONENT_MODEL | async_features())
-        .difference(WasmFeatures::EXCEPTIONS)
+    core_wasm_features() | WasmFeatures::COMPONENT_MODEL | async_features()
 }
 
 /// The Component Model features enabled during decomposition: `map<K, V>` (#71, ADR-0026), the
@@ -2034,17 +2034,47 @@ mod tests {
     }
 
     #[test]
+    fn exception_handling_component_decomposes() {
+        let mut core_mod = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        // type 0: () -> ()
+        core_mod.extend_from_slice(&[0x01, 0x04, 0x01, 0x60, 0x00, 0x00]);
+        // func 0: type 0
+        core_mod.extend_from_slice(&[0x03, 0x02, 0x01, 0x00]);
+        // tag 0: attr 0, type 0
+        core_mod.extend_from_slice(&[0x0d, 0x03, 0x01, 0x00, 0x00]);
+        // code 0: block; try_table (catch 0 0) throw 0 end; end; end
+        core_mod.extend_from_slice(&[
+            0x0a, 0x10, 0x01, 0x0e, 0x00,
+            0x02, 0x40,
+            0x1f, 0x40, 0x01, 0x00, 0x00, 0x00,
+            0x08, 0x00,
+            0x0b,
+            0x0b,
+            0x0b,
+        ]);
+
+        let mut component = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01];
+        component.push(core_mod.len() as u8);
+        component.extend_from_slice(&core_mod);
+        let (_plan, modules) =
+            decompose(&component).expect("Standard Wasm 3.0 exception-handling component should decompose (#341)");
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "core0.wasm");
+    }
+
+    #[test]
     fn wasm3_feature_flags_match_implemented_subset() {
         let features = decompose_features();
         assert!(features.contains(WasmFeatures::WASM2));
         assert!(features.contains(WasmFeatures::MULTI_MEMORY));
         assert!(features.contains(WasmFeatures::RELAXED_SIMD));
         assert!(features.contains(WasmFeatures::EXTENDED_CONST));
+        assert!(features.contains(WasmFeatures::EXCEPTIONS));
         assert!(features.contains(WasmFeatures::COMPONENT_MODEL));
+        assert!(!features.contains(WasmFeatures::LEGACY_EXCEPTIONS));
 
-        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#340-#344).
+        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#340, #342-#344).
         assert!(!features.contains(WasmFeatures::TAIL_CALL));
-        assert!(!features.contains(WasmFeatures::EXCEPTIONS));
         assert!(!features.contains(WasmFeatures::MEMORY64));
         assert!(!features.contains(WasmFeatures::FUNCTION_REFERENCES));
         assert!(!features.contains(WasmFeatures::GC));
@@ -2082,14 +2112,6 @@ mod tests {
                 "{label} rejection error should be non-empty",
             );
         }
-
-        // Core module declaring an exception tag section (section id 13) — exceptions (#341).
-        let tag_core: &[u8] = &[
-            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-            0x0d, 0x03, 0x01, 0x00, 0x00,
-        ];
-        assert_rejected_until_flag(tag_core, WasmFeatures::EXCEPTIONS, "exception-handling (#341)");
 
         // Core module declaring a 64-bit memory (flags 0x04) — memory64 (#342).
         let memory64_core: &[u8] = &[

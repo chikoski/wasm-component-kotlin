@@ -263,6 +263,9 @@ object AotOps {
     fun tableGetExternRef(index: Int, table: WasmTable<Any>): Any? = table.get(index)
 
     @JvmStatic
+    fun tableGetExnRef(index: Int, table: WasmTable<WasmException>): WasmException? = table.get(index)
+
+    @JvmStatic
     @Suppress("UNCHECKED_CAST")
     fun tableSet(index: Int, value: Any?, table: WasmTable<*>) {
         (table as WasmTable<Any>).set(index, value)
@@ -306,4 +309,5 @@ object AotOps {
     @JvmStatic fun setFuncRefGlobal(value: FuncRef?, global: FuncRefGlobal) { global.value = value }
     @JvmStatic fun setExternRefGlobal(value: Any?, global: ExternRefGlobal) { global.value = value }
     @JvmStatic fun setV128Global(lo: Long, hi: Long, global: V128Global) { global.lo = lo; global.hi = hi }
+    @JvmStatic fun setExnRefGlobal(value: WasmException?, global: ExnRefGlobal) { global.value = value }
 }

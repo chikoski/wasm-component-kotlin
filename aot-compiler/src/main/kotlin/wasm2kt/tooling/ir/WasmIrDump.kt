@@ -11,6 +11,7 @@ object WasmIrDump {
         dumpImports(module)
         dumpTables(module)
         dumpMemories(module)
+        dumpTags(module)
         dumpGlobals(module)
         dumpExports(module)
         module.startFunctionIndex?.let { appendLine("  start func=$it") }
@@ -49,6 +50,10 @@ object WasmIrDump {
                 is IrImport.Global -> {
                     appendLine("  import global[${imp.globalIndex}] \"$m\".\"$n\" ${formatGlobalType(imp.globalType)}")
                 }
+                is IrImport.Tag -> {
+                    val t = module.types[imp.typeIndex]
+                    appendLine("  import tag[${imp.tagIndex}] \"$m\".\"$n\" type=${imp.typeIndex} ${formatSig(t.params, t.results)}")
+                }
             }
         }
     }
@@ -62,6 +67,12 @@ object WasmIrDump {
     private fun StringBuilder.dumpMemories(module: IrModule) {
         for (m in module.definedMemories) {
             appendLine("  memory[${m.index}] ${formatMemoryType(m.type)}")
+        }
+    }
+
+    private fun StringBuilder.dumpTags(module: IrModule) {
+        for (t in module.definedTags) {
+            appendLine("  tag[${t.index}] type=${t.typeIndex} ${formatSig(t.type.params, t.type.results)}")
         }
     }
 
@@ -128,7 +139,7 @@ object WasmIrDump {
             val before = formatStack(insn.stackBefore, insn.polymorphicBefore)
             val after = formatStack(insn.stackAfter, insn.polymorphicAfter)
             appendLine("    @0x${insn.wasmOffset.toString(16).padStart(4, '0')} $pad${formatOp(op)}  ; $before -> $after")
-            if (op is WasmOp.Block || op is WasmOp.Loop || op is WasmOp.If || op is WasmOp.Else) {
+            if (op is WasmOp.Block || op is WasmOp.Loop || op is WasmOp.If || op is WasmOp.Else || op is WasmOp.TryTable) {
                 indent++
             }
         }
@@ -149,6 +160,12 @@ object WasmIrDump {
         is WasmOp.Return -> "return ${op.resultTypes.joinToString(",") { it.mnemonic }}"
         is WasmOp.Call -> "call ${op.funcIndex} ${formatSig(op.funcType.params, op.funcType.results)}"
         is WasmOp.CallIndirect -> "call_indirect type=${op.typeIndex} table=${op.tableIndex}"
+        is WasmOp.TryTable -> {
+            val clauses = op.catches.joinToString(", ") { formatCatchClause(it) }
+            "try_table #${op.blockId} ${formatSig(op.params, op.results)} [$clauses]"
+        }
+        is WasmOp.Throw -> "throw tag=${op.tagIndex} ${formatSig(op.tagType.params, op.tagType.results)}"
+        WasmOp.ThrowRef -> "throw_ref"
         is WasmOp.Drop -> "drop:${op.droppedType.mnemonic}"
         is WasmOp.Select -> if (op.explicitTypes.isEmpty()) {
             "select:${op.resolvedType.mnemonic}"
@@ -204,6 +221,13 @@ object WasmIrDump {
 
     private fun formatBranchTarget(target: IrBranchTarget): String =
         "depth=${target.depth}->#${target.targetBlockId}(${target.targetKind.mnemonic})"
+
+    private fun formatCatchClause(clause: IrCatchClause): String = when (clause) {
+        is IrCatchClause.Catch -> "catch tag=${clause.tagIndex} ${formatBranchTarget(clause.target)}"
+        is IrCatchClause.CatchRef -> "catch_ref tag=${clause.tagIndex} ${formatBranchTarget(clause.target)}"
+        is IrCatchClause.CatchAll -> "catch_all ${formatBranchTarget(clause.target)}"
+        is IrCatchClause.CatchAllRef -> "catch_all_ref ${formatBranchTarget(clause.target)}"
+    }
 
     private fun formatStack(stack: List<IrStackType>, polymorphic: Boolean): String {
         val prefix = if (polymorphic) "..," else ""

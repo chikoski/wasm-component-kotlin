@@ -14,6 +14,15 @@ enum class IrValType(
     V128("v128", 'X'),
     FUNCREF("funcref", 'R'),
     EXTERNREF("externref", 'E'),
+    EXNREF("exnref", 'N'),
+    NULLEXNREF("nullexnref", 'Z'),
+    ;
+
+    fun isRef(): Boolean =
+        this == FUNCREF || this == EXTERNREF || this == EXNREF || this == NULLEXNREF
+
+    fun isAssignableTo(expected: IrValType): Boolean =
+        this == expected || (this == NULLEXNREF && expected == EXNREF)
 }
 
 /**
@@ -72,6 +81,7 @@ enum class IrBlockKind(val mnemonic: String) {
     BLOCK("block"),
     LOOP("loop"),
     IF("if"),
+    TRY_TABLE("try_table"),
 }
 
 /**
@@ -99,7 +109,7 @@ data class IrBlockInfo(
 )
 
 /**
- * Resolved branch target referenced by `br`, `br_if`, and `br_table`.
+ * Resolved branch target referenced by `br`, `br_if`, `br_table`, and `try_table` catch clauses.
  */
 data class IrBranchTarget(
     val depth: Int,
@@ -108,6 +118,33 @@ data class IrBranchTarget(
     val labelTypes: List<IrValType>,
     val unwindHeight: Int,
 )
+
+/**
+ * Resolved catch clause attached to a WebAssembly 3.0 `try_table` instruction.
+ */
+sealed interface IrCatchClause {
+    val target: IrBranchTarget
+
+    data class Catch(
+        val tagIndex: Int,
+        val tagType: IrFuncType,
+        override val target: IrBranchTarget,
+    ) : IrCatchClause
+
+    data class CatchRef(
+        val tagIndex: Int,
+        val tagType: IrFuncType,
+        override val target: IrBranchTarget,
+    ) : IrCatchClause
+
+    data class CatchAll(
+        override val target: IrBranchTarget,
+    ) : IrCatchClause
+
+    data class CatchAllRef(
+        override val target: IrBranchTarget,
+    ) : IrCatchClause
+}
 
 /**
  * Limits for a table or linear memory (32-bit address space).
@@ -175,6 +212,13 @@ sealed interface IrImport {
         val globalType: IrGlobalType,
         val globalIndex: Int,
     ) : IrImport
+
+    data class Tag(
+        override val module: String,
+        override val name: String,
+        val typeIndex: Int,
+        val tagIndex: Int,
+    ) : IrImport
 }
 
 /**
@@ -185,6 +229,7 @@ enum class IrExportKind(val mnemonic: String) {
     TABLE("table"),
     MEMORY("memory"),
     GLOBAL("global"),
+    TAG("tag"),
 }
 
 /**
@@ -249,6 +294,16 @@ data class IrTable(
 data class IrMemory(
     val index: Int,
     val type: IrMemoryType,
+    val debugName: String? = null,
+)
+
+/**
+ * Defined Core Wasm exception tag (attribute `0x00`, empty result list).
+ */
+data class IrTag(
+    val index: Int,
+    val typeIndex: Int,
+    val type: IrFuncType,
     val debugName: String? = null,
 )
 
@@ -383,11 +438,13 @@ data class IrModule(
     val elements: List<IrElementSegment>,
     val dataSegments: List<IrDataSegment>,
     val dataCount: Int?,
+    val definedTags: List<IrTag> = emptyList(),
 ) {
     val importedFunctions: List<IrImport.Func> = imports.filterIsInstance<IrImport.Func>()
     val importedTables: List<IrImport.Table> = imports.filterIsInstance<IrImport.Table>()
     val importedMemories: List<IrImport.Memory> = imports.filterIsInstance<IrImport.Memory>()
     val importedGlobals: List<IrImport.Global> = imports.filterIsInstance<IrImport.Global>()
+    val importedTags: List<IrImport.Tag> = imports.filterIsInstance<IrImport.Tag>()
 
     private val functionTypesByIndex: List<IrFuncType> = buildList {
         for (imp in importedFunctions) add(types[imp.typeIndex])
@@ -409,13 +466,20 @@ data class IrModule(
         for (g in definedGlobals) add(g.type)
     }
 
+    private val tagTypesByIndex: List<IrFuncType> = buildList {
+        for (imp in importedTags) add(types[imp.typeIndex])
+        for (t in definedTags) add(t.type)
+    }
+
     val totalFunctionCount: Int get() = functionTypesByIndex.size
     val totalTableCount: Int get() = tableTypesByIndex.size
     val totalMemoryCount: Int get() = memoryTypesByIndex.size
     val totalGlobalCount: Int get() = globalTypesByIndex.size
+    val totalTagCount: Int get() = tagTypesByIndex.size
 
     fun functionTypeOrNull(funcIndex: Int): IrFuncType? = functionTypesByIndex.getOrNull(funcIndex)
     fun tableTypeOrNull(tableIndex: Int): IrTableType? = tableTypesByIndex.getOrNull(tableIndex)
     fun memoryTypeOrNull(memoryIndex: Int): IrMemoryType? = memoryTypesByIndex.getOrNull(memoryIndex)
     fun globalTypeOrNull(globalIndex: Int): IrGlobalType? = globalTypesByIndex.getOrNull(globalIndex)
+    fun tagTypeOrNull(tagIndex: Int): IrFuncType? = tagTypesByIndex.getOrNull(tagIndex)
 }

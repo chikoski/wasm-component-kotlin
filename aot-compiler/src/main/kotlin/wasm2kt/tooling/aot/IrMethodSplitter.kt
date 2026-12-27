@@ -5,6 +5,7 @@ package wasm2kt.tooling.aot
 import wasm2kt.tooling.ir.BinaryOp
 import wasm2kt.tooling.ir.IrBlockInfo
 import wasm2kt.tooling.ir.IrBlockKind
+import wasm2kt.tooling.ir.IrCatchClause
 import wasm2kt.tooling.ir.IrFuncType
 import wasm2kt.tooling.ir.IrFunction
 import wasm2kt.tooling.ir.IrTypedInsn
@@ -46,6 +47,7 @@ internal data class HelperMethodSpec(
     val spillInLocals: List<Pair<Int, SplitSpillSlot>>,
     val liveInSet: BitSet,
     val liveOutSet: BitSet,
+    val writesSet: BitSet,
     val referencedLocals: BitSet,
     val body: List<IrNode>,
     val normalExitReachable: Boolean,
@@ -54,6 +56,7 @@ internal data class HelperMethodSpec(
     var descriptor: String,
     val estimatedBytes: Int,
     val maxSpillUsage: SpillCounts,
+    val mayThrow: Boolean,
 )
 
 internal data class SpillCounts(
@@ -94,7 +97,7 @@ internal class LocalFrameLayout(
             IrValType.I64 -> 1
             IrValType.F32 -> 2
             IrValType.F64 -> 3
-            IrValType.FUNCREF, IrValType.EXTERNREF -> 4
+            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> 4
             IrValType.V128 -> 5
         }
 
@@ -207,6 +210,19 @@ internal sealed class IrNode {
         override val firstInsnOffset: Int get() = openInsn.wasmOffset
     }
 
+    class TryTableNode(
+        val openInsn: IrTypedInsn,
+        val endInsn: IrTypedInsn,
+        val blockInfo: IrBlockInfo,
+        val catches: List<IrCatchClause>,
+        val body: MutableList<IrNode>,
+    ) : IrNode() {
+        override val entryStackHeight: Int get() = openInsn.stackBefore.size
+        override val exitStackHeight: Int get() = endInsn.stackAfter.size
+        override var minTouchHeight: Int = openInsn.frameBaseHeight
+        override val firstInsnOffset: Int get() = openInsn.wasmOffset
+    }
+
     class OutlinedCallNode(
         val helper: HelperMethodSpec,
         val entryHeight: Int,
@@ -239,6 +255,55 @@ internal object IrMethodSplitter {
     private const val MIN_GAIN_BYTES = 32
     private const val MAX_LIVE_IN_DIRECT_SLOTS = 235
 
+    /**
+     * Returns the prefix of [catches] up to and including the first unconditional clause
+     * (`catch_all` / `catch_all_ref`), matching [WasmBytecodeEmitter]'s dispatch order so
+     * reachability, liveness, and external-exit analysis stay in lockstep with emitted bytecode.
+     */
+    fun reachableCatchClauses(catches: List<IrCatchClause>): List<IrCatchClause> {
+        val idx = catches.indexOfFirst { it is IrCatchClause.CatchAll || it is IrCatchClause.CatchAllRef }
+        return if (idx < 0) catches else catches.subList(0, idx + 1)
+    }
+
+    /**
+     * Shared predicate used by both [IrMethodSplitter] and [WasmBytecodeEmitter] to decide whether
+     * a [IrNode.TryTableNode] emits a JVM `TryCatchBlockNode` and catch dispatch handler.
+     */
+    fun hasActiveCatchHandler(node: IrNode.TryTableNode): Boolean =
+        node.catches.isNotEmpty() && bodyMayEmitJvmInsn(node.body)
+
+    fun bodyMayEmitJvmInsn(nodes: List<IrNode>): Boolean {
+        for (n in nodes) {
+            if (!n.entryJvmReachable) continue
+            when (n) {
+                is IrNode.InsnNode -> {
+                    if (!n.insn.polymorphicBefore && n.insn.op !is WasmOp.Nop) return true
+                }
+                is IrNode.BlockNode -> if (bodyMayEmitJvmInsn(n.body)) return true
+                is IrNode.LoopNode -> if (bodyMayEmitJvmInsn(n.body)) return true
+                is IrNode.IfNode -> return true
+                is IrNode.TryTableNode -> if (bodyMayEmitJvmInsn(n.body)) return true
+                is IrNode.OutlinedCallNode -> return true
+            }
+        }
+        return false
+    }
+
+    private fun nodeMayThrow(node: IrNode): Boolean {
+        if (!node.entryJvmReachable) return false
+        return when (node) {
+            is IrNode.InsnNode -> when (node.insn.op) {
+                is WasmOp.Throw, is WasmOp.ThrowRef, is WasmOp.Call, is WasmOp.CallIndirect -> true
+                else -> false
+            }
+            is IrNode.BlockNode -> node.body.any(::nodeMayThrow)
+            is IrNode.LoopNode -> node.body.any(::nodeMayThrow)
+            is IrNode.IfNode -> node.thenBody.any(::nodeMayThrow) || node.elseBody.any(::nodeMayThrow)
+            is IrNode.TryTableNode -> node.body.any(::nodeMayThrow)
+            is IrNode.OutlinedCallNode -> node.helper.mayThrow
+        }
+    }
+
     fun planFunction(
         fn: IrFunction,
         instanceInternalName: String,
@@ -263,8 +328,10 @@ internal object IrMethodSplitter {
         var nextHelperId = 0
         var activeFrameLayout: LocalFrameLayout? = null
 
+        val hasTryTable = fn.instructions.any { it.op is WasmOp.TryTable }
+
         if (rootEst > targetMethodBytes) {
-            val useFrameLayout = fn.allLocals.size > 64
+            val useFrameLayout = fn.allLocals.size > 64 || hasTryTable
             val maxFrameArrayParams = if (useFrameLayout) LocalFrameLayout.countDistinctKinds(fn) else 0
             val effectivePrologueCost = if (useFrameLayout) {
                 recomputeEstBytesForFrame(rawTree, funcTypes)
@@ -285,12 +352,15 @@ internal object IrMethodSplitter {
                 useFrameLayout = useFrameLayout,
                 maxFrameArrayParams = maxFrameArrayParams,
             )
-            splitNodeList(rawTree, ctx, isRoot = true)
+            splitNodeList(rawTree, ctx, isRoot = true, enclosingCatchTargets = emptySet())
             if (helpers.isNotEmpty() && useFrameLayout) {
                 val crossBoundary = BitSet()
                 for (h in helpers) {
                     crossBoundary.or(h.liveInSet)
                     crossBoundary.or(h.liveOutSet)
+                    if (hasTryTable) {
+                        crossBoundary.or(h.writesSet)
+                    }
                 }
                 activeFrameLayout = if (crossBoundary.isEmpty) {
                     null
@@ -340,7 +410,7 @@ internal object IrMethodSplitter {
                 IrValType.I64 -> i64++
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
-                IrValType.FUNCREF, IrValType.EXTERNREF -> ref++
+                IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> ref++
                 IrValType.V128 -> v128++
             }
         }
@@ -394,22 +464,32 @@ internal object IrMethodSplitter {
         nodes: MutableList<IrNode>,
         ctx: SplitContext,
         isRoot: Boolean,
+        enclosingCatchTargets: Set<Int>,
     ) {
         // 1. Strict single-pass post-order: shrink children exceeding child budget once.
         for (node in nodes) {
             if (!node.entryJvmReachable || node.estBytes <= ctx.maxChildBodyBytes) continue
             when (node) {
                 is IrNode.BlockNode -> {
-                    splitNodeList(node.body, ctx, isRoot = false)
+                    splitNodeList(node.body, ctx, isRoot = false, enclosingCatchTargets = enclosingCatchTargets)
                     recomputeNodeSummary(node)
                 }
                 is IrNode.LoopNode -> {
-                    splitNodeList(node.body, ctx, isRoot = false)
+                    splitNodeList(node.body, ctx, isRoot = false, enclosingCatchTargets = enclosingCatchTargets)
                     recomputeNodeSummary(node)
                 }
                 is IrNode.IfNode -> {
-                    splitNodeList(node.thenBody, ctx, isRoot = false)
-                    splitNodeList(node.elseBody, ctx, isRoot = false)
+                    splitNodeList(node.thenBody, ctx, isRoot = false, enclosingCatchTargets = enclosingCatchTargets)
+                    splitNodeList(node.elseBody, ctx, isRoot = false, enclosingCatchTargets = enclosingCatchTargets)
+                    recomputeNodeSummary(node)
+                }
+                is IrNode.TryTableNode -> {
+                    val innerTargets = if (hasActiveCatchHandler(node)) {
+                        enclosingCatchTargets + reachableCatchClauses(node.catches).map { it.target.targetBlockId }
+                    } else {
+                        enclosingCatchTargets
+                    }
+                    splitNodeList(node.body, ctx, isRoot = false, enclosingCatchTargets = innerTargets)
                     recomputeNodeSummary(node)
                 }
                 is IrNode.InsnNode, is IrNode.OutlinedCallNode -> {}
@@ -420,7 +500,7 @@ internal object IrMethodSplitter {
         val budget = if (isRoot) ctx.targetRootBodyBytes else ctx.maxChildBodyBytes
         var guard = 0
         while (reachableEstBytes(nodes) > budget && guard++ < 256) {
-            val candidate = findBestSlice(nodes, ctx) ?: break
+            val candidate = findBestSlice(nodes, ctx, enclosingCatchTargets) ?: break
             applyOutline(nodes, candidate, ctx)
         }
     }
@@ -433,14 +513,20 @@ internal object IrMethodSplitter {
         val externalExits: List<ExternalExitSpec>,
         val liveIn: BitSet,
         val liveOut: BitSet,
+        val writesSet: BitSet,
         val referencedLocals: BitSet,
         val helperBodyEst: Int,
         val callerCostEst: Int,
         val netSavings: Int,
         val sliceEstBytes: Int,
+        val mayThrow: Boolean,
     )
 
-    private fun findBestSlice(nodes: List<IrNode>, ctx: SplitContext): SliceCandidate? {
+    private fun findBestSlice(
+        nodes: List<IrNode>,
+        ctx: SplitContext,
+        enclosingCatchTargets: Set<Int>,
+    ): SliceCandidate? {
         val n = nodes.size
         if (n == 0) return null
 
@@ -457,6 +543,7 @@ internal object IrMethodSplitter {
             val accWrites = BitSet()
             val externalTargetsByBlock = LinkedHashMap<Int, BranchRef>()
             var accBytes = 0
+            var sliceMayThrow = false
 
             var j = i
             while (j < n) {
@@ -486,6 +573,9 @@ internal object IrMethodSplitter {
                 accBytes += cur.estBytes
                 accReads.or(cur.reads)
                 accWrites.or(cur.writes)
+                if (!sliceMayThrow && nodeMayThrow(cur)) {
+                    sliceMayThrow = true
+                }
 
                 val validEndpoint = !cur.exitJvmReachable || cur.exitStackHeight >= entryH
                 if (validEndpoint && accBytes >= MIN_REGION_BYTES) {
@@ -500,6 +590,8 @@ internal object IrMethodSplitter {
                             accWrites = accWrites,
                             externalTargetsByBlock = externalTargetsByBlock,
                             sliceBytes = accBytes,
+                            sliceMayThrow = sliceMayThrow,
+                            enclosingCatchTargets = enclosingCatchTargets,
                             ctx = ctx,
                         )
                         if (cand != null && cand.netSavings >= MIN_GAIN_BYTES) {
@@ -534,6 +626,8 @@ internal object IrMethodSplitter {
         accWrites: BitSet,
         externalTargetsByBlock: Map<Int, BranchRef>,
         sliceBytes: Int,
+        sliceMayThrow: Boolean,
+        enclosingCatchTargets: Set<Int>,
         ctx: SplitContext,
     ): SliceCandidate? {
         val endNode = nodes[end]
@@ -560,6 +654,18 @@ internal object IrMethodSplitter {
                     and(accWrites)
                 }
                 liveOut.or(atExit)
+            }
+        }
+        if (sliceMayThrow && enclosingCatchTargets.isNotEmpty()) {
+            for (catchBlockId in enclosingCatchTargets) {
+                val targetLive = ctx.liveTargets[catchBlockId]
+                if (targetLive != null) {
+                    val atCatch = BitSet().apply {
+                        or(targetLive)
+                        and(accWrites)
+                    }
+                    liveOut.or(atCatch)
+                }
             }
         }
 
@@ -616,11 +722,13 @@ internal object IrMethodSplitter {
                 externalExits = externalExits,
                 liveIn = liveIn,
                 liveOut = liveOut,
+                writesSet = BitSet().apply { or(accWrites) },
                 referencedLocals = referenced,
                 helperBodyEst = helperCost,
                 callerCostEst = callerCost,
                 netSavings = netSavings,
                 sliceEstBytes = sliceBytes,
+                mayThrow = sliceMayThrow,
             )
         }
 
@@ -692,11 +800,13 @@ internal object IrMethodSplitter {
             externalExits = externalExits,
             liveIn = liveIn,
             liveOut = liveOut,
+            writesSet = BitSet().apply { or(accWrites) },
             referencedLocals = referenced,
             helperBodyEst = helperCost,
             callerCostEst = callerCost,
             netSavings = netSavings,
             sliceEstBytes = sliceBytes,
+            mayThrow = sliceMayThrow,
         )
     }
 
@@ -706,6 +816,7 @@ internal object IrMethodSplitter {
             is IrNode.BlockNode -> endNode.endInsn.stackAfter
             is IrNode.LoopNode -> endNode.endInsn.stackAfter
             is IrNode.IfNode -> endNode.endInsn.stackAfter
+            is IrNode.TryTableNode -> endNode.endInsn.stackAfter
             is IrNode.OutlinedCallNode -> endNode.endStackAfter
         }
         if (stackAfter.size < entryH) return null
@@ -811,6 +922,7 @@ internal object IrMethodSplitter {
             spillInLocals = spillIn,
             liveInSet = cand.liveIn,
             liveOutSet = cand.liveOut,
+            writesSet = cand.writesSet,
             referencedLocals = cand.referencedLocals,
             body = subList,
             normalExitReachable = cand.normalExitReachable,
@@ -819,6 +931,7 @@ internal object IrMethodSplitter {
             descriptor = desc,
             estimatedBytes = cand.helperBodyEst,
             maxSpillUsage = helperSpillMax,
+            mayThrow = cand.mayThrow,
         )
         ctx.helpers += helperSpec
 
@@ -828,6 +941,7 @@ internal object IrMethodSplitter {
             is IrNode.BlockNode -> startNode.openInsn.stackBefore
             is IrNode.LoopNode -> startNode.openInsn.stackBefore
             is IrNode.IfNode -> startNode.openInsn.stackBefore
+            is IrNode.TryTableNode -> startNode.openInsn.stackBefore
             is IrNode.OutlinedCallNode -> startNode.startStackBefore
         }
         val endNode = nodes[cand.end]
@@ -836,6 +950,7 @@ internal object IrMethodSplitter {
             is IrNode.BlockNode -> endNode.endInsn.stackAfter
             is IrNode.LoopNode -> endNode.endInsn.stackAfter
             is IrNode.IfNode -> endNode.endInsn.stackAfter
+            is IrNode.TryTableNode -> endNode.endInsn.stackAfter
             is IrNode.OutlinedCallNode -> endNode.endStackAfter
         }
         val entryH = startNode.entryStackHeight
@@ -904,6 +1019,10 @@ internal object IrMethodSplitter {
                     val info = blockById.getValue(op.blockId)
                     stack.addLast(Frame(IrBlockKind.IF, insn, info))
                 }
+                is WasmOp.TryTable -> {
+                    val info = blockById.getValue(op.blockId)
+                    stack.addLast(Frame(IrBlockKind.TRY_TABLE, insn, info))
+                }
                 is WasmOp.Else -> {
                     val top = stack.last()
                     top.elseInsn = insn
@@ -919,6 +1038,13 @@ internal object IrMethodSplitter {
                         IrBlockKind.BLOCK -> IrNode.BlockNode(top.openInsn, insn, top.blockInfo, top.thenBody)
                         IrBlockKind.LOOP -> IrNode.LoopNode(top.openInsn, insn, top.blockInfo, top.thenBody)
                         IrBlockKind.IF -> IrNode.IfNode(top.openInsn, top.elseInsn, insn, top.blockInfo, top.thenBody, top.elseBody)
+                        IrBlockKind.TRY_TABLE -> IrNode.TryTableNode(
+                            top.openInsn,
+                            insn,
+                            top.blockInfo,
+                            (top.openInsn.op as WasmOp.TryTable).catches,
+                            top.thenBody,
+                        )
                         IrBlockKind.FUNCTION -> error("Unexpected nested function frame")
                     }
                     val target = stack.lastOrNull()?.activeList() ?: root
@@ -947,6 +1073,7 @@ internal object IrMethodSplitter {
                     node.thenBody.forEach(::markAllDead)
                     node.elseBody.forEach(::markAllDead)
                 }
+                is IrNode.TryTableNode -> node.body.forEach(::markAllDead)
                 is IrNode.InsnNode, is IrNode.OutlinedCallNode -> {}
             }
         }
@@ -962,7 +1089,7 @@ internal object IrMethodSplitter {
                 when (node) {
                     is IrNode.InsnNode -> {
                         when (val op = node.insn.op) {
-                            is WasmOp.Unreachable, is WasmOp.Return -> {
+                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.Throw, WasmOp.ThrowRef -> {
                                 reachable = false
                             }
                             is WasmOp.Br -> {
@@ -1013,6 +1140,18 @@ internal object IrMethodSplitter {
                         reachable = endThen || endElse || (node.blockInfo.id in targetedBlocks)
                         node.exitJvmReachable = reachable
                     }
+                    is IrNode.TryTableNode -> {
+                        val endBody = walkSeq(node.body, true)
+                        if (hasActiveCatchHandler(node)) {
+                            for (clause in reachableCatchClauses(node.catches)) {
+                                if (clause.target.targetKind != IrBlockKind.LOOP) {
+                                    targetedBlocks.add(clause.target.targetBlockId)
+                                }
+                            }
+                        }
+                        reachable = endBody || (node.blockInfo.id in targetedBlocks)
+                        node.exitJvmReachable = reachable
+                    }
                     is IrNode.OutlinedCallNode -> {
                         reachable = node.exitJvmReachable
                     }
@@ -1033,19 +1172,13 @@ internal object IrMethodSplitter {
         // Return target (block 0) needs zero caller locals.
         targetLive[0] = BitSet()
 
-        fun analyzeSeq(nodes: List<IrNode>, liveAfterSeq: BitSet): BitSet {
+        fun analyzeSeq(nodes: List<IrNode>, liveAfterSeq: BitSet, enclosingCatchTargets: Set<Int>): BitSet {
             var curLive = BitSet().apply { or(liveAfterSeq) }
             for (i in nodes.lastIndex downTo 0) {
                 val node = nodes[i]
                 node.liveAfter = BitSet().apply { or(curLive) }
                 if (!node.entryJvmReachable) {
                     node.liveBefore = BitSet()
-                    // Keep curLive? No, previous instruction couldn't reach this unreachable node normally
-                    // UNLESS previous instruction was the unconditional jump/return that preceded it, whose own
-                    // branch target sets curLive on the preceding iteration. Wait: if `node` is unreachable,
-                    // any instruction right BEFORE it that CAN exit normally doesn't exist (prev would also be
-                    // unreachable or ended with br/return/unreachable), EXCEPT in dead region after br.
-                    // Setting curLive empty when node is dead is exact!
                     curLive = BitSet()
                     continue
                 }
@@ -1053,6 +1186,13 @@ internal object IrMethodSplitter {
                     is IrNode.InsnNode -> {
                         val before = when (val op = node.insn.op) {
                             is WasmOp.Unreachable, is WasmOp.Return -> BitSet()
+                            is WasmOp.Throw, WasmOp.ThrowRef -> BitSet().apply {
+                                for (cid in enclosingCatchTargets) targetLive[cid]?.let { or(it) }
+                            }
+                            is WasmOp.Call, is WasmOp.CallIndirect -> BitSet().apply {
+                                or(curLive)
+                                for (cid in enclosingCatchTargets) targetLive[cid]?.let { or(it) }
+                            }
                             is WasmOp.Br -> BitSet().apply {
                                 targetLive[op.target.targetBlockId]?.let { or(it) }
                             }
@@ -1081,13 +1221,13 @@ internal object IrMethodSplitter {
                     }
                     is IrNode.BlockNode -> {
                         targetLive[node.blockInfo.id] = BitSet().apply { or(curLive) }
-                        analyzeSeq(node.body, curLive)
+                        analyzeSeq(node.body, curLive, enclosingCatchTargets)
                     }
                     is IrNode.IfNode -> {
                         targetLive[node.blockInfo.id] = BitSet().apply { or(curLive) }
-                        val thenBefore = analyzeSeq(node.thenBody, curLive)
+                        val thenBefore = analyzeSeq(node.thenBody, curLive, enclosingCatchTargets)
                         val elseBefore = if (node.elseInsn != null) {
-                            analyzeSeq(node.elseBody, curLive)
+                            analyzeSeq(node.elseBody, curLive, enclosingCatchTargets)
                         } else {
                             curLive
                         }
@@ -1102,11 +1242,20 @@ internal object IrMethodSplitter {
                         var guard = 0
                         while (guard++ < fn.allLocals.size + 4) {
                             targetLive[id] = BitSet().apply { or(loopEntry) }
-                            val next = analyzeSeq(node.body, curLive)
+                            val next = analyzeSeq(node.body, curLive, enclosingCatchTargets)
                             if (next == loopEntry) break
                             loopEntry = next
                         }
                         loopEntry
+                    }
+                    is IrNode.TryTableNode -> {
+                        targetLive[node.blockInfo.id] = BitSet().apply { or(curLive) }
+                        val innerTargets = if (hasActiveCatchHandler(node)) {
+                            enclosingCatchTargets + reachableCatchClauses(node.catches).map { it.target.targetBlockId }
+                        } else {
+                            enclosingCatchTargets
+                        }
+                        analyzeSeq(node.body, curLive, innerTargets)
                     }
                     is IrNode.OutlinedCallNode -> BitSet().apply { or(curLive) }
                 }
@@ -1115,7 +1264,7 @@ internal object IrMethodSplitter {
             return curLive
         }
 
-        analyzeSeq(root, BitSet())
+        analyzeSeq(root, BitSet(), emptySet())
         return targetLive
     }
 
@@ -1136,6 +1285,7 @@ internal object IrMethodSplitter {
                 is IrNode.BlockNode -> 4 + node.body.sumOf(::updateNode)
                 is IrNode.LoopNode -> 4 + node.body.sumOf(::updateNode)
                 is IrNode.IfNode -> 10 + node.thenBody.sumOf(::updateNode) + node.elseBody.sumOf(::updateNode)
+                is IrNode.TryTableNode -> 16 + node.catches.size * 24 + node.body.sumOf(::updateNode)
                 is IrNode.OutlinedCallNode -> node.estBytes
             }
             node.estBytes = updated
@@ -1276,6 +1426,42 @@ internal object IrMethodSplitter {
                 node.minTouchHeight = minT
                 node.estBytes = sum
             }
+            is IrNode.TryTableNode -> {
+                node.definedBlocks.clear()
+                node.definedBlocks.add(node.blockInfo.id)
+                var sum = 16 + node.catches.size * 24
+                var minT = node.openInsn.frameBaseHeight
+                for (child in node.body) {
+                    summarizeNode(child, funcTypes)
+                    sum += child.estBytes
+                    node.reads.or(child.reads)
+                    node.writes.or(child.writes)
+                    node.definedBlocks.addAll(child.definedBlocks)
+                    for (b in child.externalBranches) {
+                        if (b.targetBlockId !in node.definedBlocks) {
+                            node.externalBranches += b
+                        } else if (b.target != null) {
+                            minT = minOf(minT, b.target.unwindHeight)
+                        }
+                    }
+                    minT = minOf(minT, child.minTouchHeight)
+                }
+                if (hasActiveCatchHandler(node)) {
+                    for (clause in reachableCatchClauses(node.catches)) {
+                        val tgt = clause.target
+                        // Catch transitions replace the stack with the caught payload rather than
+                        // consuming operand-stack values below try_table's base height.
+                        node.externalBranches += BranchRef(
+                            targetBlockId = tgt.targetBlockId,
+                            target = if (tgt.targetBlockId == 0) null else tgt,
+                            popArity = 0,
+                            stackBeforeSize = node.openInsn.frameBaseHeight,
+                        )
+                    }
+                }
+                node.minTouchHeight = minT
+                node.estBytes = sum
+            }
             is IrNode.OutlinedCallNode -> {
                 node.estBytes = node.callerOverheadBytes
             }
@@ -1381,6 +1567,43 @@ internal object IrMethodSplitter {
                 node.minTouchHeight = minT
                 node.estBytes = sum
             }
+            is IrNode.TryTableNode -> {
+                node.reads.clear()
+                node.writes.clear()
+                node.definedBlocks.clear()
+                node.definedBlocks.add(node.blockInfo.id)
+                node.externalBranches.clear()
+                var sum = 16 + node.catches.size * 24
+                var minT = node.openInsn.frameBaseHeight
+                for (child in node.body) {
+                    if (!child.entryJvmReachable) continue
+                    sum += child.estBytes
+                    node.reads.or(child.reads)
+                    node.writes.or(child.writes)
+                    node.definedBlocks.addAll(child.definedBlocks)
+                    for (b in child.externalBranches) {
+                        if (b.targetBlockId !in node.definedBlocks) {
+                            node.externalBranches += b
+                        } else if (b.target != null) {
+                            minT = minOf(minT, b.target.unwindHeight)
+                        }
+                    }
+                    minT = minOf(minT, child.minTouchHeight)
+                }
+                if (hasActiveCatchHandler(node)) {
+                    for (clause in reachableCatchClauses(node.catches)) {
+                        val tgt = clause.target
+                        node.externalBranches += BranchRef(
+                            targetBlockId = tgt.targetBlockId,
+                            target = if (tgt.targetBlockId == 0) null else tgt,
+                            popArity = 0,
+                            stackBeforeSize = node.openInsn.frameBaseHeight,
+                        )
+                    }
+                }
+                node.minTouchHeight = minT
+                node.estBytes = sum
+            }
             is IrNode.InsnNode, is IrNode.OutlinedCallNode -> {}
         }
     }
@@ -1403,6 +1626,9 @@ internal object IrMethodSplitter {
         is WasmOp.Return -> op.resultTypes.size
         is WasmOp.Call -> op.funcType.params.size
         is WasmOp.CallIndirect -> op.funcType.params.size + 1
+        is WasmOp.TryTable -> op.params.size
+        is WasmOp.Throw -> op.tagType.params.size
+        WasmOp.ThrowRef -> 1
         is WasmOp.Drop -> 1
         is WasmOp.Select -> 3
         is WasmOp.LocalGet, is WasmOp.GlobalGet, is WasmOp.RefNull, is WasmOp.RefFunc -> 0
@@ -1455,6 +1681,8 @@ internal object IrMethodSplitter {
             8 + ft.results.size * 4
         }
         is WasmOp.CallIndirect -> 18 + op.funcType.params.size * 2 + op.funcType.results.size * 4
+        is WasmOp.Throw -> 20 + op.tagType.params.size * 10
+        WasmOp.ThrowRef -> 14
         is WasmOp.Drop -> 3
         is WasmOp.LocalGet -> if (op.valType == IrValType.V128) (if (frameBacked) 14 else 6) else (if (frameBacked) 6 else 3)
         is WasmOp.LocalSet -> if (op.valType == IrValType.V128) (if (frameBacked) 20 else 6) else (if (frameBacked) 9 else 3)

@@ -601,16 +601,17 @@ class WasmIrTest {
         assertEquals(listOf(IrValType.V128), parsedSimdType.types.single().results)
         assertEquals("(X)X", parsedSimdType.types.single().compactSignature)
 
-        // 3. Exception handling (tag section)
+        // 3. Standard exception handling (tag section + throw) is supported (ADR-0031)
         val ehMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
             13 to listOf(1, 0x00, 0x00), // tag section with 1 tag
             10 to codeSection(codeBody(emptyList(), listOf(0x08, 0x00))),
         )
-        val ehErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(ehMod, moduleIndex = 5) }
-        assertEquals("exception-handling", ehErr.feature)
-        assertEquals(5, ehErr.moduleIndex)
+        val parsedEh = CoreWasmParser.parse(ehMod, moduleIndex = 5)
+        assertEquals(1, parsedEh.definedTags.size)
+        assertEquals(0, parsedEh.definedTags.single().typeIndex)
+        assertTrue(parsedEh.definedFunctions.single().instructions.any { it.op == WasmOp.Throw(0, IrFuncType(emptyList(), emptyList())) })
 
         // 4. Tail-call (return_call)
         val tailCallMod = wasmModule(
@@ -687,22 +688,25 @@ class WasmIrTest {
         assertEquals(1, tryErr.functionIndex)
         assertEquals("TRY", tryErr.instructionName)
 
-        // 11. exnref value type (0x69)
+        // 11. exnref / nullexnref value types (0x69 / 0x74) are supported (ADR-0031)
         val exnRefMod = wasmModule(
-            1 to typeSection(funcType(listOf(0x69), emptyList())),
+            1 to typeSection(funcType(listOf(0x69, 0x74), listOf(0x69))),
         )
-        val exnRefErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(exnRefMod, moduleIndex = 12) }
-        assertEquals("exception-handling", exnRefErr.feature)
-        assertEquals(12, exnRefErr.moduleIndex)
+        val parsedExnRef = CoreWasmParser.parse(exnRefMod, moduleIndex = 12)
+        assertEquals(listOf(IrValType.EXNREF, IrValType.NULLEXNREF), parsedExnRef.types.single().params)
+        assertEquals(listOf(IrValType.EXNREF), parsedExnRef.types.single().results)
+        assertEquals("(NZ)N", parsedExnRef.types.single().compactSignature)
 
-        // 12. Imported Tag (import kind 0x04)
+        // 12. Imported Tag (import kind 0x04) is supported (ADR-0031)
         val tagImportMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             2 to importSection(strBytes("env") + strBytes("exn") + listOf(0x04, 0x00, 0x00)),
         )
-        val tagImportErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(tagImportMod, moduleIndex = 13) }
-        assertEquals("exception-handling", tagImportErr.feature)
-        assertEquals(13, tagImportErr.moduleIndex)
+        val parsedTagImport = CoreWasmParser.parse(tagImportMod, moduleIndex = 13)
+        val importedTag = parsedTagImport.imports.single() as IrImport.Tag
+        assertEquals("env", importedTag.module)
+        assertEquals("exn", importedTag.name)
+        assertEquals(0, importedTag.typeIndex)
 
         // 13. Shared table (limits flag 0x03)
         val sharedTableMod = wasmModule(

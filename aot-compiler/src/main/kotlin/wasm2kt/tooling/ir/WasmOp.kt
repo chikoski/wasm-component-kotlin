@@ -88,6 +88,27 @@ sealed interface WasmOp {
         override val mnemonic: String get() = "call_indirect"
     }
 
+    data class TryTable(
+        val blockId: Int,
+        val blockType: IrBlockType,
+        val params: List<IrValType>,
+        val results: List<IrValType>,
+        val catches: List<IrCatchClause>,
+    ) : WasmOp {
+        override val mnemonic: String get() = "try_table"
+    }
+
+    data class Throw(
+        val tagIndex: Int,
+        val tagType: IrFuncType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "throw"
+    }
+
+    data object ThrowRef : WasmOp {
+        override val mnemonic: String get() = "throw_ref"
+    }
+
     // --- Parametric ---
     data class Drop(val droppedType: IrStackType) : WasmOp {
         override val mnemonic: String get() = "drop"

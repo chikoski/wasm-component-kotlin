@@ -22,6 +22,8 @@ enum class WasmValKind(val code: Char) {
     V128('X'),
     FUNCREF('R'),
     EXTERNREF('E'),
+    EXNREF('N'),
+    NULLEXNREF('Z'),
 }
 
 /**
@@ -287,6 +289,9 @@ typealias FuncTable = WasmTable<FuncRef>
 
 @InternalWasm2KtApi
 typealias ExternTable = WasmTable<Any>
+
+@InternalWasm2KtApi
+typealias ExnTable = WasmTable<WasmException>
 
 /**
  * Looks up [index] for `call_indirect`, trapping if out of bounds, null (`ref.null`), or not

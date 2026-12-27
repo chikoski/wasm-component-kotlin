@@ -241,6 +241,7 @@ class ComponentGuard {
     internal fun mapBuiltinTrap(e: Throwable): Throwable = when (e) {
         is ArithmeticException -> ComponentTrapException("wasm trap: ${e.message ?: "integer arithmetic trap"}", e)
         is StackOverflowError -> ComponentTrapException("wasm trap: call stack exhausted", e)
+        is WasmCoreException -> ComponentTrapException("wasm trap: uncaught exception", e)
         else -> e
     }
 

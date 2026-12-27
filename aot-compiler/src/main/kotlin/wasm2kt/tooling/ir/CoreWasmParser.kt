@@ -17,6 +17,7 @@ private data class NameSectionData(
     val tableNames: Map<Int, String>,
     val memoryNames: Map<Int, String>,
     val globalNames: Map<Int, String>,
+    val tagNames: Map<Int, String>,
 )
 
 private data class ControlFrame(
@@ -44,15 +45,18 @@ private class ModuleBinaryParser(
     private var importedTableTypes: List<IrTableType> = emptyList()
     private var importedMemoryTypes: List<IrMemoryType> = emptyList()
     private var importedGlobalTypes: List<IrGlobalType> = emptyList()
+    private var importedTagTypes: List<IrFuncType> = emptyList()
 
     private var funcTypeIndices: IntArray = IntArray(0)
     private var allFuncTypes: List<IrFuncType> = emptyList()
 
     private var irTables: List<IrTable> = emptyList()
     private var irMemories: List<IrMemory> = emptyList()
+    private var irTags: List<IrTag> = emptyList()
     private var irGlobals: List<IrGlobal> = emptyList()
     private var allTableTypes: List<IrTableType> = emptyList()
     private var allMemoryTypes: List<IrMemoryType> = emptyList()
+    private var allTagTypes: List<IrFuncType> = emptyList()
     private var allGlobalTypes: List<IrGlobalType> = emptyList()
 
     private var irExports: List<IrExport> = emptyList()
@@ -116,6 +120,7 @@ private class ModuleBinaryParser(
         importedTableTypes = irImports.filterIsInstance<IrImport.Table>().map { it.tableType }
         importedMemoryTypes = irImports.filterIsInstance<IrImport.Memory>().map { it.memoryType }
         importedGlobalTypes = irImports.filterIsInstance<IrImport.Global>().map { it.globalType }
+        importedTagTypes = irImports.filterIsInstance<IrImport.Tag>().map { irTypes[it.typeIndex] }
 
         rawSlices[SECTION_FUNCTION]?.let { funcTypeIndices = parseFunctionSection(it) }
         allFuncTypes = buildList(importedFuncTypes.size + funcTypeIndices.size) {
@@ -127,11 +132,12 @@ private class ModuleBinaryParser(
 
         rawSlices[SECTION_TABLE]?.let { irTables = parseTableSection(it, names) }
         rawSlices[SECTION_MEMORY]?.let { irMemories = parseMemorySection(it, names) }
-        rawSlices[SECTION_TAG]?.let { parseTagSection(it) }
+        rawSlices[SECTION_TAG]?.let { irTags = parseTagSection(it, names) }
         rawSlices[SECTION_GLOBAL]?.let { irGlobals = parseGlobalSection(it, names) }
 
         allTableTypes = importedTableTypes + irTables.map { it.type }
         allMemoryTypes = importedMemoryTypes + irMemories.map { it.type }
+        allTagTypes = importedTagTypes + irTags.map { it.type }
         allGlobalTypes = importedGlobalTypes + irGlobals.map { it.type }
 
         rawSlices[SECTION_EXPORT]?.let { irExports = parseExportSection(it) }
@@ -181,6 +187,7 @@ private class ModuleBinaryParser(
             elements = irElements,
             dataSegments = irDataSegments,
             dataCount = dataCount,
+            definedTags = irTags,
         )
     }
 
@@ -221,6 +228,7 @@ private class ModuleBinaryParser(
         var nextTable = 0
         var nextMem = 0
         var nextGlobal = 0
+        var nextTag = 0
         for (i in 0 until count) {
             val module = c.readUtf8Name()
             val name = c.readUtf8Name()
@@ -244,11 +252,10 @@ private class ModuleBinaryParser(
                     val mut = readMutability(c, "import global '$module.$name'")
                     out += IrImport.Global(module, name, IrGlobalType(valType, mut), nextGlobal++)
                 }
-                0x04 -> throw UnsupportedWasmFeatureException(
-                    feature = "exception-handling",
-                    moduleIndex = moduleIndex,
-                    detail = "Imported exception tag '$module.$name' is not supported",
-                )
+                0x04 -> {
+                    val typeIdx = readTagTypeIndex(c, "import tag '$module.$name'")
+                    out += IrImport.Tag(module, name, typeIdx, nextTag++)
+                }
                 else -> throw IllegalArgumentException(
                     "Malformed core module $moduleIndex: invalid import kind 0x${kind.toString(16)}",
                 )
@@ -313,17 +320,40 @@ private class ModuleBinaryParser(
         return out
     }
 
-    private fun parseTagSection(range: IntRange) {
+    private fun parseTagSection(range: IntRange, names: NameSectionData?): List<IrTag> {
         val c = sectionCursor(range)
-        val tagCount = c.readUleb32()
-        if (tagCount > 0) {
-            throw UnsupportedWasmFeatureException(
-                feature = "exception-handling",
-                moduleIndex = moduleIndex,
-                detail = "Module defines $tagCount exception tag(s)",
+        val count = readVectorCount(c, "tag section")
+        val out = ArrayList<IrTag>(count)
+        for (i in 0 until count) {
+            val tagIdx = importedTagTypes.size + i
+            val typeIdx = readTagTypeIndex(c, "tag[$tagIdx]")
+            val ft = irTypes[typeIdx]
+            out += IrTag(
+                index = tagIdx,
+                typeIndex = typeIdx,
+                type = ft,
+                debugName = names?.tagNames?.get(tagIdx)?.takeIf { it.isNotEmpty() },
             )
         }
         requireSectionConsumed(c, "tag")
+        return out
+    }
+
+    private fun readTagTypeIndex(c: WasmByteCursor, contextDesc: String): Int {
+        val attr = c.readByte()
+        if (attr != 0x00) {
+            throw IllegalArgumentException(
+                "Malformed core module $moduleIndex: invalid tag attribute 0x${attr.toString(16)} in $contextDesc",
+            )
+        }
+        val typeIdx = c.readUleb32()
+        val ft = requireFuncType(typeIdx, null)
+        if (ft.results.isNotEmpty()) {
+            throw IllegalArgumentException(
+                "Invalid core module $moduleIndex: tag type $typeIdx in $contextDesc must have empty results, got ${ft.compactSignature}",
+            )
+        }
+        return typeIdx
     }
 
     private fun parseGlobalSection(range: IntRange, names: NameSectionData?): List<IrGlobal> {
@@ -396,11 +426,14 @@ private class ModuleBinaryParser(
                     }
                     IrExportKind.GLOBAL
                 }
-                0x04 -> throw UnsupportedWasmFeatureException(
-                    feature = "exception-handling",
-                    moduleIndex = moduleIndex,
-                    detail = "Exported exception tag '$name'",
-                )
+                0x04 -> {
+                    if (index !in allTagTypes.indices) {
+                        throw IllegalArgumentException(
+                            "Export '$name' references out-of-bounds tag $index in core module $moduleIndex",
+                        )
+                    }
+                    IrExportKind.TAG
+                }
                 else -> throw IllegalArgumentException(
                     "Malformed core module $moduleIndex: invalid export kind 0x${kindByte.toString(16)}",
                 )
@@ -486,7 +519,7 @@ private class ModuleBinaryParser(
                         ?: throw IllegalArgumentException(
                             "Active element segment $i references out-of-bounds table $tableIndex in core module $moduleIndex",
                         )
-                    if (tableType.elementType != elemType) {
+                    if (!elemType.isAssignableTo(tableType.elementType)) {
                         throw IllegalArgumentException(
                             "Active element segment $i type ${elemType.mnemonic} mismatches table $tableIndex type ${tableType.elementType.mnemonic} in core module $moduleIndex",
                         )
@@ -669,6 +702,7 @@ private class ModuleBinaryParser(
         val tableNames = HashMap<Int, String>()
         val memoryNames = HashMap<Int, String>()
         val globalNames = HashMap<Int, String>()
+        val tagNames = HashMap<Int, String>()
 
         while (c.hasRemaining()) {
             val subId = c.readByte()
@@ -691,6 +725,7 @@ private class ModuleBinaryParser(
                 5 -> readNameMap(sc, tableNames)
                 6 -> readNameMap(sc, memoryNames)
                 7 -> readNameMap(sc, globalNames)
+                11 -> readNameMap(sc, tagNames)
                 else -> Unit
             }
             c.pos = subEnd
@@ -702,6 +737,7 @@ private class ModuleBinaryParser(
             tableNames = tableNames,
             memoryNames = memoryNames,
             globalNames = globalNames,
+            tagNames = tagNames,
         )
     } catch (_: RuntimeException) {
         // Per WebAssembly spec, a malformed `name` custom section payload is non-fatal.
@@ -824,7 +860,7 @@ private class ModuleBinaryParser(
                 )
             }
         }
-        if (stack != listOf(expectedType)) {
+        if (stack.size != 1 || !stack[0].isAssignableTo(expectedType)) {
             throw IllegalArgumentException(
                 "Constant expression ($contextDesc) type mismatch in core module $moduleIndex: expected [${expectedType.mnemonic}], got $stack",
             )
@@ -863,12 +899,8 @@ private class ModuleBinaryParser(
             0x70 -> IrValType.FUNCREF
             0x6F -> IrValType.EXTERNREF
             0x7B -> IrValType.V128
-            0x69 -> throw UnsupportedWasmFeatureException(
-                feature = "exception-handling",
-                moduleIndex = moduleIndex,
-                functionIndex = funcIndex,
-                detail = "exnref type used in $contextDesc",
-            )
+            0x69 -> IrValType.EXNREF
+            0x74 -> IrValType.NULLEXNREF
             0x63 -> readHeapType(c, funcIndex, insnName = null, contextDesc = contextDesc, nullable = true)
             0x64 -> readHeapType(c, funcIndex, insnName = null, contextDesc = contextDesc, nullable = false)
             0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x71, 0x72, 0x73 -> throw UnsupportedWasmFeatureException(
@@ -884,7 +916,7 @@ private class ModuleBinaryParser(
 
     private fun readRefType(c: WasmByteCursor, contextDesc: String): IrValType {
         val vt = readValType(c, null, contextDesc)
-        if (vt != IrValType.FUNCREF && vt != IrValType.EXTERNREF) {
+        if (!vt.isRef()) {
             throw IllegalArgumentException(
                 "Malformed core module $moduleIndex: expected reference type in $contextDesc, got ${vt.mnemonic}",
             )
@@ -925,12 +957,19 @@ private class ModuleBinaryParser(
                     instructionName = insnName,
                     detail = "Non-null ref externref in $contextDesc is not supported",
                 )
-                0x69 -> throw UnsupportedWasmFeatureException(
-                    feature = "exception-handling",
+                0x69 -> if (nullable) IrValType.EXNREF else throw UnsupportedWasmFeatureException(
+                    feature = "wasm-gc",
                     moduleIndex = moduleIndex,
                     functionIndex = funcIndex,
                     instructionName = insnName,
-                    detail = "exnref heap type in $contextDesc is not supported",
+                    detail = "Non-null ref exn in $contextDesc is not supported",
+                )
+                0x74 -> if (nullable) IrValType.NULLEXNREF else throw UnsupportedWasmFeatureException(
+                    feature = "wasm-gc",
+                    moduleIndex = moduleIndex,
+                    functionIndex = funcIndex,
+                    instructionName = insnName,
+                    detail = "Non-null ref noexn in $contextDesc is not supported",
                 )
                 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x71, 0x72, 0x73 -> throw UnsupportedWasmFeatureException(
                     feature = "wasm-gc",
@@ -1077,6 +1116,12 @@ private class ModuleBinaryParser(
         allGlobalTypes.getOrNull(globalIndex)
             ?: throw IllegalArgumentException(
                 "Global index $globalIndex out of bounds in core module $moduleIndex, function $funcIndex",
+            )
+
+    private fun requireTagType(tagIndex: Int, funcIndex: Int): IrFuncType =
+        allTagTypes.getOrNull(tagIndex)
+            ?: throw IllegalArgumentException(
+                "Tag index $tagIndex out of bounds in core module $moduleIndex, function $funcIndex",
             )
 
     // ---------------------------------------------------------------- Function Body Lowerer
@@ -1321,10 +1366,7 @@ private class ModuleBinaryParser(
                 }
                 0xD1 -> {
                     val popped = popAny()
-                    if (popped is IrStackType.Concrete &&
-                        popped.valType != IrValType.FUNCREF &&
-                        popped.valType != IrValType.EXTERNREF
-                    ) {
+                    if (popped is IrStackType.Concrete && !popped.valType.isRef()) {
                         throw IllegalArgumentException(
                             "ref.is_null requires reference type in core module $moduleIndex, function $funcIndex (found ${popped.valType.mnemonic})",
                         )
@@ -1346,21 +1388,31 @@ private class ModuleBinaryParser(
                 0xFC -> decodePrefixFC(c)
                 0xFD -> decodePrefixFD(c)
                 0xFE -> decodePrefixFE(c)
-                0x06, 0x07, 0x08, 0x09, 0x0A, 0x18, 0x19, 0x1F -> throw UnsupportedWasmFeatureException(
+                0x08 -> {
+                    val tagIdx = c.readUleb32()
+                    val tagType = requireTagType(tagIdx, funcIndex)
+                    popTypes(tagType.params, "throw")
+                    setUnreachable()
+                    WasmOp.Throw(tagIdx, tagType)
+                }
+                0x0A -> {
+                    popExpected(IrValType.EXNREF, "throw_ref")
+                    setUnreachable()
+                    WasmOp.ThrowRef
+                }
+                0x1F -> openTryTable(c)
+                0x06, 0x07, 0x09, 0x18, 0x19 -> throw UnsupportedWasmFeatureException(
                     feature = "exception-handling",
                     moduleIndex = moduleIndex,
                     functionIndex = funcIndex,
                     instructionName = when (opcode) {
                         0x06 -> "TRY"
                         0x07 -> "CATCH"
-                        0x08 -> "THROW"
                         0x09 -> "RETHROW"
-                        0x0A -> "THROW_REF"
                         0x18 -> "DELEGATE"
-                        0x19 -> "CATCH_ALL"
-                        else -> "TRY_TABLE"
+                        else -> "CATCH_ALL"
                     },
-                    detail = "Exception-handling instruction is not supported",
+                    detail = "Legacy exception-handling instruction is not supported (WebAssembly 3.0 requires try_table)",
                 )
                 0x12, 0x13, 0x15 -> throw UnsupportedWasmFeatureException(
                     feature = "tail-call",
@@ -1455,7 +1507,7 @@ private class ModuleBinaryParser(
                             "Element segment index $elemIdx out of bounds in core module $moduleIndex, function $funcIndex",
                         )
                     val tableType = requireTableType(tableIdx, funcIndex)
-                    if (elem.elementType != tableType.elementType) {
+                    if (!elem.elementType.isAssignableTo(tableType.elementType)) {
                         throw IllegalArgumentException(
                             "table.init type mismatch in core module $moduleIndex, function $funcIndex: elem $elemIdx (${elem.elementType.mnemonic}) vs table $tableIdx (${tableType.elementType.mnemonic})",
                         )
@@ -1479,7 +1531,7 @@ private class ModuleBinaryParser(
                     val srcTable = c.readUleb32()
                     val dstType = requireTableType(dstTable, funcIndex)
                     val srcType = requireTableType(srcTable, funcIndex)
-                    if (dstType.elementType != srcType.elementType) {
+                    if (!srcType.elementType.isAssignableTo(dstType.elementType)) {
                         throw IllegalArgumentException(
                             "table.copy type mismatch in core module $moduleIndex, function $funcIndex: table $dstTable (${dstType.elementType.mnemonic}) vs table $srcTable (${srcType.elementType.mnemonic})",
                         )
@@ -1727,7 +1779,72 @@ private class ModuleBinaryParser(
                 IrBlockKind.BLOCK -> WasmOp.Block(blockId, blockType, params, results)
                 IrBlockKind.LOOP -> WasmOp.Loop(blockId, blockType, params, results)
                 IrBlockKind.IF -> WasmOp.If(blockId, blockType, params, results)
-                IrBlockKind.FUNCTION -> error("Unexpected function block")
+                IrBlockKind.TRY_TABLE, IrBlockKind.FUNCTION -> error("Unexpected block kind $kind")
+            }
+        }
+
+        private fun openTryTable(c: WasmByteCursor): WasmOp.TryTable {
+            val (blockType, params, results) = decodeBlockType(c, "try_table")
+            val catchCount = readVectorCount(c, "try_table")
+            // Per WebAssembly 3.0 spec, catch clause label depths resolve against the enclosing
+            // control stack BEFORE pushing the try_table frame itself (depth 0 = outer block).
+            val catches = ArrayList<IrCatchClause>(catchCount)
+            for (i in 0 until catchCount) {
+                val clause = when (val catchKind = c.readByte()) {
+                    0x00 -> {
+                        val tagIdx = c.readUleb32()
+                        val tagType = requireTagType(tagIdx, funcIndex)
+                        val target = resolveBranchTarget(c.readUleb32(), "try_table.catch")
+                        validateCatchTypes(tagType.params, target.labelTypes, "catch")
+                        IrCatchClause.Catch(tagIdx, tagType, target)
+                    }
+                    0x01 -> {
+                        val tagIdx = c.readUleb32()
+                        val tagType = requireTagType(tagIdx, funcIndex)
+                        val target = resolveBranchTarget(c.readUleb32(), "try_table.catch_ref")
+                        validateCatchTypes(tagType.params + IrValType.EXNREF, target.labelTypes, "catch_ref")
+                        IrCatchClause.CatchRef(tagIdx, tagType, target)
+                    }
+                    0x02 -> {
+                        val target = resolveBranchTarget(c.readUleb32(), "try_table.catch_all")
+                        validateCatchTypes(emptyList(), target.labelTypes, "catch_all")
+                        IrCatchClause.CatchAll(target)
+                    }
+                    0x03 -> {
+                        val target = resolveBranchTarget(c.readUleb32(), "try_table.catch_all_ref")
+                        validateCatchTypes(listOf(IrValType.EXNREF), target.labelTypes, "catch_all_ref")
+                        IrCatchClause.CatchAllRef(target)
+                    }
+                    else -> throw IllegalArgumentException(
+                        "Malformed core module $moduleIndex, function $funcIndex: invalid try_table catch kind 0x${catchKind.toString(16)}",
+                    )
+                }
+                catches += clause
+            }
+            popTypes(params, "try_table")
+            val blockId = nextBlockId++
+            val baseHeight = valueStack.size
+            controlStack.addLast(
+                ControlFrame(
+                    blockId = blockId,
+                    kind = IrBlockKind.TRY_TABLE,
+                    blockType = blockType,
+                    params = params,
+                    results = results,
+                    startInsnIndex = emitted.size,
+                    baseHeight = baseHeight,
+                    unreachable = false,
+                ),
+            )
+            pushVals(params)
+            return WasmOp.TryTable(blockId, blockType, params, results, catches)
+        }
+
+        private fun validateCatchTypes(produced: List<IrValType>, expected: List<IrValType>, clauseKind: String) {
+            if (produced.size != expected.size || produced.indices.any { !produced[it].isAssignableTo(expected[it]) }) {
+                throw IllegalArgumentException(
+                    "try_table $clauseKind type mismatch in core module $moduleIndex, function $funcIndex: produced ${produced.map { it.mnemonic }}, target expects ${expected.map { it.mnemonic }}",
+                )
             }
         }
 
@@ -1752,7 +1869,10 @@ private class ModuleBinaryParser(
 
         private fun handleEnd(): WasmOp.End {
             val frame = controlStack.last()
-            if (frame.kind == IrBlockKind.IF && frame.elseInsnIndex == null && frame.params != frame.results) {
+            if (frame.kind == IrBlockKind.IF && frame.elseInsnIndex == null &&
+                (frame.params.size != frame.results.size ||
+                    frame.params.indices.any { !frame.params[it].isAssignableTo(frame.results[it]) })
+            ) {
                 throw IllegalArgumentException(
                     "'if' without 'else' must preserve types in core module $moduleIndex, function $funcIndex",
                 )
@@ -1811,9 +1931,7 @@ private class ModuleBinaryParser(
                     "select operand mismatch in core module $moduleIndex, function $funcIndex: $v1 vs $v2",
                 )
             }
-            if (resolved is IrStackType.Concrete &&
-                (resolved.valType == IrValType.FUNCREF || resolved.valType == IrValType.EXTERNREF)
-            ) {
+            if (resolved is IrStackType.Concrete && resolved.valType.isRef()) {
                 throw IllegalArgumentException(
                     "Untyped select cannot operate on reference type ${resolved.valType.mnemonic} in core module $moduleIndex, function $funcIndex",
                 )
@@ -1902,7 +2020,7 @@ private class ModuleBinaryParser(
 
         private fun popExpected(expected: IrValType, opName: String): IrStackType {
             val popped = popAny()
-            if (popped is IrStackType.Concrete && popped.valType != expected) {
+            if (popped is IrStackType.Concrete && !popped.valType.isAssignableTo(expected)) {
                 throw IllegalArgumentException(
                     "Type mismatch in core module $moduleIndex, function $funcIndex at '$opName': expected ${expected.mnemonic}, found ${popped.valType.mnemonic}",
                 )

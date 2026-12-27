@@ -84,6 +84,15 @@ sealed interface CompiledExport {
     ) : CompiledExport {
         override val kind: IrExportKind get() = IrExportKind.GLOBAL
     }
+
+    data class Tag(
+        override val name: String,
+        override val index: Int,
+        val fieldName: String,
+        val tagType: IrFuncType,
+    ) : CompiledExport {
+        override val kind: IrExportKind get() = IrExportKind.TAG
+    }
 }
 
 /** Compilation and method-size statistics for a compiled Core Wasm module. */
@@ -156,6 +165,10 @@ object AotNames {
     const val OPS_INTERNAL = "$RUNTIME_PACKAGE/AotOps"
     const val V128_RESULT_INTERNAL = "$RUNTIME_PACKAGE/V128Result"
     const val V128_RESULT_DESC = "L$V128_RESULT_INTERNAL;"
+    const val WASM_TAG_INTERNAL = "$RUNTIME_PACKAGE/WasmTag"
+    const val WASM_TAG_DESC = "L$WASM_TAG_INTERNAL;"
+    const val WASM_EXCEPTION_INTERNAL = "$RUNTIME_PACKAGE/WasmException"
+    const val WASM_EXCEPTION_DESC = "L$WASM_EXCEPTION_INTERNAL;"
     const val SIMD_MEM_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdMemOps"
     const val SIMD_INT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdIntOps"
     const val SIMD_FLOAT_OPS_INTERNAL = "$RUNTIME_PACKAGE/WasmSimdFloatOps"
@@ -172,6 +185,8 @@ object AotNames {
         IrValType.V128 -> WasmValKind.V128
         IrValType.FUNCREF -> WasmValKind.FUNCREF
         IrValType.EXTERNREF -> WasmValKind.EXTERNREF
+        IrValType.EXNREF -> WasmValKind.EXNREF
+        IrValType.NULLEXNREF -> WasmValKind.NULLEXNREF
     }
 
     fun canonicalSignature(type: IrFuncType): String = type.compactSignature
@@ -184,6 +199,7 @@ object AotNames {
         IrValType.V128 -> Type.getObjectType(V128_RESULT_INTERNAL)
         IrValType.FUNCREF -> Type.getObjectType(FUNC_REF_INTERNAL)
         IrValType.EXTERNREF -> Type.getType(Any::class.java)
+        IrValType.EXNREF, IrValType.NULLEXNREF -> Type.getObjectType(WASM_EXCEPTION_INTERNAL)
     }
 
     /** Single-field / scalar JVM descriptor (disallowed for [IrValType.V128], which splits into two `J` fields). */
@@ -195,6 +211,7 @@ object AotNames {
         IrValType.V128 -> error("V128 has no single scalar JVM descriptor; use paramJvmDesc/singleReturnJvmDesc or lo/hi fields")
         IrValType.FUNCREF -> FUNC_REF_DESC
         IrValType.EXTERNREF -> "Ljava/lang/Object;"
+        IrValType.EXNREF, IrValType.NULLEXNREF -> WASM_EXCEPTION_DESC
     }
 
     /** JVM parameter descriptor fragment (`v128` passes two `long`s: `lo`, `hi`). */
@@ -215,7 +232,7 @@ object AotNames {
         else -> 1
     }
 
-    fun isRef(t: IrValType): Boolean = t == IrValType.FUNCREF || t == IrValType.EXTERNREF
+    fun isRef(t: IrValType): Boolean = t.isRef()
 
     fun boxedGlobalInternalName(t: IrValType): String = when (t) {
         IrValType.I32 -> "$RUNTIME_PACKAGE/I32Global"
@@ -225,6 +242,7 @@ object AotNames {
         IrValType.V128 -> "$RUNTIME_PACKAGE/V128Global"
         IrValType.FUNCREF -> "$RUNTIME_PACKAGE/FuncRefGlobal"
         IrValType.EXTERNREF -> "$RUNTIME_PACKAGE/ExternRefGlobal"
+        IrValType.EXNREF, IrValType.NULLEXNREF -> "$RUNTIME_PACKAGE/ExnRefGlobal"
     }
 
     fun boxedGlobalDesc(t: IrValType): String = "L${boxedGlobalInternalName(t)};"
@@ -237,6 +255,7 @@ object AotNames {
         IrValType.V128 -> "setV128Global"
         IrValType.FUNCREF -> "setFuncRefGlobal"
         IrValType.EXTERNREF -> "setExternRefGlobal"
+        IrValType.EXNREF, IrValType.NULLEXNREF -> "setExnRefGlobal"
     }
 
     fun loadOpcode(t: IrValType): Int = when (t) {
@@ -245,7 +264,7 @@ object AotNames {
         IrValType.F32 -> Opcodes.FLOAD
         IrValType.F64 -> Opcodes.DLOAD
         IrValType.V128 -> error("V128 requires emitLoadLocal (two LLOADs)")
-        IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ALOAD
+        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ALOAD
     }
 
     fun storeOpcode(t: IrValType): Int = when (t) {
@@ -254,7 +273,7 @@ object AotNames {
         IrValType.F32 -> Opcodes.FSTORE
         IrValType.F64 -> Opcodes.DSTORE
         IrValType.V128 -> error("V128 requires emitStoreLocal (two LSTOREs)")
-        IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ASTORE
+        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ASTORE
     }
 
     fun emitLoadLocal(insns: InsnList, t: IrValType, slot: Int) {
@@ -280,7 +299,7 @@ object AotNames {
         IrValType.I64 -> Opcodes.LRETURN
         IrValType.F32 -> Opcodes.FRETURN
         IrValType.F64 -> Opcodes.DRETURN
-        IrValType.V128, IrValType.FUNCREF, IrValType.EXTERNREF -> Opcodes.ARETURN
+        IrValType.V128, IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ARETURN
     }
 
     fun multiValueKey(results: List<IrValType>): String =
@@ -340,6 +359,7 @@ object AotNames {
     fun memoryFieldName(index: Int): String = "mem_$index"
     fun memoryDataFieldName(index: Int): String = "mem_${index}_data"
     fun tableFieldName(index: Int): String = "tab_$index"
+    fun tagFieldName(index: Int): String = "tag_$index"
     fun globalFieldName(index: Int): String = "glob_$index"
     fun globalLoFieldName(index: Int): String = "glob_${index}_lo"
     fun globalHiFieldName(index: Int): String = "glob_${index}_hi"

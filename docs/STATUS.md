@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-27。対象ブランチは `feat/346-core-wasm-3-conformance`。主な変更点は、[#346](https://github.com/chikoski/wasm-component-kotlin/issues/346) における Core Wasm 公式適合テストスイートの WebAssembly 3.0 コミット `7296ef2a` への全面移行、`multi-memory/` 41 ファイルの即時有効化、機能単位の `skip.txt` 整備、および `decomposer` の段階的 Wasm 3.0 検証フラグ引き上げ手順の整備です。
+> 最終更新: 2026-12-27。対象ブランチは `feat/341-core-wasm-exceptions`。主な変更点は、[#341](https://github.com/chikoski/wasm-component-kotlin/issues/341) および [ADR-0031](adr/0031-core-wasm-exception-handling-aot-design.md) に基づく Core Wasm 3.0 例外処理であるタグセクション、`exnref` と `nullexnref`、`try_table`、`throw`、`throw_ref` の実装、`decomposer` での `WasmFeatures::EXCEPTIONS` 有効化、および公式適合テスト `exceptions/` 群の有効化です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #341 と ADR-0031 の Core Wasm 3.0 例外処理 `try_table`・`throw`・`throw_ref`・`exnref`・`nullexnref`・タグセクション実装、`decomposer` の `WasmFeatures::EXCEPTIONS` 有効化、および公式 `exceptions/`・`imports.wast`・`linking.wast` 適合テスト有効化
 * Issue #346 の Core Wasm 公式適合テストスイート WebAssembly 3.0 移行、`multi-memory/` 41 ファイル即時有効化、および `decomposer` の段階的 Wasm 3.0 検証フラグ整備
 * Issue #339 の Core Wasm 3.0 拡張定数式におけるモジュール内定義不変グローバル参照対応と `decomposer` の `WasmFeatures::EXTENDED_CONST` 有効化
 * Issue #345 の Core Wasm 3.0 Relaxed SIMD 全 20 命令実装と公式 `relaxed-simd/` 適合テスト全件通過
