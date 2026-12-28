@@ -41,3 +41,4 @@
 | [0031](0031-core-wasm-exception-handling-aot-design.md) | Core Wasm 3.0 例外処理の AOT コンパイラとランタイム設計 | 承認 |
 | [0032](0032-core-wasm-tail-call-aot-design.md) | Core Wasm 3.0 末尾呼び出し命令の AOT コンパイラとランタイム設計 | 承認 |
 | [0033](0033-core-wasm-function-references-aot-design.md) | Core Wasm 3.0 型付き関数参照と一般化参照型 function-references の AOT コンパイラとランタイム設計 | 承認 |
+| [0034](0034-wasi-clocks-timezone-unstable-and-wit-sync.md) | `wasi:clocks/timezone` の不安定機能扱いと `runtime-wasi/wit` の同期検証方針 | 提案 |
