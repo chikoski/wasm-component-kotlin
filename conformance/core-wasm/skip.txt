@@ -11,82 +11,6 @@
 # Memory64 / Table64 (#342): 64-bit linear memory and table addressing
 memory64/                   # #342: memory64 and table64 not yet implemented
 
-# Typed Function References and Generalized Reference Types (#343):
-# function-references, non-null reference types, and typed table initializers
-return_call.wast:3          # #343: module contains typed function reference (ref null $t); pure tail-call cases covered in _custom/return_call_core.wast
-return_call_indirect.wast:3 # #343: module contains typed function reference (ref null $t); pure tail-call cases covered in _custom/return_call_indirect_core.wast
-return_call_ref.wast        # #343: return_call_ref and typed function references not yet implemented
-instance.wast               # #343: typed table initializers not yet implemented
-exceptions/try_table.wast:511  # #343: non-null typed function reference (ref $t) and (ref exn)
-br_on_non_null.wast         # #343: function-references not yet implemented
-br_on_null.wast             # #343: function-references not yet implemented
-call_ref.wast               # #343: function-references not yet implemented
-local_init.wast             # #343: non-null reference local initialization not yet implemented
-ref.wast                    # #343: generalized reference types not yet implemented
-ref_as_non_null.wast        # #343: function-references not yet implemented
-ref_is_null.wast:1          # #343: typed function references in ref_is_null module
-ref_is_null.wast:71         # #343: typed function references in ref_is_null module
-bulk-memory/table-sub.wast:1  # #343: typed function reference table in table-sub module
-br_table.wast:3             # #343: module contains typed funcref table for meet-funcref tests
-elem.wast:87                # #343: table typed initialization syntax
-elem.wast:336               # #343: non-null ref funcref in elem segment
-elem.wast:469               # #343: table typed initialization syntax
-elem.wast:474               # #343: table typed initialization syntax
-elem.wast:486               # #343: table typed initialization syntax
-elem.wast:491               # #343: table typed initialization syntax
-elem.wast:503               # #343: table typed initialization syntax
-elem.wast:508               # #343: table typed initialization syntax
-elem.wast:520               # #343: table typed initialization syntax
-elem.wast:525               # #343: table typed initialization syntax
-elem.wast:560               # #343: table typed initialization syntax
-elem.wast:565               # #343: table typed initialization syntax
-elem.wast:577               # #343: table typed initialization syntax
-elem.wast:582               # #343: table typed initialization syntax
-elem.wast:594               # #343: table typed initialization syntax
-elem.wast:599               # #343: table typed initialization syntax
-global.wast:634             # #343: table typed initialization syntax
-linking.wast:96             # #343: non-null ref funcref in global
-linking.wast:112            # #343: non-null ref funcref in imported global
-linking.wast:138            # #343: assert_unlinkable with non-null ref global
-linking.wast:142            # #343: assert_unlinkable with non-null ref global
-linking.wast:146            # #343: assert_unlinkable with non-null ref global
-linking.wast:151            # #343: assert_unlinkable with non-null ref global
-linking.wast:155            # #343: assert_unlinkable with non-null ref global
-linking.wast:159            # #343: assert_unlinkable with non-null ref global
-linking.wast:164            # #343: assert_unlinkable with non-null ref global
-linking.wast:168            # #343: assert_unlinkable with non-null ref global
-linking.wast:172            # #343: assert_unlinkable with non-null ref global
-linking.wast:176            # #343: assert_unlinkable with non-null ref global
-linking.wast:199            # #343: assert_unlinkable with non-null ref global
-linking.wast:203            # #343: assert_unlinkable with non-null ref global
-linking.wast:207            # #343: assert_unlinkable with non-null ref global
-linking.wast:211            # #343: assert_unlinkable with non-null ref global
-linking.wast:216            # #343: assert_unlinkable with non-null ref global
-linking.wast:220            # #343: assert_unlinkable with non-null ref global
-linking.wast:224            # #343: assert_unlinkable with non-null ref global
-linking.wast:228            # #343: assert_unlinkable with non-null ref global
-linking.wast:233            # #343: assert_unlinkable with non-null ref global
-linking.wast:237            # #343: assert_unlinkable with non-null ref global
-linking.wast:241            # #343: assert_unlinkable with non-null ref global
-linking.wast:245            # #343: assert_unlinkable with non-null ref global
-linking.wast:443            # #343: concrete indexed heap type in table
-linking.wast:451            # #343: concrete indexed heap type in imported table
-linking.wast:468            # #343: assert_unlinkable with typed ref table
-linking.wast:472            # #343: assert_unlinkable with typed ref table
-linking.wast:632            # #343: concrete indexed heap type table
-linking.wast:642            # #343: concrete indexed heap type table import
-linking.wast:656            # #343: concrete indexed heap type table import
-linking.wast:672            # #343: assert_unlinkable with typed ref global
-linking.wast:679            # #343: assert_unlinkable with typed ref table
-table.wast:14               # #343: concrete indexed heap type in table
-table.wast:19               # #343: table typed initialization syntax
-table.wast:20               # #343: table typed initialization syntax
-table.wast:21               # #343: table typed initialization syntax
-table.wast:86               # #343: concrete indexed heap type in global
-table.wast:93               # #343: concrete indexed heap type in imported global
-unreached-valid.wast:1      # #343: call_ref in unreachable position
-unreached-valid.wast:96     # #343: non-null ref funcref in function result
-
 # Garbage Collection (#344): wasm-gc types, recursive type groups, and subtyping
 gc/                         # #344: wasm-gc not yet implemented
 exceptions/cast.wast        # #344: ref.test / ref.cast / subtyping not yet implemented
@@ -97,7 +21,7 @@ exceptions/tag.wast:67      # #344: subtyping (sub) not yet implemented
 exceptions/tag.wast:76      # #344: subtyping (sub) not yet implemented
 exceptions/tag.wast:84      # #344: subtyping (sub) not yet implemented
 exceptions/tag.wast:93      # #344: subtyping (sub) not yet implemented
-ref_null.wast               # #343 / #344: GC abstract heap types and typed funcref not yet implemented
+ref_null.wast               # #344: GC abstract heap types (any/eq/i31/struct/array/none/noextern/nofunc) not yet implemented
 type-canon.wast             # #344: recursive type canonicalization not yet implemented
 type-equivalence.wast       # #344: recursive type equivalence not yet implemented
 type-rec.wast               # #344: recursive type groups not yet implemented

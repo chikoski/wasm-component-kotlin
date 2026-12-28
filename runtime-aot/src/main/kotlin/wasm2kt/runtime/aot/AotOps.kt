@@ -3,6 +3,7 @@
 package wasm2kt.runtime.aot
 
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
+import wasm2kt.runtime.canonical.trap
 
 /**
  * Static bytecode helpers whose parameter order matches the Wasm operand stack order with the
@@ -299,6 +300,10 @@ object AotOps {
     @Suppress("UNCHECKED_CAST")
     fun callIndirectLookup(index: Int, expectedSignature: String, table: WasmTable<FuncRef>): FuncRef =
         table.getChecked(index, expectedSignature)
+
+    @JvmStatic
+    fun requireNonNullFuncRef(ref: FuncRef?): FuncRef =
+        ref ?: trap("null function reference")
 
     // ---------------------------------------------------------------- shared globals
 

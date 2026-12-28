@@ -613,7 +613,7 @@ class WasmIrTest {
         assertEquals(0, parsedEh.definedTags.single().typeIndex)
         assertTrue(parsedEh.definedFunctions.single().instructions.any { it.op == WasmOp.Throw(0, IrFuncType(emptyList(), emptyList())) })
 
-        // 4. Standard tail calls (return_call) are supported (ADR-0032); return_call_ref remains gated on #343
+        // 4. Standard tail calls (return_call, return_call_ref) are supported (ADR-0032, ADR-0033)
         val tailCallMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
@@ -625,13 +625,14 @@ class WasmIrTest {
         val returnCallRefMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
-            10 to codeSection(codeBody(emptyList(), listOf(0x15, 0x00))),
+            10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0x00, 0x15, 0x00))),
         )
-        val tcrErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(returnCallRefMod, moduleIndex = 2) }
-        assertEquals("function-references", tcrErr.feature)
-        assertEquals(2, tcrErr.moduleIndex)
-        assertEquals(0, tcrErr.functionIndex)
-        assertEquals("RETURN_CALL_REF", tcrErr.instructionName)
+        val parsedReturnCallRef = CoreWasmParser.parse(returnCallRefMod, moduleIndex = 2)
+        assertTrue(
+            parsedReturnCallRef.definedFunctions.single().instructions.any {
+                it.op is WasmOp.ReturnCallRef && (it.op as WasmOp.ReturnCallRef).typeIndex == 0
+            },
+        )
 
         // 5. Wasm GC composite struct type (0x5F)
         val gcTypeMod = wasmModule(
@@ -732,17 +733,21 @@ class WasmIrTest {
         assertEquals("memory64", table64Err.feature)
         assertEquals(15, table64Err.moduleIndex)
 
-        // 15. GC call_ref (0x14 0x00)
-        val callRefMod = wasmModule(
+        // 15. call_ref (0x14 0x00) is supported (ADR-0033); ref.null func is not assignable to (ref null 0)
+        val badCallRefMod = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
             3 to funcSection(0),
             10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0x70, 0x14, 0x00))),
         )
-        val callRefErr = assertThrows<UnsupportedWasmFeatureException> { CoreWasmParser.parse(callRefMod, moduleIndex = 16) }
-        assertEquals("wasm-gc", callRefErr.feature)
-        assertEquals(16, callRefErr.moduleIndex)
-        assertEquals(0, callRefErr.functionIndex)
-        assertEquals("CALL_REF", callRefErr.instructionName)
+        assertThrows<IllegalArgumentException> { CoreWasmParser.parse(badCallRefMod, moduleIndex = 16) }
+
+        val validCallRefMod = wasmModule(
+            1 to typeSection(funcType(emptyList(), emptyList())),
+            3 to funcSection(0),
+            10 to codeSection(codeBody(emptyList(), listOf(0xD0, 0x00, 0x14, 0x00))),
+        )
+        val parsedCallRef = CoreWasmParser.parse(validCallRefMod, moduleIndex = 16)
+        assertTrue(parsedCallRef.definedFunctions.single().instructions.any { it.op is WasmOp.CallRef })
 
         // 16. Malformed limits flag 0x08 must throw IllegalArgumentException (not UnsupportedWasmFeatureException)
         val badFlagsMod = wasmModule(

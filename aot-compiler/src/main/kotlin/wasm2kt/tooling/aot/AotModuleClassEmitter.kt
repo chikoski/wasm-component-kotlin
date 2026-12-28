@@ -134,14 +134,16 @@ internal object AotModuleClassEmitter {
             emptySet()
         }
 
-        // Collect all call_indirect signatures and allocate Dispatch class slots.
+        // Collect all call_indirect / call_ref signatures and allocate Dispatch class slots.
         val indirectSignatures = collectCallIndirectSignatures(ir)
+        val callRefSignatures = collectCallRefSignatures(ir)
         val dispatchAllocation = planDispatchers(
             ir = ir,
             pkgPrefix = pkgPrefix,
             baseSimpleName = baseSimpleName,
             instanceInternalName = instanceInternalName,
             indirectSignatures = indirectSignatures,
+            callRefSignatures = callRefSignatures,
             indirectlyCallableFuncs = indirectlyCallableFuncs,
             options = options,
         )
@@ -177,6 +179,12 @@ internal object AotModuleClassEmitter {
                 maxSpill = maxSpill.maxWith(spillCountsForSlice(sig.params, direct))
             }
         }
+        for (sig in callRefSignatures) {
+            val direct = AotNames.countDirectParams(sig.params)
+            if (direct < sig.params.size) {
+                maxSpill = maxSpill.maxWith(spillCountsForSlice(sig.params, direct))
+            }
+        }
         val needsSpillField = maxSpill != SpillCounts.ZERO
         val needsV128RetField = ir.types.any { it.results.size == 1 && it.results[0] == IrValType.V128 } ||
             ir.definedFunctions.any { it.type.results.size == 1 && it.type.results[0] == IrValType.V128 } ||
@@ -196,7 +204,9 @@ internal object AotModuleClassEmitter {
             override val emitLineNumbers: Boolean = options.emitLineNumbers
             override fun funcTarget(funcIndex: Int): CompiledFunctionTarget = funcTargets.getValue(funcIndex)
             override fun callIndirectDispatcher(funcType: IrFuncType): DispatchCallSite =
-                dispatchAllocation.callSite(funcType)
+                dispatchAllocation.callIndirectSite(funcType)
+            override fun callRefDispatcher(funcType: IrFuncType): DispatchCallSite =
+                dispatchAllocation.callRefSite(funcType)
             override fun isSharedGlobal(globalIndex: Int): Boolean = sharedGlobals[globalIndex]
             override fun isFixedSizeMemory(memoryIndex: Int): Boolean = memoryIndex in fixedSizeMemories
             override fun fixedMemoryPages(memoryIndex: Int): Int? = fixedSizeMemories[memoryIndex]
@@ -346,7 +356,7 @@ internal object AotModuleClassEmitter {
                 IrValType.I64 -> i64++
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
-                IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> ref++
+                is IrValType.Ref -> ref++
                 IrValType.V128 -> v128++
             }
         }
@@ -405,6 +415,12 @@ internal object AotModuleClassEmitter {
                 if (op is IrConstOp.RefFunc) funcs.add(op.funcIndex)
             }
         }
+        for (t in ir.definedTables) {
+            val init = t.initExpr ?: continue
+            for (op in init.ops) {
+                if (op is IrConstOp.RefFunc) funcs.add(op.funcIndex)
+            }
+        }
         for (fn in ir.definedFunctions) {
             for (insn in fn.instructions) {
                 val op = insn.op
@@ -436,7 +452,20 @@ internal object AotModuleClassEmitter {
             for (insn in fn.instructions) {
                 val op = insn.op
                 if (op is WasmOp.CallIndirect) {
-                    seen.putIfAbsent(op.funcType.compactSignature, op.funcType)
+                    seen.putIfAbsent(op.funcType.canonicalSignature, op.funcType)
+                }
+            }
+        }
+        return seen.values.toList()
+    }
+
+    private fun collectCallRefSignatures(ir: IrModule): List<IrFuncType> {
+        val seen = LinkedHashMap<String, IrFuncType>()
+        for (fn in ir.definedFunctions) {
+            for (insn in fn.instructions) {
+                val op = insn.op
+                if (op is WasmOp.CallRef) {
+                    seen.putIfAbsent(op.funcType.canonicalSignature, op.funcType)
                 }
             }
         }
@@ -466,6 +495,7 @@ internal object AotModuleClassEmitter {
     private fun anyFunctionUsesRefFunc(ir: IrModule): Boolean =
         ir.definedFunctions.any { fn -> fn.instructions.any { it.op is WasmOp.RefFunc } } ||
             ir.definedGlobals.any { g -> g.initExpr.ops.any { it is IrConstOp.RefFunc } } ||
+            ir.definedTables.any { t -> t.initExpr?.ops?.any { it is IrConstOp.RefFunc } == true } ||
             ir.elements.any { el -> el.items.any { it.ops.any { op -> op is IrConstOp.RefFunc } } }
 
     // ---------------------------------------------------------------- Dispatch planning & emission
@@ -473,18 +503,23 @@ internal object AotModuleClassEmitter {
     private data class SigDispatchPlan(
         val sigKey: String,
         val funcType: IrFuncType,
-        val methodName: String,
+        val sigIdx: Int,
+        val emitCallIndirect: Boolean,
+        val emitCallRef: Boolean,
         val ownerInternalName: String,
         val candidates: List<Int>,
-    )
+    ) {
+        val callIndirectMethodName: String get() = "callIndirect_$sigIdx"
+        val callRefMethodName: String get() = "callRef_$sigIdx"
+    }
 
     private class DispatchAllocation(
         val groups: List<Pair<String, List<SigDispatchPlan>>>,
         private val bySig: Map<String, SigDispatchPlan>,
         private val instanceInternalName: String,
     ) {
-        fun callSite(ft: IrFuncType): DispatchCallSite {
-            val plan = bySig.getValue(ft.compactSignature)
+        fun callIndirectSite(ft: IrFuncType): DispatchCallSite {
+            val plan = bySig.getValue(ft.canonicalSignature)
             val directCount = AotNames.countDirectParams(ft.params)
             val desc = buildString {
                 append('(')
@@ -495,7 +530,21 @@ internal object AotModuleClassEmitter {
                 append(')')
                 append(AotNames.returnTypeDesc(instanceInternalName, ft.results))
             }
-            return DispatchCallSite(plan.ownerInternalName, plan.methodName, desc)
+            return DispatchCallSite(plan.ownerInternalName, plan.callIndirectMethodName, desc)
+        }
+
+        fun callRefSite(ft: IrFuncType): DispatchCallSite {
+            val plan = bySig.getValue(ft.canonicalSignature)
+            val directCount = AotNames.countDirectParams(ft.params)
+            val desc = buildString {
+                append('(')
+                for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
+                append(AotNames.FUNC_REF_DESC)
+                append('L').append(instanceInternalName).append(';')
+                append(')')
+                append(AotNames.returnTypeDesc(instanceInternalName, ft.results))
+            }
+            return DispatchCallSite(plan.ownerInternalName, plan.callRefMethodName, desc)
         }
     }
 
@@ -505,13 +554,23 @@ internal object AotModuleClassEmitter {
         baseSimpleName: String,
         instanceInternalName: String,
         indirectSignatures: List<IrFuncType>,
+        callRefSignatures: List<IrFuncType>,
         indirectlyCallableFuncs: Set<Int>,
         options: AotCompileOptions,
     ): DispatchAllocation {
         val bySigCandidates = HashMap<String, MutableList<Int>>()
         for (fnIdx in indirectlyCallableFuncs) {
             val ft = ir.functionTypeOrNull(fnIdx) ?: continue
-            bySigCandidates.getOrPut(ft.compactSignature) { mutableListOf() }.add(fnIdx)
+            bySigCandidates.getOrPut(ft.canonicalSignature) { mutableListOf() }.add(fnIdx)
+        }
+
+        data class MergedSig(val ft: IrFuncType, var indirect: Boolean, var callRef: Boolean)
+        val merged = LinkedHashMap<String, MergedSig>()
+        for (ft in indirectSignatures) {
+            merged.getOrPut(ft.canonicalSignature) { MergedSig(ft, indirect = false, callRef = false) }.indirect = true
+        }
+        for (ft in callRefSignatures) {
+            merged.getOrPut(ft.canonicalSignature) { MergedSig(ft, indirect = false, callRef = false) }.callRef = true
         }
 
         val groups = mutableListOf<Pair<String, MutableList<SigDispatchPlan>>>()
@@ -519,10 +578,11 @@ internal object AotModuleClassEmitter {
         var curCp = 256
         val bySig = HashMap<String, SigDispatchPlan>()
 
-        for ((sigIdx, ft) in indirectSignatures.withIndex()) {
-            val sigKey = ft.compactSignature
+        for ((sigIdx, entry) in merged.entries.withIndex()) {
+            val sigKey = entry.key
+            val spec = entry.value
             val cands = bySigCandidates[sigKey]?.sorted().orEmpty()
-            val cost = 40 + cands.size * 6
+            val cost = 40 + cands.size * 6 + if (spec.indirect && spec.callRef) 8 else 0
             if (curList.isNotEmpty() && (curList.size >= options.maxFuncsPerGroup || curCp + cost > options.maxConstPoolBudget)) {
                 groups += "${pkgPrefix}${baseSimpleName}Dispatch_${groups.size}" to curList
                 curList = mutableListOf()
@@ -531,8 +591,10 @@ internal object AotModuleClassEmitter {
             val owner = "${pkgPrefix}${baseSimpleName}Dispatch_${groups.size}"
             val plan = SigDispatchPlan(
                 sigKey = sigKey,
-                funcType = ft,
-                methodName = "callIndirect_$sigIdx",
+                funcType = spec.ft,
+                sigIdx = sigIdx,
+                emitCallIndirect = spec.indirect,
+                emitCallRef = spec.callRef,
                 ownerInternalName = owner,
                 candidates = cands,
             )
@@ -586,7 +648,15 @@ internal object AotModuleClassEmitter {
         val ft = plan.funcType
         val directCount = AotNames.countDirectParams(ft.params)
         val retDesc = AotNames.returnTypeDesc(instanceInternalName, ft.results)
-        val entryDesc = buildString {
+        val callRefDesc = buildString {
+            append('(')
+            for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
+            append(AotNames.FUNC_REF_DESC)
+            append('L').append(instanceInternalName).append(';')
+            append(')')
+            append(retDesc)
+        }
+        val callIndirectDesc = buildString {
             append('(')
             for (i in 0 until directCount) append(AotNames.paramJvmDesc(ft.params[i]))
             append('I') // elemIdx
@@ -596,29 +666,126 @@ internal object AotModuleClassEmitter {
             append(retDesc)
         }
 
-        val paramSlots = IntArray(directCount)
-        var nextSlot = 0
-        for (i in 0 until directCount) {
-            paramSlots[i] = nextSlot
-            nextSlot += AotNames.slotSize(ft.params[i])
+        if (plan.emitCallRef) {
+            val paramSlots = IntArray(directCount)
+            var nextSlot = 0
+            for (i in 0 until directCount) {
+                paramSlots[i] = nextSlot
+                nextSlot += AotNames.slotSize(ft.params[i])
+            }
+            val refSlot = nextSlot++
+            val instSlot = nextSlot++
+            val funcIdxSlot = nextSlot++
+            val scratchStart = nextSlot
+
+            val mn = MethodNode(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, plan.callRefMethodName, callRefDesc, null, null)
+            val insns = mn.instructions
+            insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+            insns.add(
+                MethodInsnNode(
+                    Opcodes.INVOKESTATIC,
+                    AotNames.OPS_INTERNAL,
+                    "requireNonNullFuncRef",
+                    "(${AotNames.FUNC_REF_DESC})${AotNames.FUNC_REF_DESC}",
+                    false,
+                ),
+            )
+            insns.add(VarInsnNode(Opcodes.ASTORE, refSlot))
+            emitResolvedRefDispatchBody(
+                cn = cn,
+                insns = insns,
+                baseMethodName = plan.callRefMethodName,
+                plan = plan,
+                directCount = directCount,
+                paramSlots = paramSlots,
+                instSlot = instSlot,
+                refSlot = refSlot,
+                funcIdxSlot = funcIdxSlot,
+                scratchStart = scratchStart,
+                instanceInternalName = instanceInternalName,
+                retDesc = retDesc,
+                funcTargets = funcTargets,
+                maxBucketSize = maxBucketSize,
+            )
+            mn.maxStack = 256
+            mn.maxLocals = scratchStart + 8
+            cn.methods.add(mn)
         }
-        val elemIdxSlot = nextSlot++
-        val tableSlot = nextSlot++
-        val instSlot = nextSlot++
-        val refSlot = nextSlot++
-        val funcIdxSlot = nextSlot++
-        val scratchStart = nextSlot
 
-        val mn = MethodNode(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, plan.methodName, entryDesc, null, null)
-        val insns = mn.instructions
+        if (plan.emitCallIndirect) {
+            val paramSlots = IntArray(directCount)
+            var nextSlot = 0
+            for (i in 0 until directCount) {
+                paramSlots[i] = nextSlot
+                nextSlot += AotNames.slotSize(ft.params[i])
+            }
+            val elemIdxSlot = nextSlot++
+            val tableSlot = nextSlot++
+            val instSlot = nextSlot++
+            val refSlot = nextSlot++
+            val funcIdxSlot = nextSlot++
+            val scratchStart = nextSlot
 
-        // val ref = AotOps.callIndirectLookup(elemIdx, canonicalSig, table)
-        insns.add(VarInsnNode(Opcodes.ILOAD, elemIdxSlot))
-        insns.add(LdcInsnNode(plan.sigKey))
-        insns.add(VarInsnNode(Opcodes.ALOAD, tableSlot))
-        insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, "callIndirectLookup", "(ILjava/lang/String;${AotNames.WASM_TABLE_DESC})${AotNames.FUNC_REF_DESC}", false))
-        insns.add(VarInsnNode(Opcodes.ASTORE, refSlot))
+            val mn = MethodNode(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, plan.callIndirectMethodName, callIndirectDesc, null, null)
+            val insns = mn.instructions
 
+            // val ref = AotOps.callIndirectLookup(elemIdx, canonicalSig, table)
+            insns.add(VarInsnNode(Opcodes.ILOAD, elemIdxSlot))
+            insns.add(LdcInsnNode(plan.sigKey))
+            insns.add(VarInsnNode(Opcodes.ALOAD, tableSlot))
+            insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.OPS_INTERNAL, "callIndirectLookup", "(ILjava/lang/String;${AotNames.WASM_TABLE_DESC})${AotNames.FUNC_REF_DESC}", false))
+            insns.add(VarInsnNode(Opcodes.ASTORE, refSlot))
+
+            if (plan.emitCallRef) {
+                // Delegate directly to callRef_<sigIdx> to avoid duplicating local/external dispatch tables.
+                for (i in 0 until directCount) {
+                    AotNames.emitLoadLocal(insns, ft.params[i], paramSlots[i])
+                }
+                insns.add(VarInsnNode(Opcodes.ALOAD, refSlot))
+                insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, cn.name, plan.callRefMethodName, callRefDesc, false))
+                emitReturnOpcodeFor(insns, ft.results)
+            } else {
+                emitResolvedRefDispatchBody(
+                    cn = cn,
+                    insns = insns,
+                    baseMethodName = plan.callIndirectMethodName,
+                    plan = plan,
+                    directCount = directCount,
+                    paramSlots = paramSlots,
+                    instSlot = instSlot,
+                    refSlot = refSlot,
+                    funcIdxSlot = funcIdxSlot,
+                    scratchStart = scratchStart,
+                    instanceInternalName = instanceInternalName,
+                    retDesc = retDesc,
+                    funcTargets = funcTargets,
+                    maxBucketSize = maxBucketSize,
+                )
+            }
+            mn.maxStack = 256
+            mn.maxLocals = scratchStart + 8
+            cn.methods.add(mn)
+        }
+    }
+
+    private fun emitResolvedRefDispatchBody(
+        cn: ClassNode,
+        insns: InsnList,
+        baseMethodName: String,
+        plan: SigDispatchPlan,
+        directCount: Int,
+        paramSlots: IntArray,
+        instSlot: Int,
+        refSlot: Int,
+        funcIdxSlot: Int,
+        scratchStart: Int,
+        instanceInternalName: String,
+        retDesc: String,
+        funcTargets: Map<Int, CompiledFunctionTarget>,
+        maxBucketSize: Int,
+    ) {
+        val ft = plan.funcType
         // if (ref is FuncRef.Core && ref.owner === inst) -> localFastPath else externalPath
         val externalPathLbl = LabelNode()
         val localFastLbl = LabelNode()
@@ -658,7 +825,7 @@ internal object AotModuleClassEmitter {
                 val helperCounter = intArrayOf(0)
                 emitChunkedCandidateRouter(
                     cn = cn,
-                    baseMethodName = plan.methodName,
+                    baseMethodName = baseMethodName,
                     subMethodDesc = subMethodDesc,
                     candidates = plan.candidates,
                     ft = ft,
@@ -673,9 +840,6 @@ internal object AotModuleClassEmitter {
                 )
             }
         }
-        mn.maxStack = 256
-        mn.maxLocals = scratchStart + 8
-        cn.methods.add(mn)
     }
 
     private fun emitExternalDispatchFallback(
@@ -1557,29 +1721,11 @@ internal object AotModuleClassEmitter {
             }
         }
 
-        // 2. Imported tables
+        // 2. Imported tables (defined tables are instantiated in step 6b after imported globals and funcRefs)
         for (t in ir.importedTables) {
             insns.add(VarInsnNode(Opcodes.ALOAD, 0))
             insns.add(VarInsnNode(Opcodes.ALOAD, slot++))
             insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.tableFieldName(t.tableIndex), AotNames.WASM_TABLE_DESC))
-        }
-        // Defined tables
-        for (t in ir.definedTables) {
-            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
-            insns.add(TypeInsnNode(Opcodes.NEW, AotNames.WASM_TABLE_INTERNAL))
-            insns.add(InsnNode(Opcodes.DUP))
-            WasmBytecodeEmitter.pushInt(insns, t.type.limits.min.toInt())
-            // Clamp Wasm u32 table max limits (up to 0xFFFF_FFFF) to WasmTable.MAX_TABLE_SIZE on JVM.
-            val maxT = t.type.limits.max?.let { minOf(it, (Int.MAX_VALUE - 8).toLong()).toInt() }
-            if (maxT != null) {
-                WasmBytecodeEmitter.pushInt(insns, maxT)
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false))
-            } else {
-                insns.add(InsnNode(Opcodes.ACONST_NULL))
-            }
-            insns.add(InsnNode(Opcodes.ACONST_NULL))
-            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.WASM_TABLE_INTERNAL, "<init>", "(ILjava/lang/Integer;Ljava/lang/Object;)V", false))
-            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.tableFieldName(t.index), AotNames.WASM_TABLE_DESC))
         }
 
         // 3. Imported globals
@@ -1680,6 +1826,30 @@ internal object AotModuleClassEmitter {
                 insns.add(VarInsnNode(Opcodes.ALOAD, 0))
                 insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, instanceInternalName, "initFuncRefs_$hIdx", "()V", false))
             }
+        }
+
+        // 6b. Defined tables (after imported globals and funcRefs are ready, before active elem segments)
+        for (t in ir.definedTables) {
+            insns.add(VarInsnNode(Opcodes.ALOAD, 0))
+            insns.add(TypeInsnNode(Opcodes.NEW, AotNames.WASM_TABLE_INTERNAL))
+            insns.add(InsnNode(Opcodes.DUP))
+            WasmBytecodeEmitter.pushInt(insns, t.type.limits.min.toInt())
+            // Clamp Wasm u32 table max limits (up to 0xFFFF_FFFF) to WasmTable.MAX_TABLE_SIZE on JVM.
+            val maxT = t.type.limits.max?.let { minOf(it, (Int.MAX_VALUE - 8).toLong()).toInt() }
+            if (maxT != null) {
+                WasmBytecodeEmitter.pushInt(insns, maxT)
+                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false))
+            } else {
+                insns.add(InsnNode(Opcodes.ACONST_NULL))
+            }
+            val initExpr = t.initExpr
+            if (initExpr != null) {
+                emitConstExpr(insns, initExpr, ir, instanceInternalName, sharedGlobals)
+            } else {
+                insns.add(InsnNode(Opcodes.ACONST_NULL))
+            }
+            insns.add(MethodInsnNode(Opcodes.INVOKESPECIAL, AotNames.WASM_TABLE_INTERNAL, "<init>", "(ILjava/lang/Integer;Ljava/lang/Object;)V", false))
+            insns.add(FieldInsnNode(Opcodes.PUTFIELD, instanceInternalName, AotNames.tableFieldName(t.index), AotNames.WASM_TABLE_DESC))
         }
 
         // 7. Defined globals (chunked every 80 globals)
@@ -2296,10 +2466,11 @@ internal object AotModuleClassEmitter {
         val desc = "(I[J)[J"
         val mn = MethodNode(Opcodes.ACC_PUBLIC, "invokeRaw", desc, null, null)
         val insns = mn.instructions
+        fun isRawUnsupported(vt: IrValType): Boolean =
+            vt == IrValType.V128 || vt.isExnRefHierarchy() || (vt is IrValType.Ref && !vt.nullable)
         val candidates = (0 until ir.totalFunctionCount).filter { fnIdx ->
             val ft = funcTargets.getValue(fnIdx).funcType
-            ft.params.none { it == IrValType.V128 || it == IrValType.EXNREF || it == IrValType.NULLEXNREF } &&
-                ft.results.none { it == IrValType.V128 || it == IrValType.EXNREF || it == IrValType.NULLEXNREF }
+            ft.params.none(::isRawUnsupported) && ft.results.none(::isRawUnsupported)
         }
         if (candidates.isEmpty()) {
             emitTrapInstruction(insns, "module has no callable functions")
@@ -2650,10 +2821,9 @@ internal object AotModuleClassEmitter {
             insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, fieldName, fieldDesc))
             WasmBytecodeEmitter.pushInt(insns, idx)
             insns.add(InsnNode(loadOp))
-            when (vt) {
-                IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
-                IrValType.EXNREF, IrValType.NULLEXNREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
-                else -> {}
+            when {
+                vt.isFuncRefHierarchy() -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                vt.isExnRefHierarchy() -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
             }
         }
     }
@@ -2705,7 +2875,7 @@ internal object AotModuleClassEmitter {
                         insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.V128_RESULT_INTERNAL, "hi", "J"))
                         insns.add(FieldInsnNode(Opcodes.PUTFIELD, AotNames.TAIL_CALL_FRAME_INTERNAL, "resV128Hi", "J"))
                     }
-                    IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> {
+                    is IrValType.Ref -> {
                         insns.add(VarInsnNode(Opcodes.ASTORE, scratchBase))
                         insns.add(VarInsnNode(Opcodes.ALOAD, frameSlot))
                         insns.add(VarInsnNode(Opcodes.ALOAD, scratchBase))
@@ -2765,7 +2935,7 @@ internal object AotModuleClassEmitter {
                             IrValType.F32 -> Opcodes.FASTORE
                             IrValType.F64 -> Opcodes.DASTORE
                             IrValType.V128 -> error("unreachable")
-                            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.AASTORE
+                            is IrValType.Ref -> Opcodes.AASTORE
                         }
                         insns.add(VarInsnNode(Opcodes.ALOAD, arrSlot))
                         WasmBytecodeEmitter.pushInt(insns, idx)
@@ -2789,19 +2959,22 @@ internal object AotModuleClassEmitter {
             IrValType.F64 -> {
                 insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "longBitsToDouble", "(J)D", false))
             }
-            IrValType.FUNCREF, IrValType.EXTERNREF -> {
-                val okLbl = LabelNode()
-                insns.add(InsnNode(Opcodes.LCONST_0))
-                insns.add(InsnNode(Opcodes.LCMP))
-                insns.add(JumpInsnNode(Opcodes.IFEQ, okLbl))
-                insns.add(LdcInsnNode("Cannot marshal non-null ref across LongArray boundary"))
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.TRAP_SUPPORT_INTERNAL, "trap", "(Ljava/lang/String;)Ljava/lang/Void;", false))
-                insns.add(InsnNode(Opcodes.POP))
-                insns.add(okLbl)
-                insns.add(InsnNode(Opcodes.ACONST_NULL))
+            is IrValType.Ref -> when {
+                vt.isExnRefHierarchy() -> error("Cannot unpack exnref from LongArray")
+                !vt.nullable -> error("Cannot unpack non-null reference from LongArray")
+                else -> {
+                    val okLbl = LabelNode()
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(InsnNode(Opcodes.LCMP))
+                    insns.add(JumpInsnNode(Opcodes.IFEQ, okLbl))
+                    insns.add(LdcInsnNode("Cannot marshal non-null ref across LongArray boundary"))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.TRAP_SUPPORT_INTERNAL, "trap", "(Ljava/lang/String;)Ljava/lang/Void;", false))
+                    insns.add(InsnNode(Opcodes.POP))
+                    insns.add(okLbl)
+                    insns.add(InsnNode(Opcodes.ACONST_NULL))
+                }
             }
             IrValType.V128 -> error("Cannot unpack v128 from LongArray")
-            IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot unpack exnref from LongArray")
         }
     }
 
@@ -2816,21 +2989,24 @@ internal object AotModuleClassEmitter {
             IrValType.F64 -> {
                 insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "doubleToRawLongBits", "(D)J", false))
             }
-            IrValType.FUNCREF, IrValType.EXTERNREF -> {
-                val nullLbl = LabelNode()
-                val endLbl = LabelNode()
-                insns.add(JumpInsnNode(Opcodes.IFNULL, nullLbl))
-                insns.add(LdcInsnNode("Cannot marshal non-null ref across LongArray boundary"))
-                insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.TRAP_SUPPORT_INTERNAL, "trap", "(Ljava/lang/String;)Ljava/lang/Void;", false))
-                insns.add(InsnNode(Opcodes.POP))
-                insns.add(InsnNode(Opcodes.LCONST_0))
-                insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
-                insns.add(nullLbl)
-                insns.add(InsnNode(Opcodes.LCONST_0))
-                insns.add(endLbl)
+            is IrValType.Ref -> when {
+                vt.isExnRefHierarchy() -> error("Cannot pack exnref into LongArray")
+                !vt.nullable -> error("Cannot pack non-null reference into LongArray")
+                else -> {
+                    val nullLbl = LabelNode()
+                    val endLbl = LabelNode()
+                    insns.add(JumpInsnNode(Opcodes.IFNULL, nullLbl))
+                    insns.add(LdcInsnNode("Cannot marshal non-null ref across LongArray boundary"))
+                    insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, AotNames.TRAP_SUPPORT_INTERNAL, "trap", "(Ljava/lang/String;)Ljava/lang/Void;", false))
+                    insns.add(InsnNode(Opcodes.POP))
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(JumpInsnNode(Opcodes.GOTO, endLbl))
+                    insns.add(nullLbl)
+                    insns.add(InsnNode(Opcodes.LCONST_0))
+                    insns.add(endLbl)
+                }
             }
             IrValType.V128 -> error("Cannot pack v128 into LongArray")
-            IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot pack exnref into LongArray")
         }
     }
 
@@ -2843,7 +3019,7 @@ internal object AotModuleClassEmitter {
             IrValType.F32 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false))
             IrValType.F64 -> insns.add(MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false))
             IrValType.V128 -> error("V128 boxing requires explicit V128Result construction")
-            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> {}
+            is IrValType.Ref -> {}
         }
     }
 
@@ -2866,9 +3042,11 @@ internal object AotModuleClassEmitter {
                 insns.add(MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "doubleValue", "()D", false))
             }
             IrValType.V128 -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.V128_RESULT_INTERNAL))
-            IrValType.FUNCREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
-            IrValType.EXNREF, IrValType.NULLEXNREF -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
-            IrValType.EXTERNREF -> {}
+            is IrValType.Ref -> when {
+                vt.isFuncRefHierarchy() -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
+                vt.isExnRefHierarchy() -> insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
+                else -> {}
+            }
         }
     }
 
@@ -2885,9 +3063,9 @@ internal object AotModuleClassEmitter {
         insns.add(FieldInsnNode(Opcodes.GETFIELD, AotNames.SPILL_FRAME_INTERNAL, fName, fDesc))
         WasmBytecodeEmitter.pushInt(insns, spillIdx)
         insns.add(InsnNode(loadOp))
-        if (vt == IrValType.FUNCREF) {
+        if (vt.isFuncRefHierarchy()) {
             insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.FUNC_REF_INTERNAL))
-        } else if (vt == IrValType.EXNREF || vt == IrValType.NULLEXNREF) {
+        } else if (vt.isExnRefHierarchy()) {
             insns.add(TypeInsnNode(Opcodes.CHECKCAST, AotNames.WASM_EXCEPTION_INTERNAL))
         }
     }
@@ -2907,7 +3085,7 @@ internal object AotModuleClassEmitter {
             IrValType.F32 -> Opcodes.FASTORE
             IrValType.F64 -> Opcodes.DASTORE
             IrValType.V128 -> error("V128 spill store requires two-long handling")
-            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.AASTORE
+            is IrValType.Ref -> Opcodes.AASTORE
         }
         insns.add(VarInsnNode(AotNames.storeOpcode(vt), scratchSlot))
         insns.add(VarInsnNode(Opcodes.ALOAD, instSlot))
@@ -2924,7 +3102,7 @@ internal object AotModuleClassEmitter {
         IrValType.F32 -> Triple("f32", "[F", Opcodes.FALOAD)
         IrValType.F64 -> Triple("f64", "[D", Opcodes.DALOAD)
         IrValType.V128 -> error("V128 spill uses flattened 2-long indexing")
-        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Triple("refs", "[Ljava/lang/Object;", Opcodes.AALOAD)
+        is IrValType.Ref -> Triple("refs", "[Ljava/lang/Object;", Opcodes.AALOAD)
     }
 
     private fun emitTrapInstruction(insns: InsnList, message: String) {

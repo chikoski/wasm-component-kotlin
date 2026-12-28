@@ -145,11 +145,25 @@ class CoreWasmFeatureScannerTest {
             // return_call (0x12, 1 uleb) and return_call_indirect (0x13, 2 ulebs) with multibyte immediates
             write(0x12); writeUleb32(300)
             write(0x13); writeUleb32(150); writeUleb32(2)
+            // function-references opcodes: call_ref (0x14), return_call_ref (0x15), ref.as_non_null (0xD4),
+            // br_on_null (0xD5), br_on_non_null (0xD6) with multibyte immediates
+            write(0x14); writeUleb32(200)
+            write(0x15); writeUleb32(201)
+            write(0xD4)
+            write(0xD5); writeUleb32(130)
+            write(0xD6); writeUleb32(131)
             // Trailing Relaxed SIMD opcode: must be reached without cursor drift
             write(0xFD); writeUleb32(0x105)
             write(0x0B)
         }.toByteArray()
-        val wasm = buildCoreModule(funcBody(body))
+        // Include typed reference local declarations (0x63 / 0x64 with multibyte heap type) before body
+        val bodyWithTypedLocals = ByteArrayOutputStream().apply {
+            writeUleb32(2) // 2 local decls
+            writeUleb32(1); write(0x63); write(0x80); write(0x01) // (ref null 128)
+            writeUleb32(1); write(0x64); write(0x70) // (ref func)
+            write(body)
+        }.toByteArray()
+        val wasm = buildCoreModule(bodyWithTypedLocals)
         val features = CoreWasmFeatureScanner.scanCoreModule(wasm)
         assertTrue(features.usesSimd128)
         assertTrue(features.usesRelaxedSimd)

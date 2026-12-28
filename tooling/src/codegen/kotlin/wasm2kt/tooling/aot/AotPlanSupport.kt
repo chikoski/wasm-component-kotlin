@@ -272,9 +272,9 @@ internal class AotPlanEmissionHelper(
                         } else {
                             val opVar = "op_$p"
                             val field = spillArrayField(vt)
-                            when (vt) {
-                                IrValType.FUNCREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, FuncRef::class)
-                                IrValType.EXNREF, IrValType.NULLEXNREF -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, WasmException::class)
+                            when {
+                                vt.isFuncRefHierarchy() -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, FuncRef::class)
+                                vt.isExnRefHierarchy() -> importsObj.addStatement("val %L = spill.%L[%L] as %T?", opVar, field, sIdx, WasmException::class)
                                 else -> importsObj.addStatement("val %L = spill.%L[%L]", opVar, field, sIdx)
                             }
                             paramExprs += CodeBlock.of("%L", opVar)
@@ -735,20 +735,27 @@ internal class AotPlanEmissionHelper(
         IrValType.I64 -> CodeBlock.of("%L", expr)
         IrValType.F32 -> CodeBlock.of("java.lang.Float.intBitsToFloat(%L.toInt())", expr)
         IrValType.F64 -> CodeBlock.of("java.lang.Double.longBitsToDouble(%L)", expr)
-        IrValType.FUNCREF -> CodeBlock.of(
-            "if (%L == 0L) null else throw %T(%S)",
-            expr,
-            UnsupportedOperationException::class,
-            "Cannot marshal non-null funcref across LongArray boundary",
-        )
-        IrValType.EXTERNREF -> CodeBlock.of(
-            "if (%L == 0L) null else throw %T(%S)",
-            expr,
-            UnsupportedOperationException::class,
-            "Cannot marshal non-null externref across LongArray boundary",
-        )
+        is IrValType.Ref -> when {
+            vt.isExnRefHierarchy() -> error("Cannot marshal exnref across LongArray boundary")
+            !vt.nullable -> CodeBlock.of(
+                "throw %T(%S)",
+                UnsupportedOperationException::class,
+                "Cannot marshal non-null reference across LongArray boundary",
+            )
+            vt.isFuncRefHierarchy() -> CodeBlock.of(
+                "if (%L == 0L) null else throw %T(%S)",
+                expr,
+                UnsupportedOperationException::class,
+                "Cannot marshal non-null funcref across LongArray boundary",
+            )
+            else -> CodeBlock.of(
+                "if (%L == 0L) null else throw %T(%S)",
+                expr,
+                UnsupportedOperationException::class,
+                "Cannot marshal non-null externref across LongArray boundary",
+            )
+        }
         IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
-        IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot marshal exnref across LongArray boundary")
     }
 
     fun packToLong(expr: CodeBlock, vt: IrValType, packFuncRef: Boolean = false): CodeBlock = when (vt) {
@@ -756,18 +763,29 @@ internal class AotPlanEmissionHelper(
         IrValType.I64 -> expr
         IrValType.F32 -> CodeBlock.builder().add("java.lang.Float.floatToRawIntBits(").add(expr).add(").toLong()").build()
         IrValType.F64 -> CodeBlock.builder().add("java.lang.Double.doubleToRawLongBits(").add(expr).add(")").build()
-        IrValType.FUNCREF -> if (packFuncRef) {
-            CodeBlock.builder().add("rt.packFuncRef(").add(expr).add(")").build()
-        } else {
-            CodeBlock.builder()
-                .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null funcref across LongArray boundary")
+        is IrValType.Ref -> when {
+            vt.isExnRefHierarchy() -> error("Cannot marshal exnref across LongArray boundary")
+            !vt.nullable -> if (packFuncRef && vt.isFuncRefHierarchy()) {
+                CodeBlock.builder().add("rt.packFuncRef(").add(expr).add(")").build()
+            } else {
+                CodeBlock.of(
+                    "throw %T(%S)",
+                    UnsupportedOperationException::class,
+                    "Cannot marshal non-null reference across LongArray boundary",
+                )
+            }
+            vt.isFuncRefHierarchy() -> if (packFuncRef) {
+                CodeBlock.builder().add("rt.packFuncRef(").add(expr).add(")").build()
+            } else {
+                CodeBlock.builder()
+                    .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null funcref across LongArray boundary")
+                    .build()
+            }
+            else -> CodeBlock.builder()
+                .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null externref across LongArray boundary")
                 .build()
         }
-        IrValType.EXTERNREF -> CodeBlock.builder()
-            .add("if (").add(expr).add(" == null) 0L else throw %T(%S)", UnsupportedOperationException::class, "Cannot marshal non-null externref across LongArray boundary")
-            .build()
         IrValType.V128 -> error("Cannot marshal v128 across LongArray boundary")
-        IrValType.EXNREF, IrValType.NULLEXNREF -> error("Cannot marshal exnref across LongArray boundary")
     }
 
     fun funcExport(ref: BuildCoreExportRef): CompiledExport.Function =
@@ -802,9 +820,11 @@ internal class AotPlanEmissionHelper(
         IrValType.F32 -> FLOAT
         IrValType.F64 -> DOUBLE
         IrValType.V128 -> V128Result::class.asTypeName()
-        IrValType.FUNCREF -> FuncRef::class.asTypeName().copy(nullable = true)
-        IrValType.EXTERNREF -> Any::class.asTypeName().copy(nullable = true)
-        IrValType.EXNREF, IrValType.NULLEXNREF -> WasmException::class.asTypeName().copy(nullable = true)
+        is IrValType.Ref -> when {
+            vt.isFuncRefHierarchy() -> FuncRef::class.asTypeName().copy(nullable = true)
+            vt.isExternRefHierarchy() -> Any::class.asTypeName().copy(nullable = true)
+            else -> WasmException::class.asTypeName().copy(nullable = true)
+        }
     }
 
     fun kotlinResultType(instanceInternalName: String, results: List<IrValType>): TypeName = when (results.size) {
@@ -818,7 +838,7 @@ internal class AotPlanEmissionHelper(
         IrValType.I64 -> "i64"
         IrValType.F32 -> "f32"
         IrValType.F64 -> "f64"
-        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> "refs"
+        is IrValType.Ref -> "refs"
         IrValType.V128 -> "v128"
     }
 
@@ -871,7 +891,7 @@ internal class SpillSlotCounter {
             IrValType.I64 -> 1
             IrValType.F32 -> 2
             IrValType.F64 -> 3
-            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> 4
+            is IrValType.Ref -> 4
             IrValType.V128 -> 5
         }
         return counts[k]++

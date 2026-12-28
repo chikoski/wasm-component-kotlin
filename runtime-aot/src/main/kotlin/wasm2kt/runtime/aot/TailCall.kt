@@ -287,7 +287,7 @@ object TailCallTrampoline {
                         'J' -> frame.i64Buf[i64++]
                         'F' -> frame.f32Buf[f32++]
                         'D' -> frame.f64Buf[f64++]
-                        'R', 'E', 'N', 'Z' -> frame.refBuf[ref++]
+                        'R', 'r', 'E', 'e', 'N', 'n', 'Z' -> frame.refBuf[ref++]
                         'X' -> {
                             val base = v128++ * 2
                             V128Result(frame.v128Buf[base], frame.v128Buf[base + 1])
@@ -327,6 +327,7 @@ object TailCallTrampoline {
                             if (r == null) 0L
                             else error("HostTrampoline cannot marshal non-null reference arguments for signature '$sig'")
                         }
+                        'r', 'e', 'n' -> error("HostTrampoline cannot marshal non-null reference arguments for signature '$sig'")
                         'X' -> error("HostTrampoline cannot marshal v128 arguments across LongArray boundary for signature '$sig'")
                         'N', 'Z' -> error("HostTrampoline cannot marshal exnref arguments across LongArray boundary for signature '$sig'")
                         else -> error("Unsupported parameter signature code '${paramCodes[i].toInt().toChar()}' in '$sig'")
@@ -356,7 +357,7 @@ object TailCallTrampoline {
                 'J' -> frame.resI64 = (v as Number).toLong()
                 'F' -> frame.resF32 = (v as Number).toFloat()
                 'D' -> frame.resF64 = (v as Number).toDouble()
-                'R', 'E', 'N', 'Z' -> frame.resRef = v
+                'R', 'r', 'E', 'e', 'N', 'n', 'Z' -> frame.resRef = v
                 'X' -> {
                     val v128 = v as V128Result
                     frame.resV128Lo = v128.lo
@@ -379,7 +380,7 @@ object TailCallTrampoline {
                 'J' -> nI64++
                 'F' -> nF32++
                 'D' -> nF64++
-                'R', 'E', 'N', 'Z' -> nRef++
+                'R', 'r', 'E', 'e', 'N', 'n', 'Z' -> nRef++
                 'X' -> nV128++
                 else -> error("Unsupported result signature code '${c.toInt().toChar()}' in '$sig'")
             }
@@ -404,7 +405,7 @@ object TailCallTrampoline {
                 'J' -> i64Out!![i64++] = (v as Number).toLong()
                 'F' -> f32Out!![f32++] = (v as Number).toFloat()
                 'D' -> f64Out!![f64++] = (v as Number).toDouble()
-                'R', 'E', 'N', 'Z' -> refOut!![ref++] = v
+                'R', 'r', 'E', 'e', 'N', 'n', 'Z' -> refOut!![ref++] = v
                 'X' -> {
                     val vec = v as V128Result
                     val base = v128++ * 2
@@ -436,6 +437,7 @@ object TailCallTrampoline {
                     if (raw == 0L) frame.resRef = null
                     else error("HostTrampoline cannot return non-null references for signature '$sig'")
                 }
+                'r', 'e', 'n' -> error("HostTrampoline cannot return non-null references for signature '$sig'")
                 'X' -> error("HostTrampoline cannot return v128 across LongArray boundary for signature '$sig'")
                 'N', 'Z' -> error("HostTrampoline cannot return exnref across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported result signature code '${resultCodes[0].toInt().toChar()}' in '$sig'")
@@ -455,6 +457,7 @@ object TailCallTrampoline {
                 'F' -> nF32++
                 'D' -> nF64++
                 'R', 'E' -> nRef++
+                'r', 'e', 'n' -> error("HostTrampoline cannot return non-null references for signature '$sig'")
                 'X' -> error("HostTrampoline cannot return v128 across LongArray boundary for signature '$sig'")
                 'N', 'Z' -> error("HostTrampoline cannot return exnref across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported result signature code '${c.toInt().toChar()}' in '$sig'")
