@@ -25,7 +25,7 @@ path = "src/bin/componentize.rs"
 anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Same wasm-tools family as wasmtime-environ 48 (wasmparser 0.254).
-wat = { version = "=1.254.2", default-features = false, features = ["component-model"] }
+wat = { version = "=1.264.0", default-features = false, features = ["component-model"] }
 wit-component = "=0.254.2"
 wit-parser = { version = "=0.254.2", features = ["serde", "wat"] }
 # Pinned: we read wasmtime-environ's internal component representation (the same
