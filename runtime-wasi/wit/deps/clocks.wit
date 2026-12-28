@@ -103,9 +103,9 @@ interface system-clock {
   get-resolution: func() -> duration;
 }
 
-@since(version = 0.3.0)
+@unstable(feature = clocks-timezone)
 interface timezone {
-  @since(version = 0.3.0)
+  @unstable(feature = clocks-timezone)
   use system-clock.{instant};
 
   /// Return the IANA identifier of the currently configured timezone. This
@@ -118,7 +118,7 @@ interface timezone {
   /// to provide mappings from times to deltas between the configured timezone
   /// and UTC, or determining the current timezone fails, or the timezone does
   /// not have an IANA identifier, this returns nothing.
-  @since(version = 0.3.0)
+  @unstable(feature = clocks-timezone)
   iana-id: func() -> option<string>;
 
   /// The number of nanoseconds difference between UTC time and the local
@@ -133,7 +133,7 @@ interface timezone {
   /// to provide mappings from times to deltas between the configured timezone
   /// and UTC, or determining the current timezone fails, this returns
   /// nothing.
-  @since(version = 0.3.0)
+  @unstable(feature = clocks-timezone)
   utc-offset: func(when: instant) -> option<s64>;
 
   /// Returns a string that is suitable to assist humans in debugging whether
@@ -144,6 +144,6 @@ interface timezone {
   /// WARNING: The returned string should not be consumed mechanically! It may
   /// change across platforms, hosts, or other implementation details. Parsing
   /// this string is a major platform-compatibility hazard.
-  @since(version = 0.3.0)
+  @unstable(feature = clocks-timezone)
   to-debug-string: func() -> string;
 }

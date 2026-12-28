@@ -62,7 +62,13 @@ class WasiSystemClock(
     override fun getResolution(): Duration = resolutionNanos
 }
 
-/** Host implementation of `wasi:clocks/timezone@0.3.0`. */
+/**
+ * Host implementation of the unstable `wasi:clocks/timezone@0.3.0` interface
+ * (`@unstable(feature = clocks-timezone)`).
+ *
+ * Not registered by default by [Wasi03] or [Linker.addWasiClocks]; opt in via
+ * [Wasi03.Builder.includeUnstableTimezone], [Linker.addWasiClocks], or [Linker.addWasiTimezone].
+ */
 class WasiTimezone(
     private val zoneSupplier: () -> ZoneId = ZoneId::systemDefault,
 ) : Timezone {
@@ -85,13 +91,29 @@ class WasiTimezone(
     }
 }
 
-/** Registers `wasi:clocks/monotonic-clock`, `wasi:clocks/system-clock`, and `wasi:clocks/timezone`. */
+/**
+ * Registers the stable `wasi:clocks/monotonic-clock` and `wasi:clocks/system-clock` interfaces.
+ *
+ * The unstable `wasi:clocks/timezone` interface is not registered by default; pass a non-null
+ * [timezone] or call [Linker.addWasiTimezone] to opt in explicitly.
+ */
 fun Linker.addWasiClocks(
     monotonicClock: MonotonicClock = WasiMonotonicClock(),
     systemClock: SystemClock = WasiSystemClock(),
-    timezone: Timezone = WasiTimezone(),
+    timezone: Timezone? = null,
 ): Linker = apply {
     add(monotonicClock)
     add(systemClock)
+    if (timezone != null) {
+        add(timezone)
+    }
+}
+
+/**
+ * Registers the unstable `wasi:clocks/timezone` interface (`@unstable(feature = clocks-timezone)`).
+ */
+fun Linker.addWasiTimezone(
+    timezone: Timezone = WasiTimezone(),
+): Linker = apply {
     add(timezone)
 }

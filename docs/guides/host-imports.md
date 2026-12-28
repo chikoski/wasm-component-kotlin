@@ -185,7 +185,7 @@ AOT ランタイムでは `runtime-wasi` モジュールが WASI 0.3 の標準�
 * `wasi:cli`
 * `wasi:filesystem`
 
-`wasi:random` は暗号論的および非暗号論的乱数を生成します。`wasi:clocks` は単調時計とシステム時計、および非同期待機を提供します。`wasi:cli` は環境変数、引数、終了コード、標準入出力の非同期ストリームを提供します。`wasi:filesystem` はホストディレクトリへの能力ベースのサンドボックスマウントを提供します。設計方針の詳細は [ADR-0020](../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md) と [ADR-0022](../adr/0022-wasi03-scope-and-host-configuration.md) を参照してください。
+`wasi:random` は暗号論的および非暗号論的乱数を生成します。`wasi:clocks` は単調時計とシステム時計、および非同期待機を提供します。`wasi:cli` は環境変数、引数、終了コード、標準入出力の非同期ストリームを提供します。`wasi:filesystem` はホストディレクトリへの能力ベースのサンドボックスマウントを提供します。設計方針の詳細は [ADR-0020](../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md)、[ADR-0022](../adr/0022-wasi03-scope-and-host-configuration.md)、および [ADR-0034](../adr/0034-wasi-clocks-timezone-unstable-and-wit-sync.md) を参照してください。
 
 ### Gradle プラグインでの設定
 
@@ -234,6 +234,8 @@ withSession(AppComponent, appImports) {
 ```
 
 公開する WASI パッケージ群を制限したい場合は `includeRandom`、`includeClocks`、`includeCli`、`includeFilesystem` フラグを `false` に設定します。既定値はすべて `true` です。`includeFilesystem` を `false` にした場合は `mounts` などを同時に設定できません。なお、`wasi03Imports` で `includeFilesystem` を `false` にしても内部ビルダーがファイルシステム関連クラスを参照するため、R8 では除去されません。`wasi:filesystem` を import しない構成でリリースサイズを抑えたい場合は、`ImportsFactory` 内で `Linker.addWasiRandom` や `Linker.addWasiClocks` など必要なパッケージだけを個別登録します。`wasi:http` と `wasi:sockets` は P2 で追跡しています。
+
+`wasi:clocks/timezone@0.3.0` は公式 WASI 仕様の `@unstable(feature = clocks-timezone)` 扱いであり、`wasi03Imports`、`Linker.addWasi03`、および既定引数の `Linker.addWasiClocks` では登録されません。利用する場合は `Wasi03.Builder` で `includeUnstableTimezone = true` を指定するか、`Linker.addWasiClocks` へ `timezone` 引数を明示するか、`Linker.addWasiTimezone` を呼び出します。`includeClocks` が `false` の状態で `includeUnstableTimezone = true` を指定した場合や、`includeClocks` または `includeUnstableTimezone` が `false` の状態で `zoneSupplier` を代入した場合は、`IllegalArgumentException` が送出されます。`Wasi03` を使わずに既定引数の `Linker.addWasiClocks` のみを呼ぶ構成では `WasiTimezone` を参照しないため、R8 による除去の余地を保てます。
 
 ### `wasi:filesystem` のサンドボックスとシンボリックリンクの仕様差分
 

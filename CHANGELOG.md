@@ -21,6 +21,10 @@
 
 ### 破壊的変更
 
+* `wasi:clocks/timezone` の不安定機能扱いへの統一と既定登録の廃止
+
+[#314](https://github.com/chikoski/wasm-component-kotlin/issues/314) および [ADR-0034](docs/adr/0034-wasi-clocks-timezone-unstable-and-wit-sync.md) に基づき、`runtime-wasi/wit/deps/clocks.wit` と `runtime-wasi/wit/cli.wit` の `wasi:clocks/timezone@0.3.0` を公式仕様どおり `@unstable(feature = clocks-timezone)` へ改めました。あわせて `Wasi03`、`Linker.addWasi03`、`wasi03Imports`、および既定引数の `Linker.addWasiClocks` は `wasi:clocks/timezone` を既定で登録しない仕様へ変更しています。`wasi:clocks/timezone` を利用する場合は、`Wasi03.Builder.includeUnstableTimezone = true` の指定、`Linker.addWasiClocks` への `timezone` 引数指定、または新設した `Linker.addWasiTimezone` を使用してください。また、`includeClocks = false` で `includeUnstableTimezone = true` を指定した場合、および `includeClocks` または `includeUnstableTimezone` が `false` の状態で `zoneSupplier` を代入した場合は `IllegalArgumentException` を送出します。
+
 * `plan.json` のバージョンを v6 へ更新
 
 [#71](https://github.com/chikoski/wasm-component-kotlin/issues/71) および [ADR-0026](docs/adr/0026-map-type-support.md) に伴い、`plan.json` に `{"k": "map", "key": ..., "value": ...}` 型記述子を追加し、プランのバージョンを `5` から `6` へ引き上げました。古い `plan.json` を直接読み込む場合はコンポーネントを再分解する必要があります。

@@ -1047,4 +1047,184 @@ class Wasi03E2ETest {
             }
         }
     }
+
+    @Test
+    fun `unstable wasi clocks timezone requires opt-in and runs via opt-in, addWasiTimezone, and base override on AOT`(@TempDir tempDir: Path) {
+        val tzComponentWat = """
+            (component
+              (import "wasi:clocks/timezone@0.3.0" (instance ${'$'}tz
+                (export "to-debug-string" (func (result string)))
+              ))
+              (alias export ${'$'}tz "to-debug-string" (func ${'$'}to-debug-string))
+
+              (core module ${'$'}Mem
+                (memory (export "mem") 1)
+                (global ${'$'}bump (mut i32) (i32.const 4096))
+                (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+                  (local ${'$'}p i32)
+                  (local.set ${'$'}p (global.get ${'$'}bump))
+                  (global.set ${'$'}bump (i32.add (local.get ${'$'}p) (local.get 3)))
+                  (local.get ${'$'}p))
+              )
+              (core instance ${'$'}mem (instantiate ${'$'}Mem))
+              (alias core export ${'$'}mem "mem" (core memory ${'$'}memory))
+              (alias core export ${'$'}mem "cabi_realloc" (core func ${'$'}realloc))
+
+              (core func ${'$'}lower-debug (canon lower (func ${'$'}to-debug-string) (memory ${'$'}memory) (realloc ${'$'}realloc)))
+
+              (core module ${'$'}Main
+                (import "env" "mem" (memory 1))
+                (import "env" "to-debug-string" (func ${'$'}to-debug-string (param i32)))
+                (func (export "current-zone") (result i32)
+                  (call ${'$'}to-debug-string (i32.const 1024))
+                  (i32.const 1024))
+              )
+              (core instance ${'$'}main (instantiate ${'$'}Main
+                (with "env" (instance
+                  (export "mem" (memory ${'$'}memory))
+                  (export "to-debug-string" (func ${'$'}lower-debug))
+                ))
+              ))
+              (alias core export ${'$'}main "current-zone" (core func ${'$'}core-current-zone))
+              (func ${'$'}current-zone (result string)
+                (canon lift (core func ${'$'}core-current-zone) (memory ${'$'}memory) (realloc ${'$'}realloc)))
+              (export "current-zone" (func ${'$'}current-zone))
+            )
+        """.trimIndent()
+
+        val watFile = tempDir.resolve("wasi-timezone.wat")
+        val wasmFile = tempDir.resolve("wasi-timezone.wasm")
+        val decomposedDir = tempDir.resolve("decomposed")
+        val genDir = tempDir.resolve("gen")
+        Files.writeString(watFile, tzComponentWat)
+        execWasmTools("parse", watFile.toString(), "-o", wasmFile.toString())
+        execWasmTools("validate", "--features", "all", wasmFile.toString())
+
+        Decomposer.decompose(wasmFile, decomposedDir)
+        val witJson = Decomposer.witJson(decomposedDir)
+        val manifestUrl = requireNotNull(javaClass.getResource("/META-INF/wasm2kt/interfaces/wasm2kt.wasi.json"))
+        val wasiLibrary = when (manifestUrl.protocol) {
+            "jar" -> Paths.get(java.net.URI(manifestUrl.path.substringBefore("!")))
+            "file" -> Paths.get(manifestUrl.toURI()).parent.parent.parent.parent
+            else -> error("Unsupported manifest URI: $manifestUrl")
+        }
+        val pkg = "com.example.wasitz"
+        GenerateCommand().parse(listOf("--from-json", witJson.toString(), "--library", wasiLibrary.toString(), "-o", genDir.toString(), "-p", pkg))
+
+        // InterfaceManifest must map unstable wasi:clocks/timezone to runtime-wasi instead of regenerating it.
+        val pkgDir = genDir.resolve(pkg.replace('.', '/'))
+        assertTrue(!Files.exists(pkgDir.resolve("wasi")), "wasi:clocks/timezone should map to runtime-wasi via InterfaceManifest")
+
+        val harnessPath = pkgDir.resolve("TzHarness.kt")
+        Files.writeString(
+            harnessPath,
+            """
+            package $pkg
+
+            import wasm2kt.runtime.ComponentBackendFactory
+            import wasm2kt.runtime.ImportsFactory
+            import wasm2kt.runtime.Linker
+            import wasm2kt.wasi.WasiTimezone
+            import wasm2kt.wasi.addWasiTimezone
+            import wasm2kt.wasi.wasi03Imports
+            import java.time.ZoneId
+
+            data class TzRunResult(
+                val missingDefaultError: String,
+                val optedInZone: String,
+                val standaloneZone: String,
+                val baseSuppliedZone: String,
+                val baseOverrideZone: String,
+            )
+
+            fun exerciseTimezone(component: ComponentBackendFactory): TzRunResult {
+                val missingDefaultError = try {
+                    withSession(component, wasi03Imports()) {
+                        currentZone()
+                    }
+                    error("Expected default wasi03Imports() to reject missing unstable timezone import")
+                } catch (e: IllegalArgumentException) {
+                    e.message.orEmpty()
+                }
+
+                val optedInZone = withSession(
+                    component,
+                    wasi03Imports {
+                        includeUnstableTimezone = true
+                        zoneSupplier = { ZoneId.of("Asia/Tokyo") }
+                    },
+                ) {
+                    currentZone()
+                }
+
+                val standaloneZone = withSession(
+                    component,
+                    ImportsFactory { Linker().addWasiTimezone(WasiTimezone { ZoneId.of("UTC") }) },
+                ) {
+                    currentZone()
+                }
+
+                val baseSuppliedZone = withSession(
+                    component,
+                    imports(
+                        base = wasi03Imports(),
+                        wasiClocksTimezone = { WasiTimezone { ZoneId.of("America/New_York") } },
+                    ),
+                ) {
+                    currentZone()
+                }
+
+                val baseOverrideZone = withSession(
+                    component,
+                    imports(
+                        base = wasi03Imports {
+                            includeUnstableTimezone = true
+                            zoneSupplier = { ZoneId.of("Asia/Tokyo") }
+                        },
+                        wasiClocksTimezone = { WasiTimezone { ZoneId.of("Europe/London") } },
+                    ),
+                ) {
+                    currentZone()
+                }
+
+                return TzRunResult(
+                    missingDefaultError = missingDefaultError,
+                    optedInZone = optedInZone,
+                    standaloneZone = standaloneZone,
+                    baseSuppliedZone = baseSuppliedZone,
+                    baseOverrideZone = baseOverrideZone,
+                )
+            }
+            """.trimIndent(),
+        )
+
+        val classesOut = tempDir.resolve("classes")
+        Files.createDirectories(classesOut)
+        val sources = Files.walk(genDir).use { s -> s.filter { it.toString().endsWith(".kt") }.map { it.toString() }.toList() }
+        val exitCode = org.jetbrains.kotlin.cli.jvm.K2JVMCompiler().exec(
+            System.err,
+            "-Xcontext-parameters", "-jvm-target", "21", "-no-stdlib",
+            "-classpath", System.getProperty("java.class.path"),
+            "-d", classesOut.toString(),
+            *sources.toTypedArray(),
+        )
+        assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI timezone bindings + harness must compile")
+
+        val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-tz", pkg)
+        aotLoader.use {
+            java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
+                val harnessClass = loader.loadClass("$pkg.TzHarnessKt")
+                val runMethod = harnessClass.getDeclaredMethod("exerciseTimezone", ComponentBackendFactory::class.java)
+                val result = runMethod.invoke(null, aotFactory)
+                fun prop(name: String): String = result.javaClass.getMethod("get${name.replaceFirstChar { it.uppercase() }}").invoke(result) as String
+
+                val missingDefaultError = prop("missingDefaultError")
+                assertTrue("wasi:clocks/timezone@0.3.0" in missingDefaultError, missingDefaultError)
+                assertEquals("Asia/Tokyo", prop("optedInZone"))
+                assertEquals("UTC", prop("standaloneZone"))
+                assertEquals("America/New_York", prop("baseSuppliedZone"))
+                assertEquals("Europe/London", prop("baseOverrideZone"))
+            }
+        }
+    }
 }

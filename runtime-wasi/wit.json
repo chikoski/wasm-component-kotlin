@@ -147,8 +147,8 @@
           "interface": {
             "id": 3,
             "stability": {
-              "stable": {
-                "since": "0.3.0"
+              "unstable": {
+                "feature": "clocks-timezone"
               }
             }
           }
@@ -373,8 +373,8 @@
             "contents": "Return the IANA identifier of the currently configured timezone. This\nshould be an identifier from the IANA Time Zone Database.\n\nFor displaying to a user, the identifier should be converted into a\nlocalized name by means of an internationalization API.\n\nIf the implementation does not expose an actual timezone, or is unable\nto provide mappings from times to deltas between the configured timezone\nand UTC, or determining the current timezone fails, or the timezone does\nnot have an IANA identifier, this returns nothing."
           },
           "stability": {
-            "stable": {
-              "since": "0.3.0"
+            "unstable": {
+              "feature": "clocks-timezone"
             }
           }
         },
@@ -392,8 +392,8 @@
             "contents": "The number of nanoseconds difference between UTC time and the local\ntime of the currently configured timezone, at the exact time of\n`instant`.\n\nThe magnitude of the returned value will always be less than\n86,400,000,000,000 which is the number of nanoseconds in a day\n(24*60*60*1e9).\n\nIf the implementation does not expose an actual timezone, or is unable\nto provide mappings from times to deltas between the configured timezone\nand UTC, or determining the current timezone fails, this returns\nnothing."
           },
           "stability": {
-            "stable": {
-              "since": "0.3.0"
+            "unstable": {
+              "feature": "clocks-timezone"
             }
           }
         },
@@ -406,15 +406,15 @@
             "contents": "Returns a string that is suitable to assist humans in debugging whether\nany timezone is available, and if so, which. This may be the same string\nas `iana-id`, or a formatted representation of the UTC offset such as\n`-04:00`, or something else.\n\nWARNING: The returned string should not be consumed mechanically! It may\nchange across platforms, hosts, or other implementation details. Parsing\nthis string is a major platform-compatibility hazard."
           },
           "stability": {
-            "stable": {
-              "since": "0.3.0"
+            "unstable": {
+              "feature": "clocks-timezone"
             }
           }
         }
       },
       "stability": {
-        "stable": {
-          "since": "0.3.0"
+        "unstable": {
+          "feature": "clocks-timezone"
         }
       },
       "package": 0
@@ -1722,8 +1722,8 @@
         "interface": 3
       },
       "stability": {
-        "stable": {
-          "since": "0.3.0"
+        "unstable": {
+          "feature": "clocks-timezone"
         }
       }
     },

@@ -167,9 +167,6 @@ class Wasi03Test {
             "wasi:clocks/monotonic-clock@0.3.0#wait-for",
             "wasi:clocks/system-clock@0.3.0#now",
             "wasi:clocks/system-clock@0.3.0#get-resolution",
-            "wasi:clocks/timezone@0.3.0#iana-id",
-            "wasi:clocks/timezone@0.3.0#utc-offset",
-            "wasi:clocks/timezone@0.3.0#to-debug-string",
             "wasi:cli/environment@0.3.0#get-environment",
             "wasi:cli/environment@0.3.0#get-arguments",
             "wasi:cli/environment@0.3.0#get-initial-cwd",
@@ -192,6 +189,14 @@ class Wasi03Test {
         )
         for (key in expectedKeys) {
             assertTrue(linker.isDefined(key), "Missing WASI 0.3 linker key: $key")
+        }
+        val unstableTimezoneKeys = listOf(
+            "wasi:clocks/timezone@0.3.0#iana-id",
+            "wasi:clocks/timezone@0.3.0#utc-offset",
+            "wasi:clocks/timezone@0.3.0#to-debug-string",
+        )
+        for (key in unstableTimezoneKeys) {
+            assertFalse(linker.isDefined(key), "Unstable timezone key must not be registered by default: $key")
         }
         val envReader = linker.call("wasi:cli/environment@0.3.0#get-arguments", WitWriter())
         val count = envReader.length()
@@ -805,6 +810,105 @@ class Wasi03Test {
                 val actual = chunks.fold(ByteArray(0)) { acc, c -> acc + c }
                 assertContentEquals(payload, actual)
             }
+        }
+    }
+
+    @Test
+    fun `unstable wasi clocks timezone requires explicit opt-in and validates builder boundaries`() {
+        val tzKeys = listOf(
+            "wasi:clocks/timezone@0.3.0#iana-id",
+            "wasi:clocks/timezone@0.3.0#utc-offset",
+            "wasi:clocks/timezone@0.3.0#to-debug-string",
+        )
+
+        // Default Wasi03 omits timezone while registering stable clocks.
+        val defaultWasi = Wasi03.builder().build()
+        assertFalse(defaultWasi.includeUnstableTimezone)
+        val defaultLinker = defaultWasi.registerOn(Linker())
+        assertTrue(defaultLinker.isDefined("wasi:clocks/monotonic-clock@0.3.0#now"))
+        assertTrue(defaultLinker.isDefined("wasi:clocks/system-clock@0.3.0#now"))
+        for (key in tzKeys) {
+            assertFalse(defaultLinker.isDefined(key), "Default Wasi03 must not register $key")
+        }
+
+        // Opt-in via Wasi03.Builder.includeUnstableTimezone registers timezone with configured zoneSupplier.
+        val optedIn = Linker().addWasi03 {
+            includeUnstableTimezone = true
+            zoneSupplier = { ZoneId.of("Asia/Tokyo") }
+        }
+        for (key in tzKeys) {
+            assertTrue(optedIn.isDefined(key), "Opted-in Wasi03 must register $key")
+        }
+        val optedInDebug = optedIn.call("wasi:clocks/timezone@0.3.0#to-debug-string", WitWriter()).string()
+        assertEquals("Asia/Tokyo", optedInDebug)
+
+        // Linker.addWasiClocks() omits timezone by default and registers it when explicitly supplied.
+        val clocksDefault = Linker().addWasiClocks()
+        assertTrue(clocksDefault.isDefined("wasi:clocks/monotonic-clock@0.3.0#now"))
+        assertTrue(clocksDefault.isDefined("wasi:clocks/system-clock@0.3.0#now"))
+        for (key in tzKeys) {
+            assertFalse(clocksDefault.isDefined(key), "Default addWasiClocks must not register $key")
+        }
+
+        val clocksWithTz = Linker().addWasiClocks(timezone = WasiTimezone { ZoneId.of("UTC") })
+        for (key in tzKeys) {
+            assertTrue(clocksWithTz.isDefined(key))
+        }
+        assertEquals("UTC", clocksWithTz.call("wasi:clocks/timezone@0.3.0#to-debug-string", WitWriter()).string())
+
+        // Standalone Linker.addWasiTimezone registers only timezone.
+        val standaloneTz = Linker().addWasiTimezone(WasiTimezone { ZoneId.of("America/New_York") })
+        assertFalse(standaloneTz.isDefined("wasi:clocks/monotonic-clock@0.3.0#now"))
+        for (key in tzKeys) {
+            assertTrue(standaloneTz.isDefined(key))
+        }
+        assertEquals("America/New_York", standaloneTz.call("wasi:clocks/timezone@0.3.0#to-debug-string", WitWriter()).string())
+
+        // Composing default clocks / wasi03Imports with addWasiTimezone does not collide.
+        val composedClocks = Linker().addWasiClocks().addWasiTimezone()
+        assertTrue(composedClocks.isDefined("wasi:clocks/monotonic-clock@0.3.0#now"))
+        for (key in tzKeys) {
+            assertTrue(composedClocks.isDefined(key))
+        }
+        val composedFactory = wasi03Imports() + ImportsFactory { Linker().addWasiTimezone(WasiTimezone { ZoneId.of("UTC") }) }
+        val composedLinker = composedFactory.newLinker()
+        assertEquals("UTC", composedLinker.call("wasi:clocks/timezone@0.3.0#to-debug-string", WitWriter()).string())
+
+        // Duplicate timezone registration is rejected per ADR-0011.
+        assertFailsWith<IllegalArgumentException> {
+            Linker().addWasiClocks(timezone = WasiTimezone()).addWasiTimezone()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            (wasi03Imports { includeUnstableTimezone = true } + ImportsFactory { Linker().addWasiTimezone() }).newLinker()
+        }
+
+        // Builder boundary checks reject contradictory clock/timezone/zoneSupplier combinations.
+        assertFailsWith<IllegalArgumentException> {
+            Wasi03.builder().apply {
+                includeClocks = false
+                includeUnstableTimezone = true
+            }.build()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Wasi03.builder().apply {
+                zoneSupplier = { ZoneId.of("Asia/Tokyo") }
+            }.build()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Wasi03.builder().apply {
+                zoneSupplier = ZoneId::systemDefault
+            }.build()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Wasi03.builder().apply {
+                includeClocks = false
+                zoneSupplier = { ZoneId.of("UTC") }
+            }.build()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            wasi03Imports {
+                zoneSupplier = { ZoneId.of("UTC") }
+            }.newLinker()
         }
     }
 }

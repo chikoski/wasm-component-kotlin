@@ -1,6 +1,6 @@
 # 0034. `wasi:clocks/timezone` の不安定機能扱いと `runtime-wasi/wit` の同期検証方針
 
-* ステータス: 提案
+* ステータス: 承認
 * 日付: 2026-12-29
 * 関連: [ADR-0011](0011-qualified-interface-keys.md)、[ADR-0014](0014-interface-mappings.md)、[ADR-0017](0017-component-model-conformance-suite.md)、[ADR-0020](0020-wasi03-filesystem-sandboxing-and-mounts.md)、[ADR-0022](0022-wasi03-scope-and-host-configuration.md)、[ADR-0023](0023-custom-wasm-compiler-and-static-jvm-backend.md)、[ADR-0025](0025-async-aot-wire-layer-r8-stripping.md)、[ADR-0027](0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、Issue #312、Issue #314
 

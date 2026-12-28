@@ -240,7 +240,13 @@ class WasiTerminalStderr(
     override fun getTerminalStderr(): TerminalOutput? = terminal()
 }
 
-/** Configuration bundle for WASI 0.3 core interfaces (`wasi:random`, `wasi:clocks`, `wasi:cli`, `wasi:filesystem`). */
+/**
+ * Configuration bundle for WASI 0.3 core interfaces (`wasi:random`, `wasi:clocks`, `wasi:cli`,
+ * `wasi:filesystem`).
+ *
+ * Only stable interfaces are registered by default; the unstable `wasi:clocks/timezone` interface
+ * (`@unstable(feature = clocks-timezone)`) requires opting in via [includeUnstableTimezone].
+ */
 class Wasi03 private constructor(
     val random: wasm2kt.wasi.wasi.random.random.Random,
     val insecureRandom: wasm2kt.wasi.wasi.random.insecure.Insecure,
@@ -262,6 +268,7 @@ class Wasi03 private constructor(
     val preopens: Preopens,
     val includeRandom: Boolean = true,
     val includeClocks: Boolean = true,
+    val includeUnstableTimezone: Boolean = false,
     val includeCli: Boolean = true,
     val includeFilesystem: Boolean = true,
 ) {
@@ -271,7 +278,11 @@ class Wasi03 private constructor(
             addWasiRandom(random = random, insecure = insecureRandom, insecureSeed = insecureSeed)
         }
         if (includeClocks) {
-            addWasiClocks(monotonicClock = monotonicClock, systemClock = systemClock, timezone = timezone)
+            addWasiClocks(
+                monotonicClock = monotonicClock,
+                systemClock = systemClock,
+                timezone = if (includeUnstableTimezone) timezone else null,
+            )
         }
         if (includeCli) {
             addWasiCli(
@@ -296,6 +307,11 @@ class Wasi03 private constructor(
     class Builder {
         var includeRandom: Boolean = true
         var includeClocks: Boolean = true
+        /**
+         * Opts in to registering the unstable `wasi:clocks/timezone` interface
+         * (`@unstable(feature = clocks-timezone)`). Requires [includeClocks] to be `true`.
+         */
+        var includeUnstableTimezone: Boolean = false
         var includeCli: Boolean = true
         var includeFilesystem: Boolean = true
         var environment: List<Pair<String, String>> = emptyList()
@@ -316,7 +332,12 @@ class Wasi03 private constructor(
             }
         var secureRandom: SecureRandom = SecureRandom()
         var clock: Clock = Clock.systemUTC()
+        private var zoneSupplierConfigured: Boolean = false
         var zoneSupplier: () -> ZoneId = ZoneId::systemDefault
+            set(value) {
+                field = value
+                zoneSupplierConfigured = true
+            }
         var filesystemTypes: FilesystemTypes? = null
         var preopens: Preopens? = null
         private val mounts = mutableListOf<WasiMount>()
@@ -389,6 +410,12 @@ class Wasi03 private constructor(
         }
 
         fun build(): Wasi03 {
+            require(includeClocks || !includeUnstableTimezone) {
+                "Cannot enable includeUnstableTimezone when includeClocks is false"
+            }
+            require(!zoneSupplierConfigured || (includeClocks && includeUnstableTimezone)) {
+                "Cannot configure zoneSupplier unless both includeClocks and includeUnstableTimezone are true"
+            }
             require(includeFilesystem || (mounts.isEmpty() && filesystemTypes == null && preopens == null)) {
                 "Cannot configure filesystem mounts or implementations when includeFilesystem is false"
             }
@@ -413,6 +440,7 @@ class Wasi03 private constructor(
                 preopens = preopens ?: WasiPreopens(mounts.toList()),
                 includeRandom = includeRandom,
                 includeClocks = includeClocks,
+                includeUnstableTimezone = includeUnstableTimezone,
                 includeCli = includeCli,
                 includeFilesystem = includeFilesystem,
             )
@@ -449,16 +477,21 @@ fun Linker.addWasiCli(
     add(terminalStderr)
 }
 
-/** Registers WASI 0.3 core interfaces (`random`, `clocks`, `cli`, `filesystem`) on this [Linker]. */
+/**
+ * Registers WASI 0.3 stable core interfaces (`random`, `clocks`, `cli`, `filesystem`) on this
+ * [Linker]. Opt in to unstable `wasi:clocks/timezone` via [Wasi03.Builder.includeUnstableTimezone].
+ */
 fun Linker.addWasi03(configure: Wasi03.Builder.() -> Unit = {}): Linker =
     Wasi03.builder().apply(configure).build().registerOn(this)
 
 /**
  * Builds a fresh [Linker] with the configured WASI 0.3 host implementations for each session.
  *
- * The [configure] block and its configuration checks (such as rejecting mounts when
- * [Wasi03.Builder.includeFilesystem] is false) run each time [ImportsFactory.newLinker] opens a
- * session, so stateful streams or hosts created inside it are isolated across sessions.
+ * Only stable interfaces are registered by default; set [Wasi03.Builder.includeUnstableTimezone]
+ * to `true` to opt in to `wasi:clocks/timezone`. The [configure] block and its configuration checks
+ * (such as rejecting mounts when [Wasi03.Builder.includeFilesystem] is false or `zoneSupplier` when
+ * `timezone` is disabled) run each time [ImportsFactory.newLinker] opens a session, so stateful
+ * streams or hosts created inside it are isolated across sessions.
  */
 fun wasi03Imports(configure: Wasi03.Builder.() -> Unit = {}): ImportsFactory =
     ImportsFactory { Linker().addWasi03(configure) }
