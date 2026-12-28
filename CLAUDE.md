@@ -53,6 +53,8 @@ Rust 側の `decomposer/` は `rust-toolchain.toml` でツールチェーンを�
 ./gradlew :integration-tests:test --tests 'wasm2kt.AotPhase2DifferentialTest'  # Phase 2 と Phase 1 の差分テスト
 ./gradlew :integration-tests:test --tests 'wasm2kt.conformance.AotConformanceTest' # 公式テストスイート（AOT）
 conformance/update.sh <commit>                  # 公式テストスイートの更新
+runtime-wasi/sync-wit.sh check                  # runtime-wasi/wit と公式 WebAssembly/WASI タグの差分確認
+runtime-wasi/sync-wit.sh regenerate             # runtime-wasi/wit.json の再生成（--features clocks-timezone）
 ./gradlew -p samples/android :app:testDebugUnitTest :app:assembleRelease
 ./gradlew -p samples/android-wasi-fs :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
 decomposer/build-wasm.sh                        # decomposer 更新時の再現可能ビルド

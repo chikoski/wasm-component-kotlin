@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-28。対象ブランチは `feat/343-core-wasm-function-references`。主な変更点は、[#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) および [ADR-0033](adr/0033-core-wasm-function-references-aot-design.md) に基づく Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` の実装、`decomposer` での `WasmFeatures::FUNCTION_REFERENCES` 有効化、および `conformance/core-wasm/skip.txt` の `#343` 対象 73 件すべての解除と公式適合テスト通過です。
+> 最終更新: 2026-12-29。対象ブランチは `fix/314-wasi-clocks-timezone-unstable`。主な変更点は、[#314](https://github.com/chikoski/wasm-component-kotlin/issues/314) および [ADR-0034](adr/0034-wasi-clocks-timezone-unstable-and-wit-sync.md) に基づく `runtime-wasi/wit` の `wasi:clocks/timezone` の `@unstable(feature = clocks-timezone)` 化、`Wasi03` と `Linker.addWasiClocks` における明示オプトイン化と `Linker.addWasiTimezone` 追加、`runtime-wasi/wit/UPSTREAM` と `runtime-wasi/sync-wit.sh` の整備、ならびに単体・WIT 整合・AOT E2E テストの追加です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #314 と ADR-0034 の `wasi:clocks/timezone` 不安定機能化、`Wasi03` と `Linker.addWasiClocks` のオプトイン化、`Linker.addWasiTimezone` 新設、および `runtime-wasi/wit/UPSTREAM` と `runtime-wasi/sync-wit.sh` の整備
 * Issue #343 と ADR-0033 の Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` 実装、`decomposer` の `WasmFeatures::FUNCTION_REFERENCES` 有効化、および公式適合テスト `#343` 対象 73 件の全面解除
 * Issue #340 と ADR-0032 の Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` 実装、`decomposer` の `WasmFeatures::TAIL_CALL` 有効化、および公式適合テストと E2E 検証の追加
 * Issue #341 と ADR-0031 の Core Wasm 3.0 例外処理 `try_table`・`throw`・`throw_ref`・`exnref`・`nullexnref`・タグセクション実装、`decomposer` の `WasmFeatures::EXCEPTIONS` 有効化、および公式 `exceptions/`・`imports.wast`・`linking.wast` 適合テスト有効化

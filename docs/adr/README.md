@@ -29,7 +29,7 @@
 | [0019](0019-suspending-async-boundary.md) | async の境界をコルーチンにし、ホストの async な import も suspend fun にする | 承認 |
 | [0020](0020-wasi03-filesystem-sandboxing-and-mounts.md) | WASI 0.3 ファイルシステムのサンドボックス方針と宣言的マウント設定 | 承認 |
 | [0021](0021-split-large-chicory-methods.md) | Chicory が生成する大きなメソッドをバイトコード単位で分割する | 置き換え済み（→ ADR-0027） |
-| [0022](0022-wasi03-scope-and-host-configuration.md) | WASI 0.3 の対応範囲とホスト側設定 API の設計 | 承認 |
+| [0022](0022-wasi03-scope-and-host-configuration.md) | WASI 0.3 の対応範囲とホスト側設定 API の設計 | 承認、補足注記: `wasi:clocks/timezone` の不安定機能扱いは → ADR-0034 |
 | [0023](0023-custom-wasm-compiler-and-static-jvm-backend.md) | R8 と ART 最適化に向けた自作 Core Wasm コンパイラと静的 Kotlin 配線バックエンドの設計 | 承認、補足注記: Relaxed SIMD 利用時の Android API 33 要件は → ADR-0028、SIMD128 と Relaxed SIMD の AOT 設計は → ADR-0029、自前 Core Wasm バイナリパーサーは → ADR-0030、Core Wasm 3.0 例外処理の AOT 設計は → ADR-0031、Core Wasm 3.0 末尾呼び出し命令の AOT 設計は → ADR-0032、Core Wasm 3.0 型付き関数参照と一般化参照型の AOT 設計は → ADR-0033 |
 | [0024](0024-default-backend-and-chicory-role.md) | Gradle プラグインの既定バックエンドの切り替えと Chicory バックエンドの位置づけ | 置き換え済み（→ ADR-0027） |
 | [0025](0025-async-aot-wire-layer-r8-stripping.md) | AOT バックエンドの非同期および WASI 0.3 コンポーネントにおけるワイヤ層 R8 除去の方針 | 承認、Phase 5 再評価でも維持 → [評価記録](../notes/adr-0027-phase5-evaluation.md) |
@@ -41,4 +41,4 @@
 | [0031](0031-core-wasm-exception-handling-aot-design.md) | Core Wasm 3.0 例外処理の AOT コンパイラとランタイム設計 | 承認 |
 | [0032](0032-core-wasm-tail-call-aot-design.md) | Core Wasm 3.0 末尾呼び出し命令の AOT コンパイラとランタイム設計 | 承認 |
 | [0033](0033-core-wasm-function-references-aot-design.md) | Core Wasm 3.0 型付き関数参照と一般化参照型 function-references の AOT コンパイラとランタイム設計 | 承認 |
-| [0034](0034-wasi-clocks-timezone-unstable-and-wit-sync.md) | `wasi:clocks/timezone` の不安定機能扱いと `runtime-wasi/wit` の同期検証方針 | 提案 |
+| [0034](0034-wasi-clocks-timezone-unstable-and-wit-sync.md) | `wasi:clocks/timezone` の不安定機能扱いと `runtime-wasi/wit` の同期検証方針 | 承認 |

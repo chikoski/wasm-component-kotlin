@@ -185,7 +185,7 @@ On the AOT runtime, the `runtime-wasi` module provides standard WASI 0.3 host im
 * `wasi:cli`
 * `wasi:filesystem`
 
-`wasi:random` generates cryptographic and non-cryptographic random bytes. `wasi:clocks` provides monotonic and wall clocks plus asynchronous waiting. `wasi:cli` provides arguments, environment variables, exit codes, and async stdio streams. `wasi:filesystem` provides capability-based sandboxed mounts to host directories. See [ADR-0020](../../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md) and [ADR-0022](../../adr/0022-wasi03-scope-and-host-configuration.md) (Japanese) for design details.
+`wasi:random` generates cryptographic and non-cryptographic random bytes. `wasi:clocks` provides monotonic and wall clocks plus asynchronous waiting. `wasi:cli` provides arguments, environment variables, exit codes, and async stdio streams. `wasi:filesystem` provides capability-based sandboxed mounts to host directories. See [ADR-0020](../../adr/0020-wasi03-filesystem-sandboxing-and-mounts.md), [ADR-0022](../../adr/0022-wasi03-scope-and-host-configuration.md), and [ADR-0034](../../adr/0034-wasi-clocks-timezone-unstable-and-wit-sync.md) (Japanese) for design details.
 
 ### Gradle Plugin Configuration
 
@@ -234,6 +234,8 @@ withSession(AppComponent, appImports) {
 ```
 
 To restrict which WASI packages are exposed, set `includeRandom`, `includeClocks`, `includeCli`, or `includeFilesystem` to `false` (all default to `true`). Setting `includeFilesystem` to `false` forbids configuring `mounts`. Note that `wasi03Imports` still instantiates filesystem helper classes inside its builder even when `includeFilesystem` is `false`, so R8 cannot strip `WasiFilesystem` classes; if your component does not import `wasi:filesystem` and APK size matters, register only the packages you need (such as `Linker.addWasiRandom` or `Linker.addWasiClocks`) inside an `ImportsFactory`. `wasi:http` and `wasi:sockets` are tracked as P2.
+
+`wasi:clocks/timezone@0.3.0` is an unstable interface (`@unstable(feature = clocks-timezone)`) in the upstream WASI specification and is omitted by default by `wasi03Imports`, `Linker.addWasi03`, and `Linker.addWasiClocks()`. Opt in explicitly by setting `includeUnstableTimezone = true` on `Wasi03.Builder`, passing a non-null `timezone` argument to `Linker.addWasiClocks`, or calling `Linker.addWasiTimezone`. `Wasi03.Builder.build` throws `IllegalArgumentException` if `includeUnstableTimezone = true` when `includeClocks = false`, or if `zoneSupplier` is assigned while either `includeClocks` or `includeUnstableTimezone` is `false`. Calling `Linker.addWasiClocks()` with its default arguments avoids referencing `WasiTimezone`, allowing R8 to strip it when unused.
 
 ### `wasi:filesystem` Sandboxing and Symlink Behavior
 
