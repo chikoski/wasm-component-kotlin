@@ -67,7 +67,6 @@ class WitResultException(val error: Any?) : RuntimeException("WIT result error: 
  * leave the instance usable.
  *
  * Extends [IllegalStateException] so that callers written before this type existed keep working.
- * Thrown by the Chicory backend; the Wasmtime backend reports traps as [IllegalStateException].
  */
 open class ComponentTrapException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
@@ -77,9 +76,7 @@ open class ComponentTrapException(message: String, cause: Throwable? = null) : I
  *
  * Extends [ComponentTrapException] so callers catching traps still observe termination and cannot
  * reuse the instance, while distinguishing an intentional exit (including status `0`) from a trap.
- * Preserved by the Chicory backend and direct host calls; the Wasmtime native bridge currently
- * surfaces guest traps and host import failures as [IllegalStateException] (and WASI 0.3 async
- * exports target Chicory per ADR-0005 and ADR-0018).
+ * Preserved by the AOT backend and direct host calls.
  */
 open class ComponentExitException(
     val statusCode: Int,

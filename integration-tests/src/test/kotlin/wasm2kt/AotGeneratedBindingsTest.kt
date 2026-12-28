@@ -157,7 +157,12 @@ class AotGeneratedBindingsTest {
                         (optSomeVal as WitOption.Some).value == 123,
                     ).joinToString(",")
                     check(checkEven(84).getOrThrow() == 42u)
+                    check(checkEven(-7).getOrNull() == null && checkEven(-7).errorOrNull() == -7)
                     check(checkEven(-7).isErr && checkEven(84).isOk)
+                    check(checkEven(84).map { it * 2u }.getOrElse { 0u } == 84u)
+                    check(checkEven(-7).fold({ "ok" }, { "err:${'$'}it" }) == "err:-7")
+                    val thrown = runCatching { checkEven(-7).getOrThrow() }.exceptionOrNull()
+                    check(thrown is wasm2kt.runtime.WitResultException && thrown.error == -7)
                     val u64 = echoU64(ULong.MAX_VALUE) == ULong.MAX_VALUE
                     "scaled=${'$'}scaled,tag=${'$'}tag,count=${'$'}{afterPrio.count},prio=${'$'}{afterPrio.prio},even=${'$'}even,ping=${'$'}ping,opt=${'$'}opt,u64Max=${'$'}u64"
                 }
@@ -237,7 +242,17 @@ class AotGeneratedBindingsTest {
                     onLog = { log += if (runCatching { counter.close() }.isFailure) "drop-in-call:failed" else "drop-in-call:ok" }
                     counter.poke()
                     onLog = null
+                    check(!counter.isClosed && counter.value() == 6)
+                    counter.close()
+                    check(counter.isClosed)
                 }
+                lateinit var leaked: Counter
+                withSession(HostResComponent, imports) {
+                    leaked = Counter(7)
+                }
+                val afterSessionErr = runCatching { leaked.close() }.exceptionOrNull()
+                check(afterSessionErr is IllegalStateException && leaked.isClosed)
+                leaked.close()
                 return log.joinToString(",")
             }
             """,
@@ -288,9 +303,6 @@ class AotGeneratedBindingsTest {
 
     @Test
     fun `ADR-0014 mapped external library interfaces run seamlessly on Phase 2 AOT`(@TempDir tempDir: Path) {
-        val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-            ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-            ?: "wasm-tools"
         val libPkg = "com.example.aot.mappedlib"
         val appPkg = "com.example.aot.mappedapp"
         val sameNameWit = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wit")).toURI())
@@ -298,7 +310,7 @@ class AotGeneratedBindingsTest {
         val libSrc = tempDir.resolve("lib-src")
         val libClasses = tempDir.resolve("lib-classes")
         wasm2kt.cli.GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
+            listOf("--interfaces-only", "-o", libSrc.toString(), "--resources-output", libClasses.toString(), "-p", libPkg, sameNameWit.toString()),
         )
         val libPkgDir = libSrc.resolve(libPkg.replace('.', '/'))
         Files.writeString(

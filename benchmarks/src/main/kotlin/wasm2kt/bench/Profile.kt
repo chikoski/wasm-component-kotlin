@@ -1,8 +1,8 @@
 package wasm2kt.bench
 
 /**
- * Where a heavy call spends its time on Chicory AOT: samples the calling thread's stack and counts
- * samples inside the interpreter (functions that fell back) vs. compiled code vs. the component layer.
+ * Where a heavy call spends its time on the AOT backend: samples the calling thread's stack and
+ * counts samples inside compiled Wasm vs. runtime/ABI layer vs. other code.
  * Usage: `./gradlew -Pwasm2kt.bench :benchmarks:profile -Pwasm2kt.bench.filter=<regex|json|lcg|sort>`.
  */
 fun main(@Suppress("UNUSED_PARAMETER") args: Array<String>) {
@@ -10,30 +10,29 @@ fun main(@Suppress("UNUSED_PARAMETER") args: Array<String>) {
     val text = buildString { val r = kotlin.random.Random(3); repeat(2000) { append(if (r.nextInt(4) == 0) "running " else "walked ") } }
     val json = buildString { append('['); repeat(200) { i -> if (i > 0) append(','); append("""{"id":$i,"name":"item-$i","tags":["a","b"],"score":${i * 0.5},"ok":${i % 2 == 0}}""") }; append(']') }
     val bytes = kotlin.random.Random(11).nextBytes(65536)
-    val s = openHeavy("chicory-aot")
+    val s = bench.heavy_aot.openSession(bench.heavy_aot.HeavyAotComponent)
     val running = java.util.concurrent.atomic.AtomicBoolean(true)
     val worker = Thread {
         context(s) {
             while (running.get()) Blackhole.consume(
                 when (which) {
-                    "json" -> bench.heavy.jsonRoundtrip(json)
-                    "lcg" -> bench.heavy.lcgSum(1u, 1_000_000u)
-                    "sort" -> bench.heavy.sortBytes(bytes)
-                    else -> bench.heavy.regexCount("[a-z]+ing", text)
+                    "json" -> bench.heavy_aot.jsonRoundtrip(json)
+                    "lcg" -> bench.heavy_aot.lcgSum(1u, 1_000_000u)
+                    "sort" -> bench.heavy_aot.sortBytes(bytes)
+                    else -> bench.heavy_aot.regexCount("[a-z]+ing", text)
                 },
             )
         }
     }
     worker.start()
     Thread.sleep(3000) // warm up
-    val counts = linkedMapOf("interpreter" to 0, "compiled wasm" to 0, "component layer (ABI, JSON)" to 0, "other" to 0)
+    val counts = linkedMapOf("compiled wasm" to 0, "component layer (ABI)" to 0, "other" to 0)
     val top = HashMap<String, Int>()
     repeat(2000) {
         val st = worker.stackTrace
         val key = when {
-            st.any { it.className.contains("InterpreterMachine") } -> "interpreter"
-            st.firstOrNull()?.className?.contains("Machine") == true || st.take(3).any { it.className.contains("FuncGroup") || it.className.contains("Core0Machine") } -> "compiled wasm"
-            st.take(6).any { it.className.startsWith("wasm2kt.") || it.className.startsWith("kotlinx.serialization") } -> "component layer (ABI, JSON)"
+            st.take(3).any { it.className.contains(".Core0") } -> "compiled wasm"
+            st.take(6).any { it.className.startsWith("wasm2kt.") } -> "component layer (ABI)"
             else -> "other"
         }
         counts[key] = counts.getValue(key) + 1

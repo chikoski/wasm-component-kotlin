@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "fixture": "composed-str",
+  "description": "Multi-memory string transcoding across all 9 encoding pairs, lists, and invalid UTF-8/UTF-16 traps.",
+  "sessions": [
+    {
+      "name": "transcode-and-lists",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": [""] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["hello"] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["é ü ÿ"] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["日本語"] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["a🎌é日"] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": [{ "$gen": "repeat-str", "text": "x", "count": 3000 }] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-utf8-utf16", "args": [""] },
+        { "op": "invoke", "fn": "echo-utf8-utf16", "args": ["a🎌é日"] },
+        { "op": "invoke", "fn": "echo-utf8-utf16", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-utf8-compact", "args": [""] },
+        { "op": "invoke", "fn": "echo-utf8-compact", "args": ["é ü ÿ"] },
+        { "op": "invoke", "fn": "echo-utf8-compact", "args": [{ "$gen": "repeat-str", "text": "x", "count": 3000 }] },
+        { "op": "invoke", "fn": "echo-utf8-compact", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-utf16-utf8", "args": ["a🎌é日"] },
+        { "op": "invoke", "fn": "echo-utf16-utf8", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-utf16-utf16", "args": ["日本語"] },
+        { "op": "invoke", "fn": "echo-utf16-utf16", "args": [{ "$gen": "repeat-str", "text": "x", "count": 3000 }] },
+        { "op": "invoke", "fn": "echo-utf16-compact", "args": ["a🎌é日"] },
+        { "op": "invoke", "fn": "echo-utf16-compact", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-compact-utf8", "args": ["é ü ÿ"] },
+        { "op": "invoke", "fn": "echo-compact-utf8", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-compact-utf16", "args": ["a🎌é日"] },
+        { "op": "invoke", "fn": "echo-compact-utf16", "args": [{ "$gen": "repeat-str", "text": "éa日🎌", "count": 500 }] },
+        { "op": "invoke", "fn": "echo-compact-compact", "args": ["hello"] },
+        { "op": "invoke", "fn": "echo-compact-compact", "args": [{ "$gen": "repeat-str", "text": "x", "count": 3000 }] },
+        { "op": "invoke", "fn": "sum", "args": [{ "$gen": "u32-seq", "len": 500, "mul": 1, "add": 0 }] },
+        { "op": "invoke", "fn": "echo-list", "args": [{ "$gen": "u32-seq", "len": 500, "mul": 3, "add": 0 }] },
+        { "op": "invoke", "fn": "echo-list", "args": [[]] }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-utf8",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf8-via-utf8", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-utf16",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf8-via-utf16", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    },
+    {
+      "name": "bad-utf8-via-compact",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf8-via-compact", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-utf8",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf16-via-utf8", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-utf16",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf16-via-utf16", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    },
+    {
+      "name": "bad-utf16-via-compact",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "bad-utf16-via-compact", "args": [] },
+        { "op": "invoke", "fn": "echo-utf8-utf8", "args": ["x"] }
+      ]
+    }
+  ]
+}

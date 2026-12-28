@@ -4,8 +4,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.ast.WitResolve
-import wasm2kt.cli.GenerateCommand
 import wasm2kt.generator.WitToKotlinPoetConverter
+import wasm2kt.tooling.Decomposer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -14,16 +14,12 @@ import kotlin.test.assertTrue
 
 /** How WIT interfaces map to Kotlin packages, names and keys (ADR-0011). */
 class InterfaceNamingTest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val base = "com.example.naming"
 
     private fun resolve(tempDir: Path, wit: String): WitResolve {
         val witFile = tempDir.resolve("input.wit")
         Files.writeString(witFile, wit.trimIndent())
-        return WitResolve.parse(GenerateCommand.extractWitJsonViaWasmTools(wasmToolsBin, witFile))
+        return WitResolve.parse(Decomposer.parseWitFile(witFile))
     }
 
     /** Generates [wit] into `tempDir/out`, checks that it compiles, and returns the files by relative path. */

@@ -1,0 +1,569 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "abi-edge",
+  "sessions": [
+    {
+      "name": "char-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "A"
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "􏿿"
+        }
+      ]
+    },
+    {
+      "name": "char-surrogate-low",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "A",
+          "exclude_reason": "adr-0007-post-lift-trap-poison"
+        }
+      ]
+    },
+    {
+      "name": "char-surrogate-high",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "char-above-max",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "char-u32-max",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "result-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "result-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": null
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "result-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "err",
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "result-invalid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "result-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "option-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "option-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "option-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "option-invalid-2",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "option-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "option-invalid-255",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "option-from",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "string-utf8-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "hello"
+        },
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        },
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "string-invalid-utf8",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "string-oob-end",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "string-oob-start",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "string-len-limit",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "string-ptr-overflow",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "utf16-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "utf16-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "a"
+        },
+        {
+          "op": "invoke",
+          "fn": "utf16-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "\u0001\u0000"
+        }
+      ]
+    },
+    {
+      "name": "utf16-lone-surrogate",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "utf16-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "utf16-misaligned",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "utf16-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "utf16-oob",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "utf16-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "list-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        },
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "ok",
+          "poisoned": false,
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "list-misaligned",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "list-oob",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "list-len-overflow",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-at",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "retptr-valid",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-ret",
+          "kind": "ok",
+          "poisoned": false,
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "retptr-misaligned",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-ret",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "retptr-oob",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "string-ret",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "realloc-ok",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3
+        },
+        {
+          "op": "invoke",
+          "fn": "set-mode",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 0
+        }
+      ]
+    },
+    {
+      "name": "realloc-misaligned",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "set-mode",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "realloc-oob",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "set-mode",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "guest_trap",
+          "poisoned": false
+        }
+      ]
+    },
+    {
+      "name": "realloc-may-leave-and-poison",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "set-mode",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "guest_trap",
+          "poisoned": true
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "guest_trap",
+          "poisoned": true
+        }
+      ]
+    },
+    {
+      "name": "call-ping",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "call-ping",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null,
+          "host_events": [
+            "ping"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "host-arg-type-error",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "A"
+        }
+      ]
+    },
+    {
+      "name": "host-arg-int-range",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "char-from",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "A"
+        }
+      ]
+    },
+    {
+      "name": "host-arg-list-range",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 2
+        }
+      ]
+    },
+    {
+      "name": "host-arg-list-type",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "list-len",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        }
+      ]
+    }
+  ]
+}

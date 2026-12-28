@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "fixture": "composed-res",
+  "description": "Multi-component resource transfer from AotDifferentialTest.",
+  "sessions": [
+    {
+      "name": "transfer",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "g", "args": [] }
+      ]
+    }
+  ]
+}

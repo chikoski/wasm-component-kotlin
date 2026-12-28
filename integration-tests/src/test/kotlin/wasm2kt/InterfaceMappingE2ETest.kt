@@ -9,7 +9,7 @@ import wasm2kt.cli.GenerateCommand
 import wasm2kt.generator.InterfaceManifest
 import wasm2kt.generator.WitToKotlinPoetConverter
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
+import wasm2kt.tooling.Decomposer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -23,10 +23,6 @@ import kotlin.test.assertTrue
  * implementation compiled with the library is passed to `imports(...)` as is. Runs on both backends.
  */
 class InterfaceMappingE2ETest {
-    private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
-        ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools").takeIf { Files.isExecutable(it) }?.toString()
-        ?: "wasm-tools"
-
     private val libPkg = "com.example.hostlib"
     private val appPkg = "com.example.app"
 
@@ -65,6 +61,7 @@ class InterfaceMappingE2ETest {
 
         import java.nio.file.Path
         import wasm2kt.runtime.ComponentBackendFactory
+import wasm2kt.tooling.Decomposer
         import $libPkg.LibraryFsTypes
         import $libPkg.LibraryHttpTypes
         import $appPkg.exports.example.fs.types.ErrorCode as GuestFsErrorCode
@@ -84,9 +81,7 @@ class InterfaceMappingE2ETest {
             return "${'$'}run;${'$'}http;${'$'}fs;tally=${'$'}tally"
         }
 
-        fun runWasmtime(wasm: Path): String = withSession(wasm, imports) { exercise() }
-
-        fun runChicory(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
+        fun runAot(component: ComponentBackendFactory): String = withSession(component, imports) { exercise() }
     """.trimIndent()
 
     private val expected =
@@ -107,7 +102,7 @@ class InterfaceMappingE2ETest {
         val src = tempDir.resolve("lib-src")
         val classes = tempDir.resolve("lib-classes")
         GenerateCommand().parse(
-            listOf("--wasm-tools-path", wasmToolsBin, "--interfaces-only", "-o", src.toString(), "--resources-output", classes.toString(), "-p", libPkg, sameNameWit.toString()),
+            listOf("--interfaces-only", "-o", src.toString(), "--resources-output", classes.toString(), "-p", libPkg, sameNameWit.toString()),
         )
         val libDir = src.resolve(libPkg.replace('.', '/'))
         assertTrue(Files.exists(libDir.resolve("example/http/types/Types.kt")))
@@ -122,7 +117,7 @@ class InterfaceMappingE2ETest {
 
     private fun buildApp(tempDir: Path, library: Path, extraArgs: List<String>): ClassLoader {
         val src = tempDir.resolve("app-src")
-        GenerateCommand().parse(listOf("--wasm-tools-path", wasmToolsBin, "-o", src.toString(), "-p", appPkg) + extraArgs + sameNameWit.toString())
+        GenerateCommand().parse(listOf("-o", src.toString(), "-p", appPkg) + extraArgs + sameNameWit.toString())
         val appDir = src.resolve(appPkg.replace('.', '/'))
         assertFalse(Files.exists(appDir.resolve("example")), "mapped interfaces must not be generated again")
         assertTrue(Files.exists(appDir.resolve("exports/example/http/types/Types.kt")), "exports are always generated")
@@ -133,9 +128,6 @@ class InterfaceMappingE2ETest {
         kotlinc(generatedSources(src), classes, listOf(library))
         return java.net.URLClassLoader(arrayOf(classes.toUri().toURL(), library.toUri().toURL()), javaClass.classLoader)
     }
-
-    private fun chicoryComponent() =
-        ChicoryComponent.fromDirectory(Paths.get("runtime-chicory/src/test/resources/components/same-name").toAbsolutePath())
 
     @Test
     fun `the library manifest lists the generated interfaces`(@TempDir tempDir: Path) {
@@ -148,15 +140,16 @@ class InterfaceMappingE2ETest {
     }
 
     @Test
-    fun `a library's host implementations run on Wasmtime`(@TempDir tempDir: Path) {
+    fun `a library's host implementations run on AOT`(@TempDir tempDir: Path) {
         val library = buildLibrary(tempDir)
         val loader = buildApp(tempDir, library, listOf("--library", library.toString()))
-        val wasm = Paths.get(requireNotNull(javaClass.getResource("/fixtures/same-name.wasm")).toURI())
-        assertEquals(expected, loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runWasmtime", Path::class.java).invoke(null, wasm))
+        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java)
+            .invoke(null, AotTestComponents.factory("same-name"))
+        assertEquals(expected, result)
     }
 
     @Test
-    fun `explicit mappings run on Chicory`(@TempDir tempDir: Path) {
+    fun `explicit mappings run on AOT`(@TempDir tempDir: Path) {
         val library = buildLibrary(tempDir)
         val loader = buildApp(
             tempDir,
@@ -166,8 +159,8 @@ class InterfaceMappingE2ETest {
                 "--with", "example:fs/types@0.1.0=$libPkg.example.fs.types",
             ),
         )
-        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runChicory", ComponentBackendFactory::class.java)
-            .invoke(null, chicoryComponent())
+        val result = loader.loadClass("$appPkg.HarnessKt").getDeclaredMethod("runAot", ComponentBackendFactory::class.java)
+            .invoke(null, AotTestComponents.factory("same-name"))
         assertEquals(expected, result)
     }
 
@@ -176,7 +169,7 @@ class InterfaceMappingE2ETest {
     private fun resolve(tempDir: Path, wit: String): WitResolve {
         val witFile = tempDir.resolve("input-${wit.hashCode()}.wit")
         Files.writeString(witFile, wit.trimIndent())
-        return WitResolve.parse(GenerateCommand.extractWitJsonViaWasmTools(wasmToolsBin, witFile))
+        return WitResolve.parse(Decomposer.parseWitFile(witFile))
     }
 
     /** `b` uses a type of `a`, and has an alias that names the generation's own `WitResult`. */

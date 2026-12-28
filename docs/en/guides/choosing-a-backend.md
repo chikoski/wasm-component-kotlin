@@ -2,6 +2,9 @@
 
 > [日本語](../../guides/choosing-a-backend.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 `wasm2kt` supports the pure-JVM `AOT` and `CHICORY` backends as well as Wasmtime's generic and typed bridges under the same generated world DSL. The Gradle plugin defaults to `AOT`, and you can switch to `CHICORY` via opt-out configuration.
 Choose the backend that fits your target runtime, build-time tool requirements, and component characteristics.
 

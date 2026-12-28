@@ -453,6 +453,15 @@ class CanonicalRuntimeTest {
             Lowerer(cxCompact, wasm2kt.runtime.WitReader(nonLatinBuf)).lowerFlat(WitType.Str, LongArray(2), 0)
         }
 
+        // LATIN1_UTF16 path accepts UTF16_TAG even when content fits in Latin-1 (PR #772 over-encoded UTF-16).
+        mem.writeByte(100, 'A'.code.toByte())
+        mem.writeByte(101, 0)
+        mem.writeByte(102, 'B'.code.toByte())
+        mem.writeByte(103, 0)
+        val lifted = wasm2kt.runtime.WitWriter()
+        Lifter(cxCompact, lifted).liftFlat(WitType.Str, Lifter.FlatReader(longArrayOf(100L, (2 or DirectCanonicalAbi.UTF16_TAG).toLong())))
+        assertEquals("AB", wasm2kt.runtime.WitReader(lifted.toByteArray()).string())
+
         // Zero-sized element lists enforce element count limits on both DirectCanonicalAbi and Lowerer/Lifter.
         val over = (CanonicalAbi.MAX_LIST_BYTE_LENGTH + 1).toInt()
         assertEquals(0, DirectCanonicalAbi.checkLowerListLength(0, 0))

@@ -1,6 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-// Chicory-independent Canonical ABI layer shared by runtime-chicory and runtime-aot.
+// Pure-JVM Canonical ABI layer used by runtime-aot.
 // Kept at JVM 17 and checked against Android API 26.
 plugins {
     id("org.jetbrains.kotlin.jvm")

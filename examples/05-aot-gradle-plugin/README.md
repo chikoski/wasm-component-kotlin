@@ -2,7 +2,7 @@
 
 > [日本語](README.ja.md)
 
-Uses the `io.github.wasm2kt` Gradle plugin to decompose a `.wasm` component and compile it to static JVM bytecode at build time, running on pure JVM (default `AOT` backend) without native libraries (JNI / FFM). Also supports opting out via `backend.set(Wasm2KtBackend.CHICORY)`.
+Uses the `io.github.wasm2kt` Gradle plugin to decompose a `.wasm` component and compile it to static JVM bytecode at build time, running on pure JVM with the `AOT` backend without native libraries (JNI / FFM).
 
 ---
 

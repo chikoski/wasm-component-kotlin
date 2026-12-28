@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import wasm2kt.cli.GenerateCommand
 import wasm2kt.runtime.ComponentBackendFactory
-import wasm2kt.runtime.chicory.ChicoryComponent
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -22,8 +21,8 @@ import kotlin.test.assertTrue
 /**
  * End-to-end test (#98, #188): a component importing WASI 0.3 interfaces (`random`, `clocks`,
  * `environment`, `stdin`, `stdout`, `exit`, `filesystem`) has bindings generated against
- * `:runtime-wasi` via its classpath [wasm2kt.generator.InterfaceManifest] and runs on both
- * Chicory and the AOT backend with `Linker.addWasi03` / `wasi03Imports`.
+ * `:runtime-wasi` via its classpath [wasm2kt.generator.InterfaceManifest] and runs on the AOT
+ * backend with `Linker.addWasi03` / `wasi03Imports`.
  */
 class Wasi03E2ETest {
     private val wasmToolsBin: String = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
@@ -316,13 +315,13 @@ class Wasi03E2ETest {
             arrayOf(aotCompiled.toUri().toURL(), aotClasses.toUri().toURL(), aotResources.toUri().toURL()),
             javaClass.classLoader,
         )
-        val objectName = wasm2kt.tooling.ComponentCodegen.componentObjectName(componentName)
+        val objectName = wasm2kt.tooling.aot.AotComponentCodegen.componentObjectName(componentName)
         val factory = loader.loadClass("$pkg.$objectName").getField("INSTANCE").get(null) as ComponentBackendFactory
         return factory to loader
     }
 
     @Test
-    fun `WASI 0_3 component runs end-to-end on Chicory using runtime-wasi`(@TempDir tempDir: Path) {
+    fun `WASI 0_3 component runs end-to-end on AOT using runtime-wasi`(@TempDir tempDir: Path) {
         val watFile = tempDir.resolve("wasi-app.wat")
         val wasmFile = tempDir.resolve("wasi-app.wasm")
         val decomposedDir = tempDir.resolve("decomposed")
@@ -392,7 +391,6 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI app bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-app", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
@@ -400,25 +398,20 @@ class Wasi03E2ETest {
                 val runMethod = harnessClass.getDeclaredMethod("runChecksOnChicory", ComponentBackendFactory::class.java, String::class.java)
                 val exitMethod = harnessClass.getDeclaredMethod("runExitOnChicory", ComponentBackendFactory::class.java, Int::class.javaPrimitiveType)
 
-                for ((label, factory, stdinText) in listOf(
-                    Triple("Chicory", backendFactory, "hello wasi"),
-                    Triple("AOT", aotFactory, "hello aot"),
-                )) {
-                    val stdout = runMethod.invoke(null, factory, stdinText) as String
-                    assertEquals("$stdinText!", stdout, "Unexpected stdout on $label")
+                val stdout = runMethod.invoke(null, aotFactory, "hello aot") as String
+                assertEquals("hello aot!", stdout, "Unexpected stdout on AOT")
 
-                    val thrown = assertFailsWith<java.lang.reflect.InvocationTargetException> {
-                        exitMethod.invoke(null, factory, 42)
-                    }.cause
-                    assertTrue(thrown is WasiExitException, "Expected WasiExitException on $label, got $thrown")
-                    assertEquals(42, thrown.statusCode)
-                }
+                val thrown = assertFailsWith<java.lang.reflect.InvocationTargetException> {
+                    exitMethod.invoke(null, aotFactory, 42)
+                }.cause
+                assertTrue(thrown is WasiExitException, "Expected WasiExitException on AOT, got $thrown")
+                assertEquals(42, thrown.statusCode)
             }
         }
     }
 
     @Test
-    fun `WASI 0_3 filesystem mounts work end-to-end on Chicory and enforce sandboxing`(@TempDir tempDir: Path) {
+    fun `WASI 0_3 filesystem mounts work end-to-end on AOT and enforce sandboxing`(@TempDir tempDir: Path) {
         val fsComponentWat = """
             (component
               (import "wasi:filesystem/types@0.3.0" (instance ${'$'}fs-types
@@ -446,9 +439,18 @@ class Wasi03E2ETest {
                 (type ${'$'}borrow-desc (borrow ${'$'}desc))
                 (type ${'$'}own-desc (own ${'$'}desc))
                 (type ${'$'}byte-stream (stream u8))
+                (type ${'$'}desc-type-def (variant
+                  (case "block-device") (case "character-device") (case "directory") (case "fifo")
+                  (case "symbolic-link") (case "regular-file") (case "socket") (case "other" ${'$'}opt-str)
+                ))
+                (export "descriptor-type" (type ${'$'}descriptor-type (eq ${'$'}desc-type-def)))
+                (type ${'$'}dir-entry-def (record (field "type" ${'$'}descriptor-type) (field "name" string)))
+                (export "directory-entry" (type ${'$'}directory-entry (eq ${'$'}dir-entry-def)))
+                (type ${'$'}dir-stream (stream ${'$'}directory-entry))
                 (type ${'$'}io-res (result (error ${'$'}error-code)))
                 (type ${'$'}io-future (future ${'$'}io-res))
                 (type ${'$'}read-tuple (tuple ${'$'}byte-stream ${'$'}io-future))
+                (type ${'$'}dir-tuple (tuple ${'$'}dir-stream ${'$'}io-future))
                 (type ${'$'}open-res (result ${'$'}own-desc (error ${'$'}error-code)))
                 (export "[method]descriptor.open-at" (func async
                   (param "self" ${'$'}borrow-desc)
@@ -461,6 +463,9 @@ class Wasi03E2ETest {
                   (param "self" ${'$'}borrow-desc)
                   (param "offset" u64)
                   (result ${'$'}read-tuple)))
+                (export "[method]descriptor.read-directory" (func
+                  (param "self" ${'$'}borrow-desc)
+                  (result ${'$'}dir-tuple)))
                 (export "[method]descriptor.write-via-stream" (func
                   (param "self" ${'$'}borrow-desc)
                   (param "data" ${'$'}byte-stream)
@@ -468,6 +473,7 @@ class Wasi03E2ETest {
                   (result ${'$'}io-future)))
               ))
               (alias export ${'$'}fs-types "descriptor" (type ${'$'}desc-t))
+              (alias export ${'$'}fs-types "directory-entry" (type ${'$'}dir-entry-t))
               (alias export ${'$'}fs-types "error-code" (type ${'$'}fs-err))
               (import "wasi:filesystem/preopens@0.3.0" (instance ${'$'}preopens
                 (alias outer 1 ${'$'}desc-t (type ${'$'}desc-in))
@@ -478,6 +484,7 @@ class Wasi03E2ETest {
                 (export "get-directories" (func (result ${'$'}dir-list)))
               ))
               (type ${'$'}fs-byte-stream (stream u8))
+              (type ${'$'}fs-dir-stream (stream ${'$'}dir-entry-t))
               (type ${'$'}fs-io-res (result (error ${'$'}fs-err)))
               (type ${'$'}fs-io-future (future ${'$'}fs-io-res))
 
@@ -499,6 +506,7 @@ class Wasi03E2ETest {
                 (import "" "get-directories" (func ${'$'}get-directories (param i32)))
                 (import "" "open-at" (func ${'$'}open-at (param i32 i32) (result i32)))
                 (import "" "read-via-stream" (func ${'$'}read-via-stream (param i32 i64 i32)))
+                (import "" "read-directory" (func ${'$'}read-directory (param i32 i32)))
                 (import "" "write-via-stream" (func ${'$'}write-via-stream (param i32 i32 i64) (result i32)))
                 (import "" "drop-descriptor" (func ${'$'}drop-descriptor (param i32)))
                 (import "" "task.return.u32" (func ${'$'}return-u32 (param i32)))
@@ -506,6 +514,7 @@ class Wasi03E2ETest {
                 (import "" "stream.read" (func ${'$'}stream.read (param i32 i32 i32) (result i32)))
                 (import "" "stream.write" (func ${'$'}stream.write (param i32 i32 i32) (result i32)))
                 (import "" "stream.drop-readable" (func ${'$'}stream.drop-readable (param i32)))
+                (import "" "dir-stream.drop-readable" (func ${'$'}dir-stream.drop-readable (param i32)))
                 (import "" "stream.drop-writable" (func ${'$'}stream.drop-writable (param i32)))
                 (import "" "future.read" (func ${'$'}future.read (param i32 i32) (result i32)))
                 (import "" "future.drop-readable" (func ${'$'}future.drop-readable (param i32)))
@@ -621,6 +630,26 @@ class Wasi03E2ETest {
                   (call ${'$'}await-future (local.get ${'$'}fut) (i32.const 1248))
                   (if (i32.ne (i32.load8_u (i32.const 1248)) (i32.const 1)) (then (unreachable)))
                   (if (i32.ne (i32.load8_u (i32.const 1252)) (i32.const 2)) (then (unreachable)))
+
+                  ;; 3c. dropping read-via-stream before reading must complete its future with ok without deadlock (#316)
+                  (call ${'$'}read-via-stream (local.get ${'$'}in_fd) (i64.const 0) (i32.const 1088))
+                  (call ${'$'}stream.drop-readable (i32.load (i32.const 1088)))
+                  (call ${'$'}await-future (i32.load (i32.const 1092)) (i32.const 1152))
+                  (if (i32.load8_u (i32.const 1152)) (then (unreachable)))
+
+                  ;; 3d. dropping read-directory before reading must complete its future with ok without deadlock (#316)
+                  (call ${'$'}read-directory (local.get ${'$'}root_dir) (i32.const 1088))
+                  (call ${'$'}dir-stream.drop-readable (i32.load (i32.const 1088)))
+                  (call ${'$'}await-future (i32.load (i32.const 1092)) (i32.const 1152))
+                  (if (i32.load8_u (i32.const 1152)) (then (unreachable)))
+
+                  ;; 3e. dropping read-directory on a file before reading completes its future with err(not-directory=23)
+                  (call ${'$'}read-directory (local.get ${'$'}in_fd) (i32.const 1088))
+                  (call ${'$'}dir-stream.drop-readable (i32.load (i32.const 1088)))
+                  (call ${'$'}await-future (i32.load (i32.const 1092)) (i32.const 1152))
+                  (if (i32.ne (i32.load8_u (i32.const 1152)) (i32.const 1)) (then (unreachable)))
+                  (if (i32.ne (i32.load8_u (i32.const 1156)) (i32.const 23)) (then (unreachable)))
+
                   (call ${'$'}drop-descriptor (local.get ${'$'}in_fd))
 
                   ;; append "!" to read content
@@ -667,6 +696,7 @@ class Wasi03E2ETest {
               (canon lower (func ${'$'}preopens "get-directories") (memory (core memory ${'$'}mem "mem")) (realloc (core func ${'$'}mem "realloc")) (core func ${'$'}get-directories))
               (canon lower (func ${'$'}fs-types "[method]descriptor.open-at") async (memory (core memory ${'$'}mem "mem")) (realloc (core func ${'$'}mem "realloc")) (core func ${'$'}open-at))
               (canon lower (func ${'$'}fs-types "[method]descriptor.read-via-stream") (memory (core memory ${'$'}mem "mem")) (core func ${'$'}read-via-stream))
+              (canon lower (func ${'$'}fs-types "[method]descriptor.read-directory") (memory (core memory ${'$'}mem "mem")) (core func ${'$'}read-directory))
               (canon lower (func ${'$'}fs-types "[method]descriptor.write-via-stream") (core func ${'$'}write-via-stream))
               (canon resource.drop ${'$'}desc-t (core func ${'$'}drop-descriptor))
               (canon task.return (result u32) (core func ${'$'}return-u32))
@@ -674,6 +704,7 @@ class Wasi03E2ETest {
               (canon stream.read ${'$'}fs-byte-stream async (memory (core memory ${'$'}mem "mem")) (core func ${'$'}stream.read))
               (canon stream.write ${'$'}fs-byte-stream async (memory (core memory ${'$'}mem "mem")) (core func ${'$'}stream.write))
               (canon stream.drop-readable ${'$'}fs-byte-stream (core func ${'$'}stream.drop-readable))
+              (canon stream.drop-readable ${'$'}fs-dir-stream (core func ${'$'}dir-stream.drop-readable))
               (canon stream.drop-writable ${'$'}fs-byte-stream (core func ${'$'}stream.drop-writable))
               (canon future.read ${'$'}fs-io-future async (memory (core memory ${'$'}mem "mem")) (realloc (core func ${'$'}mem "realloc")) (core func ${'$'}future.read))
               (canon future.drop-readable ${'$'}fs-io-future (core func ${'$'}future.drop-readable))
@@ -688,6 +719,7 @@ class Wasi03E2ETest {
                 (export "get-directories" (func ${'$'}get-directories))
                 (export "open-at" (func ${'$'}open-at))
                 (export "read-via-stream" (func ${'$'}read-via-stream))
+                (export "read-directory" (func ${'$'}read-directory))
                 (export "write-via-stream" (func ${'$'}write-via-stream))
                 (export "drop-descriptor" (func ${'$'}drop-descriptor))
                 (export "task.return.u32" (func ${'$'}return-u32))
@@ -695,6 +727,7 @@ class Wasi03E2ETest {
                 (export "stream.read" (func ${'$'}stream.read))
                 (export "stream.write" (func ${'$'}stream.write))
                 (export "stream.drop-readable" (func ${'$'}stream.drop-readable))
+                (export "dir-stream.drop-readable" (func ${'$'}dir-stream.drop-readable))
                 (export "stream.drop-writable" (func ${'$'}stream.drop-writable))
                 (export "future.read" (func ${'$'}future.read))
                 (export "future.drop-readable" (func ${'$'}future.drop-readable))
@@ -771,16 +804,11 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI fs bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-fs", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
                 val harnessClass = loader.loadClass("$pkg.FsHarnessKt")
                 val runMethod = harnessClass.getDeclaredMethod("runFsOnChicory", ComponentBackendFactory::class.java, Path::class.java)
-
-                val writtenLen = runMethod.invoke(null, backendFactory, workDir) as Int
-                assertEquals("hello fs!".length, writtenLen)
-                assertEquals("hello fs!", Files.readString(workDir.resolve("output.txt")))
 
                 Files.writeString(workDir.resolve("input.txt"), "hello aot fs")
                 val aotWrittenLen = runMethod.invoke(null, aotFactory, workDir) as Int
@@ -795,10 +823,10 @@ class Wasi03E2ETest {
         val wasmFile = Paths.get("fixtures/wasi-03.wasm")
         assertTrue(Files.isRegularFile(wasmFile), "fixtures/wasi-03.wasm must exist")
 
-        val committedDecomposed = Paths.get("runtime-chicory/src/test/resources/components/wasi-03")
+        val committedDecomposed = Paths.get("fixtures/decomposed/wasi-03")
         assertTrue(
             Files.isRegularFile(committedDecomposed.resolve("plan.json")),
-            "runtime-chicory/src/test/resources/components/wasi-03/plan.json must be committed (run decomposer/regenerate-fixtures.sh)",
+            "fixtures/decomposed/wasi-03/plan.json must be committed (run decomposer/regenerate-fixtures.sh)",
         )
 
         val decomposedDir = tempDir.resolve("decomposed")
@@ -975,14 +1003,13 @@ class Wasi03E2ETest {
         )
         assertEquals(org.jetbrains.kotlin.cli.common.ExitCode.OK, exitCode, "Generated WASI fixture bindings + harness must compile")
 
-        val backendFactory = ChicoryComponent.fromDirectory(decomposedDir)
         val (aotFactory, aotLoader) = compileAotFactory(tempDir, decomposedDir, "wasi-fixture", pkg)
         aotLoader.use {
             java.net.URLClassLoader(arrayOf(classesOut.toUri().toURL()), javaClass.classLoader).use { loader ->
                 val harnessClass = loader.loadClass("$pkg.FixtureHarnessKt")
                 val runMethod = harnessClass.getDeclaredMethod("exerciseFixture", ComponentBackendFactory::class.java, Path::class.java)
 
-                for ((label, factory) in listOf("Chicory" to backendFactory, "AOT" to aotFactory)) {
+                for ((label, factory) in listOf("AOT" to aotFactory)) {
                     Files.deleteIfExists(workDir.resolve("output.txt"))
                     val result = runMethod.invoke(null, factory, workDir)
 

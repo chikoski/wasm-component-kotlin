@@ -1,19 +1,28 @@
-# Core Wasm 2.0 conformance test skip list.
+# Core Wasm 3.0 conformance test skip list.
 # Format:
+#   <dir>/                 skip all .wast files under this directory
 #   <file.wast>            skip all commands in this file
 #   <file.wast>:<line>     skip only the command on this line
+#
+# Remove entries as each WebAssembly 3.0 feature is implemented; line-level entries fail
+# immediately when they start passing, and unmatched directory/file/line entries fail the
+# staleness check in CoreWasmConformanceTest.
 
-# Pre-multi-memory assertions contradicted by ADR-0013 and ADR-0023 multi-memory support.
-binary.wast:146   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:166   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:185   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:204   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:243   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:262   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:280   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-binary.wast:298   # ADR-0013 / ADR-0023: multi-memory uses LEB128 memidx for memory.grow and memory.size
-imports.wast:488  # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
-imports.wast:492  # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
-imports.wast:496  # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
-memory.wast:10    # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
-memory.wast:11    # ADR-0013 / ADR-0023: multi-memory allows multiple memories per module
+# Memory64 / Table64 (#342): 64-bit linear memory and table addressing
+memory64/                   # #342: memory64 and table64 not yet implemented
+
+# Garbage Collection (#344): wasm-gc types, recursive type groups, and subtyping
+gc/                         # #344: wasm-gc not yet implemented
+exceptions/cast.wast        # #344: ref.test / ref.cast / subtyping not yet implemented
+exceptions/tag.wast:30      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:40      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:49      # #344: recursive type groups (rec) not yet implemented
+exceptions/tag.wast:67      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:76      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:84      # #344: subtyping (sub) not yet implemented
+exceptions/tag.wast:93      # #344: subtyping (sub) not yet implemented
+ref_null.wast               # #344: GC abstract heap types (any/eq/i31/struct/array/none/noextern/nofunc) not yet implemented
+type-canon.wast             # #344: recursive type canonicalization not yet implemented
+type-equivalence.wast       # #344: recursive type equivalence not yet implemented
+type-rec.wast               # #344: recursive type groups not yet implemented
+bulk-memory/table_init.wast:2272  # #344: GC array / arrayref type definition (0x5e)

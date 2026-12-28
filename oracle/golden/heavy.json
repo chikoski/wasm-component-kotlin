@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "heavy",
+  "sessions": [
+    {
+      "name": "compute",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "lcg-sum",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "42119212875"
+        },
+        {
+          "op": "invoke",
+          "fn": "regex-count",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": 2
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "json-roundtrip",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "result": "ok",
+            "value": "[{\"id\":1,\"ok\":true}]"
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "sort-bytes",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            0,
+            1,
+            2,
+            5,
+            9
+          ]
+        }
+      ]
+    }
+  ]
+}

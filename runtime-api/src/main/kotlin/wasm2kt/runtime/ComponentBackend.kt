@@ -18,8 +18,8 @@ import kotlin.coroutines.CoroutineContext
 /**
  * A live, instantiated component that generated bindings can call into.
  *
- * Values cross this boundary in the binary format of [WitWriter] / [WitReader] (ADR-0015), the same
- * format the Wasmtime bridges use. Function names follow ADR-0011: the fully qualified name
+ * Values cross this boundary in the binary format of [WitWriter] / [WitReader] (ADR-0015).
+ * Function names follow ADR-0011: the fully qualified name
  * (`wasi:http/types@0.2.0#[method]fields.get`), the name of a world-level export, or a shorter name
  * when it is unambiguous.
  *
@@ -52,7 +52,7 @@ interface ComponentBackend : AutoCloseable {
 
     // Streams and futures (#16, ADR-0018, ADR-0019). In the binary format they are `u32` handles: the
     // host's readable end of one the component returned, or one the host created with [newStream] /
-    // [newFuture] to pass to the component. Only the Chicory backend implements them.
+    // [newFuture] to pass to the component. Implemented by the AOT async backend.
 
     /**
      * Reads up to [maxCount] values from the readable end [handle] of a `stream` the component

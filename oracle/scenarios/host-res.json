@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "fixture": "host-res",
+  "description": "Host-defined resource lifecycle traces and 120,000-byte merge-new response.",
+  "sessions": [
+    {
+      "name": "lifecycle",
+      "host_mock": { "kind": "host-res-store" },
+      "steps": [
+        { "op": "invoke", "fn": "make-and-measure", "args": [[1, 2], [3]] },
+        { "op": "invoke", "fn": "keep", "args": [[9, 9, 9]] },
+        { "op": "invoke", "fn": "measure", "args": [2] },
+        { "op": "invoke", "fn": "consume", "args": [2] },
+        { "op": "invoke", "fn": "merge-new", "args": [[1], [2, 3]] },
+        { "op": "invoke", "fn": "lookup", "args": ["x"] },
+        { "op": "invoke", "fn": "lookup", "args": ["none"] },
+        { "op": "invoke", "fn": "ticket-id", "args": [7] },
+        { "op": "invoke", "fn": "[constructor]counter", "args": [4] },
+        { "op": "invoke", "fn": "[method]counter.poke", "args": [1] },
+        { "op": "invoke", "fn": "[method]counter.value", "args": [1] },
+        { "op": "drop-resource", "handle": 1 }
+      ]
+    },
+    {
+      "name": "large-merge-new",
+      "host_mock": { "kind": "host-res-store" },
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "merge-new",
+          "args": [
+            { "$gen": "byte-seq", "len": 60000, "mul": 31, "add": 1 },
+            { "$gen": "byte-seq", "len": 60000, "mul": 31, "add": 2 }
+          ]
+        }
+      ]
+    }
+  ]
+}

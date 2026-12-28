@@ -1,0 +1,284 @@
+{
+  "version": 6,
+  "modules": [
+    {
+      "index": 0,
+      "file": "core0.wasm",
+      "imports": []
+    }
+  ],
+  "initializers": [
+    {
+      "op": "instantiate",
+      "instance": 0,
+      "module": 0,
+      "args": []
+    },
+    {
+      "op": "extract-memory",
+      "index": 0,
+      "export": {
+        "instance": 0,
+        "name": "memory"
+      }
+    },
+    {
+      "op": "extract-realloc",
+      "index": 0,
+      "def": {
+        "instance": 0,
+        "name": "cabi_realloc",
+        "kind": "export"
+      }
+    },
+    {
+      "op": "extract-post-return",
+      "index": 0,
+      "def": {
+        "instance": 0,
+        "name": "cabi_post_decompose",
+        "kind": "export"
+      }
+    },
+    {
+      "op": "extract-post-return",
+      "index": 1,
+      "def": {
+        "instance": 0,
+        "name": "cabi_post_parse-wit-dir",
+        "kind": "export"
+      }
+    }
+  ],
+  "trampolines": [],
+  "options": [
+    {
+      "index": 0,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": 0,
+      "realloc": 0,
+      "postReturn": 0,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    },
+    {
+      "index": 1,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": 0,
+      "realloc": 0,
+      "postReturn": 1,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    },
+    {
+      "index": 2,
+      "instance": 0,
+      "stringEncoding": "utf8",
+      "memory": 0,
+      "realloc": 0,
+      "postReturn": 1,
+      "async": false,
+      "callback": null,
+      "cancellable": false
+    }
+  ],
+  "imports": [],
+  "resourceTables": [],
+  "streamTables": [],
+  "futureTables": [],
+  "errorContextTables": [],
+  "exports": [
+    {
+      "instance": null,
+      "name": "decompose",
+      "func": {
+        "instance": 0,
+        "name": "decompose",
+        "kind": "export"
+      },
+      "options": 0,
+      "type": {
+        "params": [
+          {
+            "name": "component",
+            "type": {
+              "k": "list",
+              "element": {
+                "k": "u8"
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "result",
+            "ok": {
+              "k": "record",
+              "fields": [
+                {
+                  "name": "plan-json",
+                  "type": {
+                    "k": "string"
+                  }
+                },
+                {
+                  "name": "wit-json",
+                  "type": {
+                    "k": "option",
+                    "type": {
+                      "k": "string"
+                    }
+                  }
+                },
+                {
+                  "name": "wit-error",
+                  "type": {
+                    "k": "option",
+                    "type": {
+                      "k": "string"
+                    }
+                  }
+                },
+                {
+                  "name": "modules",
+                  "type": {
+                    "k": "list",
+                    "element": {
+                      "k": "record",
+                      "fields": [
+                        {
+                          "name": "name",
+                          "type": {
+                            "k": "string"
+                          }
+                        },
+                        {
+                          "name": "bytes",
+                          "type": {
+                            "k": "list",
+                            "element": {
+                              "k": "u8"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "err": {
+              "k": "string"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "parse-wit-dir",
+      "func": {
+        "instance": 0,
+        "name": "parse-wit-dir",
+        "kind": "export"
+      },
+      "options": 1,
+      "type": {
+        "params": [
+          {
+            "name": "files",
+            "type": {
+              "k": "list",
+              "element": {
+                "k": "record",
+                "fields": [
+                  {
+                    "name": "path",
+                    "type": {
+                      "k": "string"
+                    }
+                  },
+                  {
+                    "name": "contents",
+                    "type": {
+                      "k": "list",
+                      "element": {
+                        "k": "u8"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "result",
+            "ok": {
+              "k": "string"
+            },
+            "err": {
+              "k": "string"
+            }
+          }
+        ],
+        "async": false
+      }
+    },
+    {
+      "instance": null,
+      "name": "parse-wit-file",
+      "func": {
+        "instance": 0,
+        "name": "parse-wit-file",
+        "kind": "export"
+      },
+      "options": 2,
+      "type": {
+        "params": [
+          {
+            "name": "file",
+            "type": {
+              "k": "record",
+              "fields": [
+                {
+                  "name": "path",
+                  "type": {
+                    "k": "string"
+                  }
+                },
+                {
+                  "name": "contents",
+                  "type": {
+                    "k": "list",
+                    "element": {
+                      "k": "u8"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "results": [
+          {
+            "k": "result",
+            "ok": {
+              "k": "string"
+            },
+            "err": {
+              "k": "string"
+            }
+          }
+        ],
+        "async": false
+      }
+    }
+  ]
+}

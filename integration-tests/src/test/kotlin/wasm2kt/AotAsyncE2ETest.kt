@@ -366,7 +366,7 @@ class AotAsyncE2ETest {
     }
 
     @Test
-    fun `sync-only component forwarding stream and future through sync host imports runs on Chicory and AOT`(@TempDir tempDir: Path) {
+    fun `sync-only component forwarding stream and future through sync host imports runs on AOT`(@TempDir tempDir: Path) {
         val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
             ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools")
                 .takeIf { Files.isExecutable(it) }?.toString()
@@ -412,25 +412,23 @@ class AotAsyncE2ETest {
         val parseLog = proc.inputStream.bufferedReader().readText()
         assertEquals(0, proc.waitFor(), "wasm-tools parse failed:\n$parseLog")
 
-        // Verify Decomposer, PlanCheck, BuildPlan, and ComponentPlan all classify it as async.
+        // Verify Decomposer, PlanCheck, and BuildPlan all classify it as async.
         val decomposed = tempDir.resolve("decomposed")
         wasm2kt.tooling.Decomposer.decompose(wasmFile, decomposed)
         assertEquals(emptyList(), wasm2kt.tooling.PlanCheck.unsupportedFeatures(decomposed))
         assertTrue(wasm2kt.tooling.PlanCheck.usesAsync(decomposed))
         assertTrue(wasm2kt.tooling.aot.BuildPlan.fromDirectory(decomposed).usesAsync)
-        assertTrue(wasm2kt.runtime.chicory.ComponentPlan.parse(Files.readString(decomposed.resolve("plan.json"))).usesAsync)
 
-        // Build and run on both AOT and Chicory backends using generated World DSL bindings.
-        for (backend in listOf(wasm2kt.tooling.BuildBackend.AOT, wasm2kt.tooling.BuildBackend.CHICORY)) {
-            val tag = backend.name.lowercase()
+        // Build and run on the AOT backend using generated World DSL bindings.
+        run {
+            val tag = "aot"
             val pkg = "com.example.syncforward.$tag"
             val workDir = tempDir.resolve("build-$tag")
-            val output = wasm2kt.tooling.ComponentBuild.run(
+            val output = AotComponentBuild.run(
                 component = wasmFile,
                 componentName = "sync-forward",
                 packageName = pkg,
                 workDir = workDir,
-                backend = backend,
             )
             val harnessPath = tempDir.resolve("Harness_$tag.kt")
             Files.writeString(
@@ -494,7 +492,7 @@ class AotAsyncE2ETest {
     }
 
     @Test
-    fun `stream and future of map run on Chicory and AOT`(@TempDir tempDir: Path) {
+    fun `stream and future of map run on AOT`(@TempDir tempDir: Path) {
         val wasmToolsBin = System.getenv("WASM_TOOLS_BIN")?.takeIf { it.isNotBlank() }
             ?: Paths.get(System.getProperty("user.home"), ".cargo", "bin", "wasm-tools")
                 .takeIf { Files.isExecutable(it) }?.toString()
@@ -541,15 +539,14 @@ class AotAsyncE2ETest {
         val parseLog = proc.inputStream.bufferedReader().readText()
         assertEquals(0, proc.waitFor(), "wasm-tools parse failed:\n$parseLog")
 
-        for (backend in listOf(wasm2kt.tooling.BuildBackend.AOT, wasm2kt.tooling.BuildBackend.CHICORY)) {
-            val tag = backend.name.lowercase()
+        run {
+            val tag = "aot"
             val pkg = "com.example.mapasync.$tag"
-            val output = wasm2kt.tooling.ComponentBuild.run(
+            val output = AotComponentBuild.run(
                 component = wasmFile,
                 componentName = "map-async",
                 packageName = pkg,
                 workDir = tempDir.resolve("build-$tag"),
-                backend = backend,
             )
             val harnessPath = tempDir.resolve("Harness_mapasync_$tag.kt")
             Files.writeString(

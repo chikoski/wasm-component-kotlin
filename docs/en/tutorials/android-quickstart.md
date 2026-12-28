@@ -2,6 +2,9 @@
 
 > [日本語](../../tutorials/android-quickstart.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 This guide walks through using the `io.github.wasm2kt` Gradle plugin to compile a `.wasm` component into JVM bytecode at build time and call it from an Android app.
 Because execution uses the pure-JVM default `AOT` backend, no JNI or native libraries are required. For components that use unsupported Core Wasm features, you can switch to the `Chicory` runtime with `Wasm2KtBackend.CHICORY`.
 

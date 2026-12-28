@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "fixture": "same-name",
+  "description": "Interfaces with the same short name (ADR-0011): qualified, unversioned, and ambiguous short-name rejection.",
+  "sessions": [
+    {
+      "name": "qualified-and-ambiguous",
+      "host_mock": { "kind": "same-name-host" },
+      "steps": [
+        { "op": "invoke", "fn": "run", "args": [7] },
+        { "op": "invoke", "fn": "example:http/types@0.1.0#describe", "args": [{ "code": 3 }] },
+        { "op": "invoke", "fn": "example:http/types#describe", "args": [{ "code": 4 }] },
+        { "op": "invoke", "fn": "example:fs/types@0.1.0#describe", "args": [{ "case": "missing", "value": "x" }] },
+        { "op": "invoke", "fn": "example:fs/types#describe", "args": [{ "case": "denied" }] },
+        { "op": "invoke", "fn": "example:http/types@0.1.0#[constructor]tally", "args": [5] },
+        { "op": "invoke", "fn": "example:http/types@0.1.0#[method]tally.get", "args": [1] },
+        { "op": "invoke", "fn": "example:http/types@0.1.0#[method]tally.get", "args": [1] },
+        { "op": "drop-resource", "handle": 1 },
+        { "op": "resolve", "fn": "types#describe" },
+        { "op": "resolve", "fn": "describe" }
+      ]
+    }
+  ]
+}

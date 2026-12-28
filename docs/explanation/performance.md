@@ -909,11 +909,58 @@ Host JVM では、`rust-stack64k` に対する `wasm-opt` の適用で `uppercas
 
 ---
 
-## 17. 再計測の手順
+## 17. Fixed-Width SIMD128 の R8 サイズ影響と Host JVM 計測
+
+`#352` と `#353` で導入した Fixed-Width SIMD128 全 236 命令について、Android リリースビルド時の R8 縮小結果と Host JVM でのスカラー版との実行時間比較を計測しました。本設計では [ADR-0029](../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md) に従い、`v128` 値を 2 本の 64 ビット整数 `lo` と `hi` で表現しています。複雑なレーン演算は `:runtime-aot` のトップレベル静的メソッド群へ分離し、未使用命令を R8 がツリーシェイクできる構成としました。
+
+### 17.1 R8 縮小後の DEX サイズへの影響
+
+Android SDK 35、`minSdk 26`、AGP `9.5.3`、Kotlin `2.5.0`、`isMinifyEnabled = true` の条件で `samples/android :app:assembleRelease` をビルドし、生成 APK と R8 マッピングを検査しました。SIMD128 命令を使用しない通常コンポーネントで構成された `samples/android` では、APK サイズが `69,757 B`、非圧縮 DEX 合計が `93,932 B` で、`classes.dex` が `67,320 B`、`classes2.dex` が `26,612 B` でした。R8 マッピング内に `WasmSimdMemOps`、`WasmSimdIntOps`、`WasmSimdFloatOps`、`WasmSimdShuffleOps`、`V128Result`、および `V128Global` のクラスとメソッドは 1 件も残っていません。SIMD128 を使わないアプリへの DEX サイズ増加は `0 B` です。
+
+一方、すべての SIMD128 ランタイム補助クラスが縮小なしで残る上限を把握するため、`d8 --release --min-api 26` で 6 クラス一式を直接変換してサイズを計測しました。
+
+| 計測対象 | 生 `.class` 合計 | 非圧縮 DEX サイズ | DEX クラス数 | DEX メソッド ID 数 |
+| :--- | ---: | ---: | ---: | ---: |
+| 非 SIMD アプリでの残存分 | — | 0 B | 0 件 | 0 件 |
+| SIMD ランタイム全 6 クラス一式 | 50,281 B | 30,728 B | 6 件 | 218 件 |
+
+全 6 クラスの生 `.class` 内訳は `WasmSimdIntOps` が `23,040 B`、`WasmSimdMemOps` が `12,828 B`、`WasmSimdFloatOps` が `9,846 B`、`WasmSimdShuffleOps` が `1,477 B`、および `V128Result` と `V128Global` が合計 `3,090 B` です。実際のアプリでは各クラス内の未使用静的メソッドも R8 が個別に除去するため、SIMD128 を使用するコンポーネントにおけるランタイム補助クラスの増分は、使用命令数に応じて `0 B` から `30,728 B` 以下の範囲に収まります。
+
+### 17.2 Host JVM におけるスカラー版と SIMD128 版の実行時間比較
+
+Apple Silicon macOS 上の OpenJDK `21.0.13.0.2` で `./gradlew -Pwasm2kt.bench :benchmarks:benchSimd` を実行しました。2 秒のウォームアップ後に 0.7 秒の計測を 5 回行い、中央値を比較しています。すべてのカーネルでスカラー版と SIMD128 版の出力がビット単位で一致することを事前検証しました。
+
+| カーネルと処理対象 | 実装方式 | 中央値 | 最小値 | 最大値 |
+| :--- | :--- | ---: | ---: | ---: |
+| `xor-32k` 32 KiB バイト排他的論理和 | スカラー `i8` | 5.78 µs | 5.75 µs | 5.79 µs |
+| `xor-32k` 32 KiB バイト排他的論理和 | スカラー `i64` | 10.59 µs | 10.53 µs | 10.91 µs |
+| `xor-32k` 32 KiB バイト排他的論理和 | SIMD128 `v128.xor` | 13.28 µs | 13.22 µs | 13.30 µs |
+| `i8-add-32k` 32 KiB バイト加算 | スカラー `i8` | 5.94 µs | 5.92 µs | 5.96 µs |
+| `i8-add-32k` 32 KiB バイト加算 | SIMD128 `i8x16.add` | 13.64 µs | 13.57 µs | 13.70 µs |
+| `i16-dot-16k` 16,384 要素符号付き内積 | スカラー `i16` | 15.95 µs | 15.92 µs | 16.03 µs |
+| `i16-dot-16k` 16,384 要素符号付き内積 | SIMD128 `i32x4.dot_i16x8_s` | 12.00 µs | 11.97 µs | 12.04 µs |
+| `f32-add-8k` 8,192 要素単精度浮動小数点加算 | スカラー `f32` | 12.37 µs | 12.35 µs | 12.48 µs |
+| `f32-add-8k` 8,192 要素単精度浮動小数点加算 | SIMD128 `f32x4.add` | 16.14 µs | 16.09 µs | 16.25 µs |
+
+結果には命令の種類とメモリアクセス経路の特性が表れています。`i16-dot-16k` では、スカラー版で 16 ビット要素ごとに発生していた境界検査と読み込みを、16 バイト単位の `v128.load` へ 8 要素分まとめて集約できたため、SIMD128 版が `15.95 µs` から `12.00 µs` へ短縮しました。
+
+一方、`xor-32k` と `i8-add-32k` ではスカラー `i8` 版のほうが速い結果になりました。これは 2 つの要因によるものです。
+
+* HotSpot C2 の自動ベクトル化
+* `LinearMemory` のバイト単位組立コスト
+
+スカラー `i8` 版は `ByteArray` への単純な 1 バイト連続アクセスであるため、HotSpot C2 が ARM64 の NEON 命令へ自動ベクトル化できます。これに対し `LinearMemory` の 64 ビット読み込みと書き込みは Android API 26 互換のためバイト単位のシフト演算で実装されています。そのためスカラー `i64` 版の `10.59 µs` や SIMD128 版の `13.28 µs` ではこの組立コストが支配的になります。また `f32-add-8k` では 2 本の `long` からの 32 ビット抽出と `Float.intBitsToFloat`・`Float.floatToIntBits` による変換が加わるため、スカラー `f32` 版の `12.37 µs` に対して SIMD128 版は `16.14 µs` でした。
+
+以上より、現行の 2-`long` 表現による SIMD128 実装の主目的は、Rust や C/C++ で `+simd128` を有効にしてビルドされた既存コンポーネントを JVM 17 と Android API 26 上で仕様どおりに動作させる互換性の確保にあります。ハードウェア SIMD 命令への直接変換による一律の高速化を目的としたものではありません。なお、Android ART 実機およびエミュレーター上での SIMD128 カーネル実行時間比較は本ステップでは未計測です。端末環境での再計測は今後の課題として残しています。
+
+---
+
+## 18. 再計測の手順
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # 定常状態（JVM）。-Pwasm2kt.bench.filter=<正規表現> で絞り込み可
 ./gradlew -Pwasm2kt.bench :benchmarks:benchOverhead  # オーバーヘッド比較用 Rust バリアント計測（JVM）
+./gradlew -Pwasm2kt.bench :benchmarks:benchSimd      # スカラー版と SIMD128 版の比較計測（JVM）
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped     # 型付きブリッジの計測（cargo でビルド）
 ./gradlew -Pwasm2kt.bench :benchmarks:coldStart      # 初回インスタンス化（JVM）
 ./gradlew -Pwasm2kt.bench :benchmarks:benchAsync     # 非同期と WASI 0.3 の定常状態（JVM）

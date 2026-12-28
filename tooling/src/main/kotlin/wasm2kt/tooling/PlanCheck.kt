@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.runtime.canonical.PlanAsyncRules
+import wasm2kt.tooling.ir.CoreWasmFeatureScanner
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -74,6 +75,13 @@ object PlanCheck {
         intrinsics.distinct().forEach { problems += "component intrinsic not supported by this backend: $it" }
         return problems.distinct()
     }
+
+    /**
+     * Scans decomposed `core*.wasm` binaries for Core Wasm vector feature flags and returns a
+     * deterministic properties text for `Wasm2KtCheckTask` / `Wasm2KtVerifyAndroidApiTask` (ADR-0028).
+     */
+    fun scanCoreFeaturesProperties(decomposedDir: Path): String =
+        CoreWasmFeatureScanner.scanDecomposedDir(decomposedDir).toPropertiesText()
 
     /** Returns whether the decomposed component in [decomposedDir] uses the async ABI. */
     fun usesAsync(decomposedDir: Path): Boolean =

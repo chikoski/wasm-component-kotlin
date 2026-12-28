@@ -110,6 +110,20 @@ class DirectCanonicalAbiTest {
             sample,
             DirectCanonicalAbi.liftString(mem, 160, sample.length or DirectCanonicalAbi.UTF16_TAG, StringEncoding.LATIN1_UTF16),
         )
+        // latin1+utf16 tagged as UTF-16 even when content fits in Latin-1 (PR #772 over-encoded UTF-16 case)
+        val overEncodedAb = DirectCanonicalAbi.encodeUtf16Le("AB")
+        mem.writeBytes(192, overEncodedAb)
+        assertEquals(
+            "AB",
+            DirectCanonicalAbi.liftString(mem, 192, 2 or DirectCanonicalAbi.UTF16_TAG, StringEncoding.LATIN1_UTF16),
+        )
+        // UTF16_TAG bit on non-compact UTF8/UTF16 encodings must trap as length overflow
+        assertThrows<ComponentTrapException> {
+            DirectCanonicalAbi.liftString(mem, 0, 1 or DirectCanonicalAbi.UTF16_TAG, StringEncoding.UTF8)
+        }
+        assertThrows<ComponentTrapException> {
+            DirectCanonicalAbi.liftString(mem, 64, 1 or DirectCanonicalAbi.UTF16_TAG, StringEncoding.UTF16)
+        }
 
         val loneHigh = "\uD800"
         assertThrows<IllegalArgumentException> { DirectCanonicalAbi.encodeUtf8(loneHigh) }

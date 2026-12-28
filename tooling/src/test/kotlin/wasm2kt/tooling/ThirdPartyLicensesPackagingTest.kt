@@ -6,8 +6,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Verifies that third-party license notices for the bundled wasm decomposer binary are
- * packaged under `wasm2kt/tooling/` alongside `wasm2kt-decompose.wasm`.
+ * Verifies that third-party license notices for the self-hosted decomposer component are
+ * packaged under `wasm2kt/tooling/` alongside the compiled classes and `.data` resources.
  */
 class ThirdPartyLicensesPackagingTest {
     @Test
@@ -23,10 +23,14 @@ class ThirdPartyLicensesPackagingTest {
         assertTrue(text.contains("wasmtime-environ"), "Expected wasmtime-environ in $resourcePath")
         assertTrue(text.contains("wit-component"), "Expected wit-component in $resourcePath")
         assertTrue(text.contains("wit-parser"), "Expected wit-parser in $resourcePath")
+        assertTrue(text.contains("wit-bindgen"), "Expected wit-bindgen in $resourcePath")
+        assertTrue(text.contains("wat "), "Expected wat in $resourcePath")
+        assertTrue(text.contains("wast "), "Expected wast in $resourcePath")
         assertTrue(text.contains("unicode-ident"), "Expected unicode-ident in $resourcePath")
         assertTrue(text.contains("Rust Standard Library"), "Expected Rust Standard Library section in $resourcePath")
         assertTrue(text.contains("compiler-builtins"), "Expected compiler-builtins section in $resourcePath")
-        assertTrue(text.contains("wasi-libc"), "Expected wasi-libc section in $resourcePath")
+        assertFalse(text.contains("wasi-libc"), "$resourcePath must not list removed wasi-libc")
+        assertFalse(text.contains("wasm32-wasip1"), "$resourcePath must not reference removed wasm32-wasip1 target")
         assertFalse(text.contains("/Users/"), "$resourcePath must not contain machine-local absolute paths")
     }
 }

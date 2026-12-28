@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "fixture": "arithmetic",
+  "description": "Basic s32 arithmetic exports from AotPhase2DifferentialTest.",
+  "sessions": [
+    {
+      "name": "basic",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "add", "args": [-2147483648, 1] },
+        { "op": "invoke", "fn": "sub", "args": [10, -5] },
+        { "op": "invoke", "fn": "mul", "args": [7, -8] },
+        { "op": "invoke", "fn": "div", "args": [100, -4] }
+      ]
+    }
+  ]
+}

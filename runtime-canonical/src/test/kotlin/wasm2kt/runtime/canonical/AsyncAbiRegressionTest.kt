@@ -247,25 +247,34 @@ class AsyncAbiRegressionTest {
         )
         val abi = AsyncAbi(host)
         val entered = CompletableDeferred<Unit>()
-        var sawTaskCancelledOnWait = false
+        val waitCode = CompletableDeferred<Int>()
+        val guestDone = CompletableDeferred<Unit>()
         val exportType = FuncType(emptyList(), emptyList(), async = true)
         val impType = FuncType(emptyList(), emptyList(), async = true)
         val spec = AsyncExportSpec("wait-cancel", exportType, 0) {
-            val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
-            // Start a pending async import so hostWork > 0 and waitable-set.wait actually suspends instead of deadlocking.
-            val started = abi.callHostAsync(0, impType, 0, LongArray(0))
-            val subtaskIdx = (started[0] ushr 4).toInt()
-            abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(subtaskIdx.toLong(), wset.toLong()))
-            entered.complete(Unit)
-            // Trampoline spec has cancellable = false, relying on AsyncCanonOptions.cancellable = true
-            val code = abi.invokeTrampoline(
-                AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0, cancellable = false),
-                null,
-                longArrayOf(wset.toLong(), 128L),
-            )!![0].toInt()
-            sawTaskCancelledOnWait = code == EventCode.TASK_CANCELLED
-            abi.invokeTrampoline(AsyncTrampolineSpec("task-cancel", instance = 0), null, LongArray(0))
-            LongArray(0)
+            try {
+                val wset = abi.invokeTrampoline(AsyncTrampolineSpec("waitable-set-new", instance = 0), null, LongArray(0))!![0].toInt()
+                // Start a pending async import so hostWork > 0 and waitable-set.wait actually suspends instead of deadlocking.
+                val started = abi.callHostAsync(0, impType, 0, LongArray(0))
+                val subtaskIdx = (started[0] ushr 4).toInt()
+                abi.invokeTrampoline(AsyncTrampolineSpec("waitable-join", instance = 0), null, longArrayOf(subtaskIdx.toLong(), wset.toLong()))
+                entered.complete(Unit)
+                // Trampoline spec has cancellable = false, relying on AsyncCanonOptions.cancellable = true
+                val code = abi.invokeTrampoline(
+                    AsyncTrampolineSpec("waitable-set-wait", instance = 0, options = 0, cancellable = false),
+                    null,
+                    longArrayOf(wset.toLong(), 128L),
+                )!![0].toInt()
+                waitCode.complete(code)
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-cancel", instance = 0), null, LongArray(0))
+                guestDone.complete(Unit)
+                LongArray(0)
+            } catch (t: Throwable) {
+                entered.completeExceptionally(t)
+                waitCode.completeExceptionally(t)
+                guestDone.completeExceptionally(t)
+                throw t
+            }
         }
         val job = launch {
             val ignored = runCatching { abi.invokeSuspending(spec, WitReader(ByteArray(0))) }
@@ -273,12 +282,21 @@ class AsyncAbiRegressionTest {
         }
         withTimeout(5_000) {
             entered.await()
-            while (abi.state(0).handles.values().isEmpty()) yield()
         }
+        // Wait for the current SessionLoop step to finish so the guest thread is suspended in waitable-set.wait.
+        abi.onSession { }
         job.cancel()
         withTimeout(5_000) { job.join() }
+        // Drain the queued cancellation runnable (requestCancellation + drain) before releasing the host import.
+        abi.onSession { }
         gate.complete(Unit)
-        assertTrue(sawTaskCancelledOnWait, "waitable-set.wait with options.cancellable=true must deliver TASK_CANCELLED")
+        assertTrue(waitCode.isCompleted, "waitable-set.wait with options.cancellable=true must resume on cancellation")
+        assertEquals(
+            EventCode.TASK_CANCELLED,
+            withTimeout(5_000) { waitCode.await() },
+            "waitable-set.wait with options.cancellable=true must deliver TASK_CANCELLED",
+        )
+        withTimeout(5_000) { guestDone.await() }
         abi.close()
 
         // Also test waitable-set-poll with cancellable from options on a fresh instance
@@ -1223,28 +1241,22 @@ class AsyncAbiRegressionTest {
                 string("k"); int(77)
                 int(42) // host resource handle id
             }.toByteArray()
+            val srcStarted = CompletableDeferred<Unit>()
+            val releaseSrc = CompletableDeferred<Unit>()
             val src = abi.onSession {
-                abi.newHostStream(flow { emit(WitStreamChunk(1, wireItem)) })
+                abi.newHostStream(
+                    flow {
+                        srcStarted.complete(Unit)
+                        releaseSrc.await()
+                        emit(WitStreamChunk(1, wireItem))
+                    },
+                )
             }
             val (outHandle, wrEnd) = abi.onSession {
                 val pair = abi.invokeTrampoline(AsyncTrampolineSpec("stream-new", table = 0), null, LongArray(0))!![0]
                 val rdEnd = (pair and 0xFFFF_FFFFL).toInt()
                 val wr = (pair ushr 32).toInt()
                 abi.liftEndToHost(0, rdEnd, stream = true) to wr
-            }
-            // Start host reader before guest writes so stream-write transfers directly into HostWritableBuffer.
-            val readJob = launch {
-                val r = assertNotNull(abi.hostReadSuspending(outHandle, 4, stream = true))
-                assertEquals(1, r.length()) // 1 stream element
-                assertEquals(1, r.length()) // map length = 1
-                assertEquals("k", r.string())
-                assertEquals(77, r.int())
-                assertEquals(42, r.int())
-                assertEquals(0, r.remaining)
-                assertNull(abi.hostReadSuspending(outHandle, 4, stream = true))
-            }
-            while (!abi.hasActiveHostRead(outHandle)) {
-                yield()
             }
             val relaySpec = AsyncExportSpec("relay-rec", FuncType(emptyList(), emptyList(), async = true), 0) {
                 val hIn = abi.lowerEndFromHost(0, src, stream = true)
@@ -1260,9 +1272,197 @@ class AsyncAbiRegressionTest {
                 abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = emptyList()), null, LongArray(0))
                 LongArray(0)
             }
-            abi.invokeSuspending(relaySpec, WitReader(ByteArray(0)))
-            readJob.join()
+            var relayJob: kotlinx.coroutines.Job? = null
+            var readJob: kotlinx.coroutines.Job? = null
+            try {
+                // Start relaySpec first so src's HostWriter keeps hostWork > 0 while the host parks on hostReadSuspending,
+                // ensuring stream-write transfers directly into HostWritableBuffer without triggering deadlock detection.
+                relayJob = launch {
+                    abi.invokeSuspending(relaySpec, WitReader(ByteArray(0)))
+                }
+                withTimeout(5_000) { srcStarted.await() }
+                readJob = launch {
+                    val r = assertNotNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+                    assertEquals(1, r.length()) // 1 stream element
+                    assertEquals(1, r.length()) // map length = 1
+                    assertEquals("k", r.string())
+                    assertEquals(77, r.int())
+                    assertEquals(42, r.int())
+                    assertEquals(0, r.remaining)
+                    assertNull(abi.hostReadSuspending(outHandle, 4, stream = true))
+                }
+                withTimeout(5_000) {
+                    while (!abi.hasActiveHostRead(outHandle)) {
+                        yield()
+                    }
+                }
+                releaseSrc.complete(Unit)
+                withTimeout(5_000) {
+                    relayJob.join()
+                    readJob.join()
+                }
+            } finally {
+                relayJob?.cancel()
+                readJob?.cancel()
+                releaseSrc.complete(Unit)
+                abi.close()
+            }
+        }
+    }
+
+    @Test
+    fun `unresolved task whose last thread exits does not trap and releases exclusive lock (#315)`() = runBlocking {
+        // 1. Callback-mode async task exiting with CALLBACK_EXIT before task.return stays unresolved without trapping,
+        //    releases exclusiveThread, and lets subsequent calls proceed cleanly.
+        run {
+            val host = FakeHost()
+            val abi = AsyncAbi(host)
+            val inst = abi.state(0)
+            var resolvedValue: Int? = null
+            val childTask = abi.onSession {
+                abi.canonLift(
+                    inst = inst,
+                    ftAsync = true,
+                    optsAsync = true,
+                    callee = { longArrayOf(0L) }, // CALLBACK_EXIT without calling task.return
+                    callback = { error("callback must not run after CALLBACK_EXIT") },
+                    postReturn = null,
+                    checkReturn = { _, _ -> true },
+                    onStart = { LongArray(0) },
+                    onResolve = { flat -> resolvedValue = flat?.firstOrNull()?.toInt() },
+                )
+            }
+            assertEquals(Task.State.STARTED, childTask.state)
+            assertNull(resolvedValue)
+            assertNull(inst.exclusiveThread)
+            assertNull(childTask.implicitThread?.index)
+
+            val okSpec = AsyncExportSpec("ok", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                abi.invokeTrampoline(AsyncTrampolineSpec("task-return", instance = 0, options = 0, results = listOf(WitType.S32)), null, longArrayOf(42L))
+                LongArray(0)
+            }
+            assertEquals(42, abi.invokeSuspending(okSpec, WitReader(ByteArray(0))).int())
+            assertEquals(42, abi.invokeSuspending(okSpec, WitReader(ByteArray(0))).int())
             abi.close()
+        }
+
+        // 2. Stackful async task spawning a secondary thread where both exit without resolving does not trap.
+        run {
+            var spawnedRan = false
+            var spawnedTid = -1
+            var implicitTid = -1
+            val table = object : AsyncTable {
+                override fun newThreadStart(index: Int, closure: Long): () -> Unit = {
+                    spawnedRan = true
+                }
+            }
+            val fakeHost = FakeHost()
+            val host = object : AsyncBackendHost by fakeHost {
+                override fun table(tableIndex: Int): AsyncTable = table
+            }
+            val abi = AsyncAbi(host)
+            val inst = abi.state(0)
+            val threadNewSpec = AsyncTrampolineSpec("thread-new-indirect", instance = 0, table = 0)
+            val stackfulTask = abi.onSession {
+                abi.canonLift(
+                    inst = inst,
+                    ftAsync = true,
+                    optsAsync = true,
+                    callee = {
+                        implicitTid = currentThread().index!!
+                        spawnedTid = abi.invokeTrampoline(threadNewSpec, null, longArrayOf(0L, 0L))!![0].toInt()
+                        abi.invokeTrampoline(AsyncTrampolineSpec("thread-resume-later", instance = 0), null, longArrayOf(spawnedTid.toLong()))
+                        LongArray(0)
+                    },
+                    callback = null,
+                    postReturn = null,
+                    checkReturn = { _, _ -> true },
+                    onStart = { LongArray(0) },
+                    onResolve = { error("unresolved task must not resolve") },
+                )
+            }
+            abi.onSession {
+                while (abi.store.tick()) {
+                    // drain spawned thread to exit
+                }
+            }
+            assertTrue(spawnedRan)
+            assertEquals(Task.State.STARTED, stackfulTask.state)
+            assertNull(inst.exclusiveThread)
+            assertNull(stackfulTask.implicitThread?.index)
+            assertNull(inst.threads.getOrNull(implicitTid))
+            assertNull(inst.threads.getOrNull(spawnedTid))
+            abi.close()
+        }
+
+        // 3. Host awaiting an async export whose last thread exits without resolving deadlocks instead of trapping on exit.
+        run {
+            val host = FakeHost()
+            val abi = AsyncAbi(host)
+            val exitSpec = AsyncExportSpec("exit", FuncType(emptyList(), listOf(WitType.S32), async = true), 0) {
+                LongArray(0) // stackful exit without task.return
+            }
+            val err = assertThrows<ComponentTrapException> {
+                abi.invokeSuspending(exitSpec, WitReader(ByteArray(0)))
+            }
+            assertTrue(err.message.orEmpty().contains("deadlock detected"), "expected deadlock trap, got: ${err.message}")
+            abi.close()
+        }
+
+        // 4. Guest-to-guest subtask whose callee exits without resolving:
+        //    - non-waiting caller (async-start-call) returns cleanly and subsequent calls succeed
+        //    - synchronous caller (sync-start-call) traps with "cannot block a synchronous task before returning"
+        run {
+            val baseHost = FakeHost()
+            val coreInst = object : AsyncCoreInstance {
+                override fun callRef(funcIndex: Int, args: LongArray): LongArray = when (funcIndex) {
+                    1 -> LongArray(0) // adapter start
+                    2 -> LongArray(0) // adapter return
+                    3 -> longArrayOf(0L) // callee CALLBACK_EXIT without task.return
+                    else -> error("unexpected callRef $funcIndex")
+                }
+            }
+            val host = object : AsyncBackendHost by baseHost {
+                override fun callback(callbackIndex: Int): (LongArray) -> LongArray = { error("callback must not run") }
+                override fun canonOptions(optionsIndex: Int): AsyncCanonOptions = AsyncCanonOptions(
+                    stringEncoding = StringEncoding.UTF8,
+                    memoryIndex = 0,
+                    memory = { baseHost.mem },
+                    realloc = { align, size -> baseHost.reallocFn(align, size) },
+                    postReturn = null,
+                    callback = null,
+                    async = optionsIndex == 0,
+                    instance = if (optionsIndex == 0) 1 else 0,
+                    cancellable = false,
+                )
+            }
+            val abiWithCb = AsyncAbi(host)
+            val prepareSpec = AsyncTrampolineSpec("prepare-call", instance = 0)
+            val asyncStartSpec = AsyncTrampolineSpec("async-start-call", instance = 0, callback = 0)
+            val syncStartSpec = AsyncTrampolineSpec("sync-start-call", instance = 0, callback = 0)
+
+            val noWaitSpec = AsyncExportSpec("no-wait", FuncType(emptyList(), listOf(WitType.S32), async = false), 1) {
+                abiWithCb.invokeTrampoline(prepareSpec, coreInst, longArrayOf(1L, 2L, 0L, 1L, 0L, 1L, 0L, 0L))
+                val started = abiWithCb.invokeTrampoline(asyncStartSpec, coreInst, longArrayOf(3L, 0L, 0L, 1L))!![0].toInt()
+                assertEquals(Subtask.State.STARTED, started and 0xF)
+                longArrayOf(42L)
+            }
+            assertEquals(42, abiWithCb.invokeSuspending(noWaitSpec, WitReader(ByteArray(0))).int())
+            assertEquals(42, abiWithCb.invokeSuspending(noWaitSpec, WitReader(ByteArray(0))).int())
+
+            val syncWaitSpec = AsyncExportSpec("sync-wait", FuncType(emptyList(), listOf(WitType.S32), async = false), 1) {
+                abiWithCb.invokeTrampoline(prepareSpec, coreInst, longArrayOf(1L, 2L, 0L, 1L, 0L, 1L, 0L, 0L))
+                abiWithCb.invokeTrampoline(syncStartSpec, coreInst, longArrayOf(3L, 0L, 0L, 0L))
+                LongArray(0)
+            }
+            val err = assertThrows<ComponentTrapException> {
+                abiWithCb.invokeSuspending(syncWaitSpec, WitReader(ByteArray(0)))
+            }
+            assertTrue(
+                err.message.orEmpty().contains("cannot block a synchronous task before returning"),
+                "expected sync-block trap, got: ${err.message}",
+            )
+            abiWithCb.close()
         }
     }
 }

@@ -1,0 +1,47 @@
+package wasm2kt:decomposer@0.1.0;
+
+/// Self-hosted component decomposer and in-memory WIT parser for `wasm2kt`.
+///
+/// Compiled to `wasm32-unknown-unknown` with zero imports so it runs purely
+/// inside the JVM via `wasm2kt`'s own AOT backend without WASI or temporary files.
+world decomposer {
+    record core-module {
+        name: string,
+        bytes: list<u8>,
+    }
+
+    record decomposed {
+        plan-json: string,
+        wit-json: option<string>,
+        wit-error: option<string>,
+        modules: list<core-module>,
+    }
+
+    /// An in-memory file entry passed to `parse-wit-file` or `parse-wit-dir`.
+    ///
+    /// `path` must be a relative path using `/` separators (no leading `/`,
+    /// no `..`, no `\`, no NUL, no trailing `/`). Because this component performs
+    /// no filesystem I/O, host callers must resolve or reject symlinks before
+    /// constructing these entries (matching `wit-parser`'s `Resolve::push_dir`:
+    /// ignore top-level directory symlinks, follow `deps/` directory symlinks
+    /// non-recursively, and follow file symlinks whose extension matches).
+    record wit-file {
+        path: string,
+        /// Raw bytes of the file. Invalid UTF-8 is rejected for `.wit` and `.wat`
+        /// files; binary `.wasm`-encoded WIT packages are accepted.
+        contents: list<u8>,
+    }
+
+    /// Decomposes a WebAssembly component binary into `plan.json`, core modules,
+    /// and `wit.json` (or `wit-error` when the component's WIT cannot be decoded).
+    export decompose: func(component: list<u8>) -> result<decomposed, string>;
+
+    /// Parses a single in-memory WIT file (`.wit`, `.wasm`, or `.wat`) into
+    /// `wit.json` matching `wasm-tools component wit --json`.
+    export parse-wit-file: func(file: wit-file) -> result<string, string>;
+
+    /// Parses an in-memory WIT directory (following `Resolve::push_dir` rules,
+    /// including non-recursive `deps/` handling) into `wit.json` matching
+    /// `wasm-tools component wit --json`.
+    export parse-wit-dir: func(files: list<wit-file>) -> result<string, string>;
+}

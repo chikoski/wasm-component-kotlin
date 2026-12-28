@@ -2,6 +2,9 @@
 
 > [English](../en/tutorials/jvm-quickstart.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 このガイドでは、Gradle プラグイン `io.github.wasm2kt` を使って、Kotlin/JVM プロジェクトで `.wasm` コンポーネントをビルド時にコンパイルして実行する手順を説明します。
 既定の純 JVM バックエンドである `AOT` で動くため、ネイティブライブラリや `--enable-native-access`、Rust ツールチェーン、`wasm-tools` は不要です。未対応の Core Wasm 機能を含む場合は、`backend.set(Wasm2KtBackend.CHICORY)` を指定して `CHICORY` バックエンドへ切り替えられます。
 

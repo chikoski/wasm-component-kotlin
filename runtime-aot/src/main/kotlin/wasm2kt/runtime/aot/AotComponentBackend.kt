@@ -151,7 +151,7 @@ class AotComponentBackend(
     private val asyncCanonOptionsCache = HashMap<Int, AsyncCanonOptions>()
     private val asyncTablesCache = HashMap<Int, AsyncTable>()
 
-    internal val async: AsyncAbi? = if (usesAsync) AsyncAbi(AotAsyncHost()) else null
+    val async: AsyncAbi? = if (usesAsync) AsyncAbi(AotAsyncHost()) else null
 
     private var exports: Array<AotExportDesc> = emptyArray()
     private val resolved = ArrayList<AotExportDesc>()
@@ -529,6 +529,7 @@ class AotComponentBackend(
                     if (args[i] == 0L) null
                     else error("CoreModuleInstance cannot receive non-null reference argument for signature '$sig'")
                 }
+                'N', 'Z' -> error("CoreModuleInstance cannot marshal exnref arguments across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported parameter signature code '${paramCodes[i]}' in '$sig'")
             }
         }
@@ -545,6 +546,7 @@ class AotComponentBackend(
                 'F' -> java.lang.Float.floatToRawIntBits(rawResults[i] as Float).toLong()
                 'D' -> java.lang.Double.doubleToRawLongBits(rawResults[i] as Double)
                 'R', 'E' -> if (rawResults[i] == null) 0L else error("CoreModuleInstance cannot return non-null references")
+                'N', 'Z' -> error("CoreModuleInstance cannot marshal exnref results across LongArray boundary for signature '$sig'")
                 else -> error("Unsupported result signature code '${resultCodes[i]}' in '$sig'")
             }
         }

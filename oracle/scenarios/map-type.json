@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "fixture": "map-type",
+  "description": "map<K, V> roundtrips, key types, nested maps, and duplicate keys (ADR-0026).",
+  "sessions": [
+    {
+      "name": "maps",
+      "host_mock": { "kind": "none" },
+      "steps": [
+        { "op": "invoke", "fn": "answer", "args": [] },
+        { "op": "invoke", "fn": "size", "args": [[]] },
+        { "op": "invoke", "fn": "size", "args": [[["one", 1], ["two", 2], ["three", 3]]] },
+        { "op": "invoke", "fn": "echo-str-u32", "args": [[]] },
+        { "op": "invoke", "fn": "echo-str-u32", "args": [[["hello", 1], ["日本語🎌", 4294967295], ["", 0]]] },
+        { "op": "invoke", "fn": "echo-u32-str", "args": [[]] },
+        { "op": "invoke", "fn": "echo-u32-str", "args": [[[0, "zero"], [42, "forty-two"], [4294967295, "max"]]] },
+        { "op": "invoke", "fn": "echo-char-bool", "args": [[]] },
+        { "op": "invoke", "fn": "echo-char-bool", "args": [[["a", true], ["🎌", false]]] },
+        { "op": "invoke", "fn": "echo-opt-val", "args": [[]] },
+        { "op": "invoke", "fn": "echo-opt-val", "args": [[[-32768, null], [0, "mid"], [32767, "high"]]] },
+        { "op": "invoke", "fn": "echo-nested", "args": [[]] },
+        { "op": "invoke", "fn": "echo-nested", "args": [[["outer", [["b1", [1, 2, 255]], ["empty", []]]], ["blank", []]]] },
+        { "op": "invoke", "fn": "dup-keys", "args": [] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# Pinned to the same Rust compiler channel as decomposer/rust-toolchain.toml so
+# oracle/golden/*.json is reproduced deterministically (checked in CI).
+[toolchain]
+channel = "1.97.0"
+components = ["clippy"]
+profile = "minimal"

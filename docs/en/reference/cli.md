@@ -2,6 +2,9 @@
 
 > [日本語](../../reference/cli.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 The `wasm2kt` CLI provides two subcommands corresponding to build steps:
 
 * `wasm2kt generate` (default when no subcommand is given): Generates Kotlin bindings from `.wit` / `.wasm` / JSON AST.
@@ -34,8 +37,8 @@ Omitting `generate` and running `wasm2kt <input-path> -o ... -p ...` behaves ide
 | `--no-library-interfaces` | Optional | Disables automatic manifest matching from `--library`, applying only explicit `--with` mappings |
 | `--interfaces-only` | Optional | Generates only imported interfaces and their manifest (`META-INF/wasm2kt/interfaces/<package>.json`) without generating a world or session |
 | `--resources-output=<path>` | Optional | Output directory for `--interfaces-only` manifests (defaults to `--output`) |
-| `--bridge-id=<text>` | Optional | Opens Wasmtime sessions using this component ID in a typed bridge (`wasm2kt bridge`) ([ADR-0016](../../adr/0016-typed-bridge-from-wit-json.md), Japanese) |
-| `--wasm-tools-path=<text>` | Optional | Path to the `wasm-tools` executable (default: `"wasm-tools"`) |
+
+`.wit` files, `.wat`/`.wasm`-encoded WIT packages, `.wasm` components, and WIT directories with optional `deps/` are all parsed in memory by the self-hosted `Decomposer` without requiring external `wasm-tools`.
 
 ### Examples
 
@@ -43,8 +46,8 @@ Omitting `generate` and running `wasm2kt <input-path> -o ... -p ...` behaves ide
 # Generate from a .wit file
 ./gradlew run --args="generate fixtures/counter.wit -o build/generated -p com.example.counter"
 
-# Generate from a .wasm with a typed bridge ID
-./gradlew run --args="generate fixtures/counter.wasm -o build/generated -p com.example.counter --bridge-id counter"
+# Generate from a .wasm (no external wasm-tools needed)
+./gradlew run --args="generate fixtures/counter.wasm -o build/generated -p com.example.counter"
 
 # Pipe JSON AST directly from wasm-tools
 wasm-tools component wit --json fixtures/counter.wasm | ./gradlew run --args="generate --from-json -o build/generated -p com.example.counter"

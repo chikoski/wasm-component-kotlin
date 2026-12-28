@@ -39,7 +39,6 @@ import wasm2kt.runtime.ComponentBackendFactory
 import wasm2kt.runtime.ComponentTrapException
 import wasm2kt.runtime.WitWriter
 import wasm2kt.testing.PlanTypes
-import wasm2kt.tooling.ComponentCodegen
 import wasm2kt.tooling.Decomposer
 import wasm2kt.tooling.aot.AotComponentCodegen
 import wasm2kt.tooling.aot.AotComponentCompiler
@@ -276,7 +275,6 @@ class AotPhase2ConformanceTest {
                         val converter = WitToKotlinPoetConverter(
                             resolve = resolve,
                             targetPackage = pkg,
-                            emitWasmtimeSessions = false,
                             aotDirectMode = true,
                         )
                         converter.generate()
@@ -303,8 +301,8 @@ class AotPhase2ConformanceTest {
                             }
                         }
                         AotComponentCodegen.generateComponentOnly(kotlinDir, compName, pkg, compiled, internalPkg)
-                        val factoryName = "$pkg.${ComponentCodegen.componentObjectName(compName)}"
-                        ktSources += kotlinDir.resolve("${pkg.replace('.', '/')}/${ComponentCodegen.componentObjectName(compName)}.kt").toString()
+                        val factoryName = "$pkg.${AotComponentCodegen.componentObjectName(compName)}"
+                        ktSources += kotlinDir.resolve("${pkg.replace('.', '/')}/${AotComponentCodegen.componentObjectName(compName)}.kt").toString()
                         prepared[file] = PreparedComponent.Ready(decompDir, isDirectPhase2 = false, entryClassName = factoryName)
                     }
                 } catch (t: Throwable) {
@@ -868,7 +866,7 @@ private fun emitPhase2Bridge(
         }
     }
 
-    val compObjClass = com.squareup.kotlinpoet.ClassName(pkg, ComponentCodegen.componentObjectName(compName))
+    val compObjClass = com.squareup.kotlinpoet.ClassName(pkg, AotComponentCodegen.componentObjectName(compName))
     val aotImportsClass = model.aotImportsClassName
     val sessionClass = model.sessionClassName
 

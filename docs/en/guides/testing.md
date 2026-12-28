@@ -2,6 +2,9 @@
 
 > [日本語](../../guides/testing.md)
 
+> [!NOTE]
+> Under [ADR-0027](../../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3, `rust-bridge`, `:runtime-wasmtime`, `:runtime-chicory`, `Wasm2KtBackend.CHICORY`, and `wasm2kt bridge` have been removed. `AOT` is now the only supported backend.
+
 This guide covers 3 ways to test code that uses `wasm2kt`-generated bindings.
 
 ## 1. Run Gradle Plugin Outputs Directly in Unit Tests (Recommended)
@@ -31,15 +34,15 @@ class CounterTest {
 }
 ```
 
-## 2. Mock Components with `InMemoryWasmtimeSession`
+## 2. Mock Components with `InMemoryComponentSession`
 
-When the `.wasm` binary is not yet available, or when you only want to test host logic and resource disposal (e.g. forgotten `close()` calls), you can use the generated `InMemoryWasmtimeSession` (included when generating without `--no-wasmtime`).
+When the `.wasm` binary is not yet available, or when you only want to test host logic and resource disposal (e.g. forgotten `close()` calls), you can use the generated `InMemoryComponentSession`.
 
-Replacing `WasmtimeSession.factory` makes `withSession(Paths.get("mock.wasm"))` return an in-memory mock session instead of loading the native library.
+Replacing `ComponentSession.factory` makes `withSession(Paths.get("mock.wasm"))` return an in-memory mock session.
 
 ```kotlin
-import com.example.arithmetic.InMemoryWasmtimeSession
-import com.example.arithmetic.WasmtimeSession
+import com.example.arithmetic.ComponentSession
+import com.example.arithmetic.InMemoryComponentSession
 import com.example.arithmetic.add
 import com.example.arithmetic.withSession
 import java.nio.file.Paths
@@ -51,14 +54,14 @@ import kotlin.test.assertTrue
 class MockArithmeticTest {
     @AfterTest
     fun resetFactory() {
-        WasmtimeSession.resetFactory()
+        ComponentSession.resetFactory()
     }
 
     @Test
     fun mockAdd() {
-        var session: InMemoryWasmtimeSession? = null
-        WasmtimeSession.factory = { _, imports ->
-            InMemoryWasmtimeSession(imports).apply {
+        var session: InMemoryComponentSession? = null
+        ComponentSession.factory = { _, imports ->
+            InMemoryComponentSession(imports).apply {
                 session = this
                 registerFunction("add") { args ->
                     (args[0] as Int) + (args[1] as Int)

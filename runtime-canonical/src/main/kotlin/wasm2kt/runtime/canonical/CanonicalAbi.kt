@@ -27,7 +27,7 @@ enum class StringEncoding {
 
 /**
  * The Component Model canonical ABI (32-bit linear memory), between linear memory and the binary
- * value format shared with the generated bindings and the Wasmtime bridge (ADR-0015).
+ * value format used by generated bindings on the binary wire path (ADR-0015).
  * Spec: component-model/design/mvp/CanonicalABI.md.
  *
  * Validation follows the spec's `trap_if`s (definitions.py): values coming from the guest that

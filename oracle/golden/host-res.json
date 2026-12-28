@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "host-res",
+  "sessions": [
+    {
+      "name": "lifecycle",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "make-and-measure",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3,
+          "host_events": [
+            "new:1:2",
+            "append:1:1",
+            "size:1",
+            "drop:1"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "keep",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 2,
+          "host_events": [
+            "new:2:3"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "measure",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3,
+          "host_events": [
+            "size:2"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "consume",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3,
+          "host_events": [
+            "size:2",
+            "drop:2"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "merge-new",
+          "kind": "ok",
+          "poisoned": false,
+          "value": [
+            1,
+            2,
+            3
+          ],
+          "host_events": [
+            "new:3:1",
+            "new:4:2",
+            "merge:3+4->5",
+            "drop:4",
+            "read:5:3",
+            "drop:5",
+            "drop:3"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "lookup",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "some",
+            "value": 6
+          },
+          "host_events": [
+            "find:x:hit:6"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "lookup",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "option": "none"
+          },
+          "host_events": [
+            "find:none:miss"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "ticket-id",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 7,
+          "host_events": [
+            "new-ticket:7:7",
+            "ticket-id:7:7",
+            "drop-ticket:7"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "[constructor]counter",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.poke",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null,
+          "host_events": [
+            "log:poke"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 5
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 1,
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "large-merge-new",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "merge-new",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$digest": {
+              "kind": "bytes",
+              "length": 120000,
+              "sha256": "6f74c27223f09a2e7f613e898bebb932652f353533ad6ed4d7fcf4baec719212",
+              "head": [
+                1,
+                32,
+                63,
+                94,
+                125,
+                156,
+                187,
+                218,
+                249,
+                24,
+                55,
+                86,
+                117,
+                148,
+                179,
+                210
+              ],
+              "tail": [
+                178,
+                209,
+                240,
+                15,
+                46,
+                77,
+                108,
+                139,
+                170,
+                201,
+                232,
+                7,
+                38,
+                69,
+                100,
+                131
+              ]
+            }
+          },
+          "host_events": [
+            "new:1:60000",
+            "new:2:60000",
+            "merge:1+2->3",
+            "drop:2",
+            "read:3:120000",
+            "drop:3",
+            "drop:1"
+          ]
+        }
+      ]
+    }
+  ]
+}

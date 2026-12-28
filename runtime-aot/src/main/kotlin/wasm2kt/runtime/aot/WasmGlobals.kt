@@ -27,3 +27,14 @@ class FuncRefGlobal(@JvmField var value: FuncRef?)
 /** Mutable `externref` global cell shared across core modules when imported or exported. */
 @InternalWasm2KtApi
 class ExternRefGlobal(@JvmField var value: Any?)
+
+/** Mutable `v128` global cell shared across core modules when imported or exported. */
+@InternalWasm2KtApi
+class V128Global(
+    @JvmField var lo: Long,
+    @JvmField var hi: Long,
+)
+
+/** Mutable `exnref` / `nullexnref` global cell shared across core modules when imported or exported. */
+@InternalWasm2KtApi
+class ExnRefGlobal(@JvmField var value: WasmException?)

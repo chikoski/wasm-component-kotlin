@@ -1,28 +1,24 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-14。対象ブランチは `perf/236-wasm-opt-comparison`。主な変更点は、[#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) に基づく Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較、8 つの比較フィクスチャ追加、および ART・Host JVM・R8 実測値の記録です。
+> 最終更新: 2026-12-28。対象ブランチは `feat/343-core-wasm-function-references`。主な変更点は、[#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) および [ADR-0033](adr/0033-core-wasm-function-references-aot-design.md) に基づく Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` の実装、`decomposer` での `WasmFeatures::FUNCTION_REFERENCES` 有効化、および `conformance/core-wasm/skip.txt` の `#343` 対象 73 件すべての解除と公式適合テスト通過です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
 
 ## 1. 全体像
 
-`wasm2kt` は、WebAssembly コンポーネント（WIT）から型安全な Kotlin ホストバインディングを生成するプロジェクトです。
-生成されるワールド DSL は共通で、純 JVM 実行の `AOT`（既定）および `CHICORY`（オプトアウト）と、ネイティブ実行の `Wasmtime` を利用できます。
+`wasm2kt` は、WebAssembly コンポーネントから型安全な Kotlin ホストバインディングを生成する AOT 専用のプロジェクトです。
+[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 により、`rust-bridge`、`:runtime-wasmtime`、および `:runtime-chicory` の実行時バックエンドを削除し、純 JVM および Android 対応の `AOT` バックエンドへ一本化しました。Wasmtime との整合性確認は、独立した Rust クレート `oracle/` が生成した記録型ゴールデン出力と `RecordedWasmtimeOracleTest` の比較で行います。
 
 | バックエンド | 実行方式 | 主な用途 | 入口 |
 | :--- | :--- | :--- | :--- |
-| `AOT`（既定） | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、ネイティブ不可の環境 | `withSession(XxxComponent)` |
-| `CHICORY`（オプトアウト） | Chicory のビルド時コンパイラで JVM バイトコードを生成し、純 JVM で実行 | 未対応機能・巨大メソッド分割の回避 | `withSession(XxxComponent)` |
-| Wasmtime | Rust 製ブリッジ（FFM / JNI）でネイティブ実行 | デスクトップ / サーバー JVM | `withSession(path)` |
+| `AOT` | core モジュールを静的 JVM バイトコードへ直接生成し、純 JVM で実行 | Android、デスクトップ JVM、サーバー JVM | `withSession(XxxComponent)` |
 
 ```text
-component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decomposer を Chicory で実行）
-                                        ├─▶ core モジュールの静的コンパイル（既定 AOT / CHICORY）
+component.wasm ── Gradle プラグイン ──▶ 分解: セルフホスト版 AOT decomposer を実行
+                                        ├─▶ core モジュールの AOT 静的コンパイル
                                         └─▶ Kotlin バインディング + XxxComponent 生成
-アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot（既定）
-                    └─▶ バイナリ形式（ADR-0015）──▶ runtime-chicory（CHICORY）
-                                                └─▶ Wasmtime ブリッジ（FFM / JNI）
+アプリ ──▶ 生成 DSL ──▶ 静的直結 / AsyncAbi ──▶ runtime-aot
 ```
 
 詳細: [ドキュメント目次](index.md) / [アーキテクチャ](explanation/architecture.md) / [Gradle プラグイン](reference/gradle-plugin.md)
@@ -34,14 +30,14 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 | `ast` | WIT JSON のモデル | 21 | 稼働 |
 | `generator` | KotlinPoet によるバインディング生成 | 21 | 稼働 |
 | `cli` | `wasm2kt` コマンド | 21 | 稼働 |
-| `runtime-wasmtime` | Wasmtime ブリッジの Kotlin 側（FFM / JNI） | 21 | 稼働 |
-| `integration-tests` | CLI・生成・両ランタイムの E2E テストと差分テスト | 21 | 稼働 |
-| `rust-bridge/` | Wasmtime ブリッジ（Rust のワークスペース。共通部 `core/` と汎用ブリッジの cdylib） | — | 稼働 |
-| `decomposer/` | コンポーネント分解ツール（Rust）。`dist/` に wasm 版を同梱 | — | 稼働 |
-| `runtime-api` | `ComponentBackend` などバックエンド共通の契約 | 17 | 稼働 |
-| `runtime-canonical` | Chicory 非依存の共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
-| `runtime-aot` | 既定の自作 Core Wasm コンパイラと直接結合・互換層・非同期ディスパッチの実行時基盤 | 17 | 稼働 |
-| `runtime-chicory` | Chicory バックエンド（オプトアウトおよび検証用の Canonical ABI 実装） | 17 | 稼働 |
+| `integration-tests` | 生成・コンパイル・AOT 実行・記録型オラクル比較・公式適合テスト | 21 | 稼働 |
+| `oracle/` | Rust 製の記録型 Wasmtime 48 LTS オラクル | — | 稼働 |
+| `decomposer/` | コンポーネント分解とインメモリ WIT パースツール。`dist/` に分解済み成果物を同梱 | — | 稼働 |
+| `aot-compiler` | `:ast`・`:generator`・`Decomposer` 非依存のコア AOT コンパイラ層 | 21 | 稼働 |
+| `runtime-api` | `ComponentBackend` など共通の契約とバイナリ値境界 | 17 | 稼働 |
+| `runtime-canonical` | 共通 Canonical ABI および Async ABI 層 | 17 | 稼働 |
+| `runtime-aot` | 自作 Core Wasm コンパイラ向けの純 JVM と Android 実行時基盤 | 17 | 稼働 |
+| `runtime-aot-relaxed-simd` | Relaxed SIMD の `Math.fma` 専用隔離モジュール（Android API 33 互換、ADR-0028） | 17 | 稼働 |
 | `runtime-wasi` | WASI 0.3 コアインターフェースのホスト実装 | 17 | 稼働 |
 | `tooling` | 分解・AOT コンパイル・コード生成のパイプライン | 21 | 稼働 |
 | `gradle-plugin` | `io.github.wasm2kt` プラグイン | 21 | 稼働 |
@@ -53,7 +49,7 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 ### 検証済み
 
 * `./gradlew check`（TestKit の functionalTest と generator のユニットテストを含む）と integration-tests: すべて成功。1 件だけスキップ（wasm-tools が 33 個以上の flags を拒否するため。仕様どおり）。CI ではこれに加えて、decomposer と rust-bridge の `cargo clippy` と `cargo test` を実行
-* Component Model の公式テストスイートは [ADR-0017](adr/0017-component-model-conformance-suite.md) と #30 に基づき Chicory と AOT の双方で実行しています。Chicory 側の `ConformanceTest` および AOT 側の `AotConformanceTest` のいずれも、`values/` と `resources/` は 191 コマンド中 190 件、`async/` は 514 件中 482 件が通過し、`resources/` の 36 件はすべて通過します。さらに Phase 2 静的直接結合経路を対象とした `AotPhase2ConformanceTest` でも `values/` と `resources/` を実行しました。上流 `nyi.txt` の対象である `values/post-return.wast` を除いた 190 件が通過し、`conformance/skip-aot.txt` の該当項目は 0 件です。同期かつ WIT を持つ 30 件以上のコンポーネントを Phase 2 で実行し、`values/variants.wast` などの非同期や WIT なしのコンポーネントは Phase 1 の `ComponentBackend` で実行しています。同期パス向けの `AotPhase2DifferentialTest`、`AotPhase2StrictnessTest`、`AotGeneratedBindingsTest` に加えて、`AotAsyncE2ETest` と `Wasi03E2ETest` で AOT 上の非同期ストリーム・フューチャー・中断可能なホスト import・WASI 0.3 を検証しています。
+* Component Model の公式テストスイートは [ADR-0017](adr/0017-component-model-conformance-suite.md)、[ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md)、および [#315](https://github.com/chikoski/wasm-component-kotlin/issues/315) に基づき、`WebAssembly/component-model` の `5a1a972d` へ更新した上で `AotConformanceTest` と `AotPhase2ConformanceTest` を実行しています。`AotConformanceTest` では `values/` と `resources/` は 192 コマンド中 190 件、`async/` は 514 コマンド中 481 件が通過し、仕様の `nyi.txt` を除くスキップ項目は `conformance/skip-aot.txt` の再入 30 件のみです。`AotPhase2ConformanceTest` でも `values/` と `resources/` の 192 コマンド中 190 件が通過します。また上流 PR #767 に合わせて `Concurrency.kt` の `unregisterThread` で未解決タスクの最終スレッド終了時にトラップしないよう修正し、上流 PR #772 の `latin1+utf16` 文字列タグ扱いについても 32 ビット線形メモリ前提の `CanonicalAbi.kt` と `DirectCanonicalAbi.kt` が整合していることを確認しました。再入 30 件と上流 PR #776 の `outer` エイリアス検証は [ADR-0010](adr/0010-wasmtime-lts.md) で固定している Wasmtime 48 LTS の `wasmtime-environ` および `wasmparser` 0.254 に依存するため、次期 LTS への更新時にあわせて解消を追跡します。同期パス向けの `AotPhase2DifferentialTest`、`AotPhase2StrictnessTest`、`AotGeneratedBindingsTest` に加えて、`AotAsyncE2ETest` と `Wasi03E2ETest` で AOT 上の非同期ストリーム・フューチャー・中断可能なホスト import・WASI 0.3 を検証しています。
 * ARM64 ART 計算系ベンチマークと非同期・WASI 0.3 計測: `Medium_Phone_API_36.1` で `lcgSum1e6`・`regexCount16B`・`regexCount14KiB`・`jsonRoundtrip13KiB`・`sortBytes64KiB` の 5 組が完了し、全項目で Phase 2 `AOT` が `CHICORY` より短い中央値を記録しました。あわせて Phase 3 の `async-stream`、`async-pipeline`、および `wasi-03` について Host JVM の定常・初回起動計測と Android R8 リリース APK サイズ計測を完了しています。詳細は [performance.md](explanation/performance.md) の 8.3 節と 9 節にまとめています。
 * [#225](https://github.com/chikoski/wasm-component-kotlin/issues/225) の `LinearMemory` と `AOT` 最適化の検証を完了しました。Host JVM の 1 ページずつ 255 回連続 `grow` 比較では `54,256.36 µs` から `606.84 µs` へ、ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 1 KiB と 64 KiB の Rust 版・WAT 版および `checksum-bytes` で実行時間が短縮しました。詳細は [performance.md](explanation/performance.md) 第 11 節にまとめています。
 * [#216](https://github.com/chikoski/wasm-component-kotlin/issues/216) の直接境界コピー削減と純粋ループ配列巻き上げの検証を完了しました。ARM64 Android 16 エミュレーター上の `OverheadBenchmark` では `transform-bytes` 64 KiB が Rust 版で `102.90 µs` から `39.62 µs` へ、`checksum-bytes` 64 KiB が WAT 版で `113.71 µs` から `64.97 µs` へ短縮し、`uppercase-ascii` のアロケーション回数も 3 回から 1 回へ減りました。詳細は [performance.md](explanation/performance.md) 第 12 節にまとめています。
@@ -130,6 +126,23 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 
 ### 完了
 
+* Issue #343 と ADR-0033 の Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` 実装、`decomposer` の `WasmFeatures::FUNCTION_REFERENCES` 有効化、および公式適合テスト `#343` 対象 73 件の全面解除
+* Issue #340 と ADR-0032 の Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` 実装、`decomposer` の `WasmFeatures::TAIL_CALL` 有効化、および公式適合テストと E2E 検証の追加
+* Issue #341 と ADR-0031 の Core Wasm 3.0 例外処理 `try_table`・`throw`・`throw_ref`・`exnref`・`nullexnref`・タグセクション実装、`decomposer` の `WasmFeatures::EXCEPTIONS` 有効化、および公式 `exceptions/`・`imports.wast`・`linking.wast` 適合テスト有効化
+* Issue #346 の Core Wasm 公式適合テストスイート WebAssembly 3.0 移行、`multi-memory/` 41 ファイル即時有効化、および `decomposer` の段階的 Wasm 3.0 検証フラグ整備
+* Issue #339 の Core Wasm 3.0 拡張定数式におけるモジュール内定義不変グローバル参照対応と `decomposer` の `WasmFeatures::EXTENDED_CONST` 有効化
+* Issue #345 の Core Wasm 3.0 Relaxed SIMD 全 20 命令実装と公式 `relaxed-simd/` 適合テスト全件通過
+* Issue #326・#353 の Core Wasm 2.0 固定長 SIMD128 全 236 命令完成、公式 `simd/` 58 スイート全件通過、および R8・Host JVM 計測の文書化
+* Issue #352 の `v128` 2 本 `long` 表現と SIMD128 Phase 1 基盤実装
+* Issue #328 の自前 Kotlin Core Wasm バイナリパーサー実装と `chicory-wasm` 依存の撤去
+* ADR-0028 先行準備実装として `:runtime-aot-relaxed-simd` モジュール分離、2 系統 `animalsnifferMain`、および Relaxed SIMD 限定 Android API 33 ビルド時検証を追加
+* Issue #316 の `WasiPathDescriptor` `readViaStream` と `readDirectory` における読み取り開始前ドロップ時 `Future` 完了修正およびシンボリックリンク仕様差分の文書化
+* Issue #315 の Component Model Async 仕様改訂への追従と公式適合テストスイートの `5a1a972d` への更新
+* ADR-0027 Phase 5 ADR-0025 再評価と実行時構造・命名・アーキテクチャ文書の整理
+* ADR-0027 Phase 4 `:aot-compiler` 分離と `decomposer` セルフホスト化
+* ADR-0027 Phase 3 旧バックエンド削除とビルド・CI・ドキュメントの AOT 専用化
+* ADR-0027 Phase 1 記録型 Wasmtime オラクル導入と Phase 2 テスト・フィクスチャ移管
+* ADR-0027 承認と Phase 0 自己ホスト `decomposer` PoC 検証
 * Component Model の `map<K, V>` 型のエンドツーエンド対応と `plan.json` v6 化
 * Rust 製 Wasm コンポーネントへの `wasm-opt` 適用比較と ART・Host JVM・R8 計測の文書化
 * `:runtime-api` への Pitest 試験導入とフェーズ 1 の実測および境界テスト補強
@@ -159,6 +172,14 @@ component.wasm ──(Gradle プラグイン)──▶ 分解（wasm 版 decompo
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) と [ADR-0033](adr/0033-core-wasm-function-references-aot-design.md) に基づき、Core Wasm 3.0 の型付き関数参照と一般化参照型 `function-references` を実装しました。参照型を null 許容性とヒープ型の組へ拡張し、基本部分型関係、非既定ローカル変数の初期化追跡、型付きテーブル初期化式、`call_ref`、`return_call_ref`、`ref.as_non_null`、`br_on_null`、および `br_on_non_null` に対応しています。具象関数型の構造的同値性は 43 文字 Base64URL SHA-256 のマークルダイジェストと LL1 正準シグネチャ文法で表現し、DAG 型グラフでの署名長爆発とプレフィックス衝突を防ぎます。JVM 表現は既存の `FuncRef`、`Object`、および `WasmException` へ消去し、公開 Kotlin DSL API、`:runtime-api`、`:runtime-canonical`、および `PLAN_VERSION = 6` は維持しました。`decomposer` では `WasmFeatures::FUNCTION_REFERENCES` を有効化し、`decomposer/dist/core0.wasm` を再生成しています。公式適合テストでは `conformance/core-wasm/skip.txt` の `#343` 単独 73 件をすべて解除し、`return_call.wast`、`return_call_indirect.wast`、`return_call_ref.wast`、`call_ref.wast`、`br_on_null.wast`、`br_on_non_null.wast`、`ref_as_non_null.wast`、`ref.wast`、`local_init.wast`、`instance.wast`、`linking.wast`、`elem.wast`、`table.wast`、`unreached-valid.wast`、および `unreached-invalid.wast` を含む全 55,971 件を通過しました。GC 抽象ヒープ型、`rec`、`sub`、`struct`、`array`、および `ref.eq` は後続の [#344](https://github.com/chikoski/wasm-component-kotlin/issues/344) の対象として未対応のまま維持しています。
+
+[#340](https://github.com/chikoski/wasm-component-kotlin/issues/340) と [ADR-0032](adr/0032-core-wasm-tail-call-aot-design.md) に基づき、Core Wasm 3.0 の末尾呼び出し命令である `return_call` と `return_call_indirect` を実装しました。純粋な自己末尾再帰は JVM バイトコード内の `goto` ループへ直接低下させます。相互末尾再帰、間接末尾呼び出し、モジュール跨ぎ呼び出し、および `IrMethodSplitter` の分割ヘルパー内末尾呼び出しは、呼び出しごとにローカル変数で割り当てる `TailCallFrame` と例外を使わない `TailCallTrampoline` で定数スタック空間のまま実行します。`return_call_ref` は型付き関数参照を扱う [#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) の対象として `UnsupportedWasmFeatureException` による明示的拒否を維持しています。検証では公式 `exceptions/try_table.wast` の全 47 アサーション、および `return_call.wast` と `return_call_indirect.wast` の型付き関数参照を除く全ケースを通過しました。あわせて 256 KiB スタック上での 100 万回深部再帰、同期 Phase 2・同期 Phase 1・非同期 `StackSwitching` 並行実行の E2E テスト、および `animalsnifferMain` による API 26 互換検証を通過しています。`samples/android` と `samples/android-wasi-fs` の R8 リリースビルドでは、非末尾呼び出しモジュールから `TailCall*` 関連クラスと `importedFuncRefOrNull` がすべて除去されることを確認しました。Host JVM 上の 100 万回反復計測では、自己末尾再帰は通常の `loop` と同じ `0.24 ns/step`、直接相互末尾呼び出しは `2.93 ns/step`、間接相互末尾呼び出しは `4.47 ns/step` です。
+
+[#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) の Phase 5 として、`:runtime-chicory` 廃止後の [ADR-0025](adr/0025-async-aot-wire-layer-r8-stripping.md) 再評価を実施しました。AGP `9.5.3` と R8 最適化有効の Release APK を計測した結果、純ローカル非同期最小アプリ `async-pipeline-all` の狭義ワイヤ層は Dalvik 命令比 `3.55%`、実用構成の `samples/android-wasi-fs` では `0.64%` にとどまりました。そのため ADR-0025 の非採用方針を維持しています。また `AsyncBackendHost` は `:runtime-canonical` 単体テストの分離境界および `AotComponentBackend` 公開面の抑制のため維持し、レガシー名の `WasmtimeSession`、`BackendWasmtimeSession`、および `InMemoryWasmtimeSession` をそれぞれ `ComponentSession`、`BackendComponentSession`、`InMemoryComponentSession` へ改名しました。あわせて `docs/explanation/architecture.md` と `docs/en/explanation/architecture.md` を AOT 専用構成へ改訂しています。詳細と実測表は [adr-0027-phase5-evaluation.md](notes/adr-0027-phase5-evaluation.md) に記録しています。
+
+[#325](https://github.com/chikoski/wasm-component-kotlin/issues/325) と [ADR-0027](adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) に基づく Phase 0 技術検証を完了しました。`decompose` 単体の `wasm32-unknown-unknown` WIT コンポーネントを自作 AOT コンパイラで事前変換しました。import は `0` 件、`verifyAll` エラーは `0` 件、`interpretedFunctions` は `0` 件です。全 `33` 件のフィクスチャと自身を加えた `34` 件で Chicory 版 `Decomposer` とバイト単位で一致しました。2 回実行の決定性、4 スレッド並列実行、および `512 KiB` スタックも通過しています。別 JVM 初回起動は `heavy.wasm` が `1,364.82 ms` から `121.35 ms`、`poc-decomposer.wasm` が `1,412.09 ms` から `182.97 ms` に短くなりました。ウォーム中央値比は `0.42` から `0.64` です。`emitLineNumbers = false` では圧縮後サイズの差分が `+492,454` バイトとなり、既定の `512 MB` ヒープでもコア Wasm の変換と検証が完了します。一方で、同じ `512 MB` ヒープ上で既定設定の `AotComponentCompiler.compile` を続けて呼ぶと `OutOfMemoryError` が発生しました。また、`.wit` パース機能、OS 間の決定性、および独立クラスローダー検証は今回の PoC の対象外です。詳細と Phase 4 への引き継ぎ事項は [adr-0027-phase0-poc-evaluation.md](notes/adr-0027-phase0-poc-evaluation.md) に記録しています。
 
 [#236](https://github.com/chikoski/wasm-component-kotlin/issues/236) では、`overhead-rust-opt` の 4 構成および同一 `rustc` 1.100.1 で再ビルドした標準 `std` 構成に対して Binaryen `wasm-opt` version 134 を適用し、バイナリ構造、R8 リリースサイズ、Host JVM 定常速度、および Android ART 性能を比較しました。`wasm-opt` の `--enable-bulk-memory-opt` を含む再現手順を `fixtures/src/overhead-rust-opt/build.sh --with-wasm-opt` へ組み込み、8 つの比較フィクスチャを追加しています。全構成で `AotOverheadParityTest` と `OverheadParityTest` の出力一致を確認し、`no_std` 構成における未使用テーブル除去による DEX 縮小と、`std` 構成の `__wasm_call_ctors` インライン化による配列巻き上げおよび ART 小サイズ境界の短縮を [authoring-components.md](guides/authoring-components.md) と [performance.md](explanation/performance.md) へ記録しました。
 
@@ -286,5 +307,5 @@ QC レビュー（2026-10-31）で見つかったもの:
 | `docs/explanation/`（`architecture.md`、`build-pipeline.md`、`call-path.md`、`performance.md`） | 内部構造・ビルド順序・呼び出し経路・性能とサイズの計測結果 |
 | `CONTRIBUTING.md` / `CONTRIBUTING.ja.md`、`CHANGELOG.md` | 開発手順・不変条件（人間向け）、および破壊的変更・主要変更の記録 |
 | `docs/adr/` | 設計判断の記録（追記のみ） |
-| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ |
+| `docs/notes/`（[`phase1-implementation-tasks.md`](notes/phase1-implementation-tasks.md)、[`wit-async-guide.md`](notes/wit-async-guide.md)、[`android-glitch-camera-demo.md`](notes/android-glitch-camera-demo.md)、[`kotlin-pitest-phase1-evaluation.md`](notes/kotlin-pitest-phase1-evaluation.md)、[`adr-0027-phase0-poc-evaluation.md`](notes/adr-0027-phase0-poc-evaluation.md)） | 作業計画・async 調査メモ（#16 の前提資料）・[chikoski/pixelfray](https://github.com/chikoski/pixelfray) へ移行したデモアプリの設計記録・Pitest フェーズ 1 検証メモ・ADR-0027 Phase 0 PoC 検証記録 |
 | `docs/archive/`（`SPEC.md`、`SPEC_REVIEW.md`、`ANDROID_INTEGRATION_PLAN.md`、`CODE_REVIEW.md`、`TEST_PROPOSALS.md`） | 過去の記録（プロジェクト初期の仕様書・レビュー記録） |

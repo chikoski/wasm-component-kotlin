@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "same-name",
+  "sessions": [
+    {
+      "name": "qualified-and-ambiguous",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "run",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "host-http:7|host-fs:missing:f7|host-fs:denied|tally=17",
+          "host_events": [
+            "http-describe:7",
+            "fs-describe:missing:f7",
+            "fs-describe:denied",
+            "new-tally:1:7",
+            "tally-get:1:17",
+            "drop-tally:1"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "example:http/types@0.1.0#describe",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "guest-http:3"
+        },
+        {
+          "op": "invoke",
+          "fn": "example:http/types#describe",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "guest-http:4"
+        },
+        {
+          "op": "invoke",
+          "fn": "example:fs/types@0.1.0#describe",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "guest-fs:missing:x"
+        },
+        {
+          "op": "invoke",
+          "fn": "example:fs/types#describe",
+          "kind": "ok",
+          "poisoned": false,
+          "value": "guest-fs:denied"
+        },
+        {
+          "op": "invoke",
+          "fn": "example:http/types@0.1.0#[constructor]tally",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        },
+        {
+          "op": "invoke",
+          "fn": "example:http/types@0.1.0#[method]tally.get",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 6
+        },
+        {
+          "op": "invoke",
+          "fn": "example:http/types@0.1.0#[method]tally.get",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 7
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 1,
+          "value": null
+        },
+        {
+          "op": "resolve",
+          "fn": "types#describe",
+          "kind": "resolve_error",
+          "poisoned": false,
+          "reason": "ambiguous"
+        },
+        {
+          "op": "resolve",
+          "fn": "describe",
+          "kind": "resolve_error",
+          "poisoned": false,
+          "reason": "ambiguous"
+        }
+      ]
+    }
+  ]
+}

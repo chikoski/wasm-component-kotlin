@@ -5,15 +5,26 @@ import kotlinx.coroutines.runBlocking
 /**
  * Host imports, registered one interface at a time (ADR-0011).
  *
- * Each handler is keyed like the backends dispatch it: `<interface>#<function>` where `<interface>`
- * is the fully qualified import name (`wasi:http/types@0.2.0#[method]fields.get`), or the bare name
- * for world-level functions and inline interfaces. Generated bindings add an extension
- * `fun Linker.add(impl: <Interface>)` in each imported interface's package, and a typed
- * `imports(...)` function per world that builds a complete linker.
+ * Each handler is keyed as `<interface>#<function>` (for example
+ * `wasi:http/types@0.2.0#[method]fields.get` for package interfaces, or `<inline-name>#<function>`
+ * for inline interfaces), or as the bare `<function>` name for world-level imports.
+ *
+ * Synchronous AOT components wire local host imports directly via `AotImports` without generating
+ * `fun Linker.add` (ADR-0023). `Linker` and [ImportsFactory] remain the dispatch and composition
+ * layer for:
+ * - Asynchronous AOT components (`AotComponentBackend`) and standalone CLI world bindings, which
+ *   generate `fun Linker.add(impl: <Interface>)` (and `fun Linker.add(impl: Imports)` for
+ *   world-level imports) along with `imports(...): ImportsFactory`.
+ * - Precompiled `--interfaces-only` libraries such as `:runtime-wasi` (ADR-0014, ADR-0022), which
+ *   generate `fun Linker.add(impl: <Interface>)` and a manifest without world `imports(...)`.
+ * - Synchronous AOT components with `with` / `:runtime-wasi` mappings, which reuse library
+ *   `fun Linker.add` extensions via `imports(base: ImportsFactory, ...): AotImports` and bridge
+ *   mapped calls through `AotMappedImportBridge`.
+ * - Unit tests and in-memory mocks invoking handlers directly via [call].
  *
  * Define handlers before opening a session; a linker is not safe to modify while a session uses it.
- * A linker is itself an [ImportsFactory] that returns itself, so it can be passed where a world expects
- * its imports; it is then shared by every session opened with it.
+ * A linker is itself an [ImportsFactory] that returns itself, so it can be passed where an
+ * [ImportsFactory] is expected; it is then shared by every session opened with it.
  */
 class Linker : WitHostImportDispatcher, ImportsFactory {
     private val handlers = LinkedHashMap<String, HostFunction>()
@@ -34,8 +45,8 @@ class Linker : WitHostImportDispatcher, ImportsFactory {
     }
 
     /**
-     * Defines the suspending handler for [key], an imported `async func` (ADR-0019). A backend
-     * without the async ABI calls it as a blocking [HostFunction].
+     * Defines the suspending handler for [key], an imported `async func` (ADR-0019). Synchronous
+     * dispatch paths such as [call] invoke it as a blocking [HostFunction].
      */
     fun defineAsync(key: String, handler: AsyncHostFunction) {
         define(key) { args, results -> runBlocking { handler.call(args, results) } }

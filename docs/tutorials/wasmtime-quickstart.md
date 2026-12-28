@@ -2,6 +2,9 @@
 
 > [English](../en/tutorials/wasmtime-quickstart.md)
 
+> [!NOTE]
+> [ADR-0027](../adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md) Phase 3 に基づき、`rust-bridge`、`:runtime-wasmtime`、`:runtime-chicory`、`Wasm2KtBackend.CHICORY`、および `wasm2kt bridge` は削除しました。現在の対象バックエンドは `AOT` のみです。
+
 このガイドでは、`wasm2kt` CLI で `.wit` または `.wasm` から Kotlin バインディングを生成し、Rust 製の Wasmtime ブリッジ（Java 21 FFM API または JNI）を使ってネイティブ実行する手順を説明します。
 
 純 JVM や Android で動かしたい場合は、[Android クイックスタート](android-quickstart.md) または [Kotlin/JVM クイックスタート](jvm-quickstart.md) を参照してください。

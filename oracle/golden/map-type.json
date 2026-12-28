@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "map-type",
+  "sessions": [
+    {
+      "name": "maps",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "answer",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 42
+        },
+        {
+          "op": "invoke",
+          "fn": "size",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 0
+        },
+        {
+          "op": "invoke",
+          "fn": "size",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-str-u32",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-str-u32",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "string:00000000",
+                "key": "",
+                "value": 0
+              },
+              {
+                "key_id": "string:0500000068656c6c6f",
+                "key": "hello",
+                "value": 1
+              },
+              {
+                "key_id": "string:0d000000e697a5e69cace8aa9ef09f8e8c",
+                "key": "日本語🎌",
+                "value": 4294967295
+              }
+            ]
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u32-str",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-u32-str",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "u32:00000000",
+                "key": 0,
+                "value": "zero"
+              },
+              {
+                "key_id": "u32:2a000000",
+                "key": 42,
+                "value": "forty-two"
+              },
+              {
+                "key_id": "u32:ffffffff",
+                "key": 4294967295,
+                "value": "max"
+              }
+            ]
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char-bool",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-char-bool",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "char:61000000",
+                "key": "a",
+                "value": true
+              },
+              {
+                "key_id": "char:8cf30100",
+                "key": "🎌",
+                "value": false
+              }
+            ]
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-opt-val",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-opt-val",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "s16:0000",
+                "key": 0,
+                "value": {
+                  "option": "some",
+                  "value": "mid"
+                }
+              },
+              {
+                "key_id": "s16:0080",
+                "key": -32768,
+                "value": {
+                  "option": "none"
+                }
+              },
+              {
+                "key_id": "s16:ff7f",
+                "key": 32767,
+                "value": {
+                  "option": "some",
+                  "value": "high"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-nested",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": []
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "echo-nested",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "string:05000000626c616e6b",
+                "key": "blank",
+                "value": {
+                  "$map": []
+                }
+              },
+              {
+                "key_id": "string:050000006f75746572",
+                "key": "outer",
+                "value": {
+                  "$map": [
+                    {
+                      "key_id": "string:020000006231",
+                      "key": "b1",
+                      "value": [
+                        1,
+                        2,
+                        255
+                      ]
+                    },
+                    {
+                      "key_id": "string:05000000656d707479",
+                      "key": "empty",
+                      "value": []
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "op": "invoke",
+          "fn": "dup-keys",
+          "kind": "ok",
+          "poisoned": false,
+          "value": {
+            "$map": [
+              {
+                "key_id": "string:0100000061",
+                "key": "a",
+                "value": 1
+              },
+              {
+                "key_id": "string:0100000061",
+                "key": "a",
+                "value": 99
+              },
+              {
+                "key_id": "string:0100000062",
+                "key": "b",
+                "value": 2
+              },
+              {
+                "key_id": "string:0100000063",
+                "key": "c",
+                "value": 3
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

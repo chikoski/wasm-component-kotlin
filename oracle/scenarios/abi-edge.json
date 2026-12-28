@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "fixture": "abi-edge",
+  "description": "Canonical ABI trap scenarios, cabi_realloc/may_leave, core-trap poison, ADR-0007 lift-trap poison exclusion, and host arg validation.",
+  "sessions": [
+    {
+      "name": "char-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [65] },
+        { "op": "invoke", "fn": "char-from", "args": [1114111] }
+      ]
+    },
+    {
+      "name": "char-surrogate-low",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [55296] },
+        { "op": "invoke", "fn": "char-from", "args": [65], "exclude_reason": "adr-0007-post-lift-trap-poison" }
+      ]
+    },
+    {
+      "name": "char-surrogate-high",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [57343] }
+      ]
+    },
+    {
+      "name": "char-above-max",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [1114112] }
+      ]
+    },
+    {
+      "name": "char-u32-max",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [4294967295] }
+      ]
+    },
+    {
+      "name": "result-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "result-from", "args": [0] },
+        { "op": "invoke", "fn": "result-from", "args": [1] }
+      ]
+    },
+    {
+      "name": "result-invalid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "result-from", "args": [2] }
+      ]
+    },
+    {
+      "name": "option-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "option-from", "args": [0] },
+        { "op": "invoke", "fn": "option-from", "args": [1] }
+      ]
+    },
+    {
+      "name": "option-invalid-2",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "option-from", "args": [2] }
+      ]
+    },
+    {
+      "name": "option-invalid-255",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "option-from", "args": [255] }
+      ]
+    },
+    {
+      "name": "string-utf8-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [512, 5] },
+        { "op": "invoke", "fn": "string-at", "args": [512, 0] },
+        { "op": "invoke", "fn": "string-at", "args": [65536, 0] }
+      ]
+    },
+    {
+      "name": "string-invalid-utf8",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [256, 3] }
+      ]
+    },
+    {
+      "name": "string-oob-end",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [65535, 2] }
+      ]
+    },
+    {
+      "name": "string-oob-start",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [65537, 0] }
+      ]
+    },
+    {
+      "name": "string-len-limit",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [512, 268435456] }
+      ]
+    },
+    {
+      "name": "string-ptr-overflow",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-at", "args": [4294967295, 2] }
+      ]
+    },
+    {
+      "name": "utf16-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "utf16-at", "args": [784, 1] },
+        { "op": "invoke", "fn": "utf16-at", "args": [768, 2] }
+      ]
+    },
+    {
+      "name": "utf16-lone-surrogate",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "utf16-at", "args": [784, 2] }
+      ]
+    },
+    {
+      "name": "utf16-misaligned",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "utf16-at", "args": [785, 1] }
+      ]
+    },
+    {
+      "name": "utf16-oob",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "utf16-at", "args": [65534, 2] }
+      ]
+    },
+    {
+      "name": "list-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-at", "args": [768, 3] },
+        { "op": "invoke", "fn": "list-at", "args": [768, 0] },
+        { "op": "invoke", "fn": "list-at", "args": [65536, 0] }
+      ]
+    },
+    {
+      "name": "list-misaligned",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-at", "args": [770, 1] }
+      ]
+    },
+    {
+      "name": "list-oob",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-at", "args": [65528, 4] }
+      ]
+    },
+    {
+      "name": "list-len-overflow",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-at", "args": [768, 1073741825] }
+      ]
+    },
+    {
+      "name": "retptr-valid",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-ret", "args": [64] }
+      ]
+    },
+    {
+      "name": "retptr-misaligned",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-ret", "args": [66] }
+      ]
+    },
+    {
+      "name": "retptr-oob",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "string-ret", "args": [65532] }
+      ]
+    },
+    {
+      "name": "realloc-ok",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-len", "args": [[1, 2, 3]] },
+        { "op": "invoke", "fn": "set-mode", "args": [0] },
+        { "op": "invoke", "fn": "list-len", "args": [[]] }
+      ]
+    },
+    {
+      "name": "realloc-misaligned",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "set-mode", "args": [1] },
+        { "op": "invoke", "fn": "list-len", "args": [[1, 2, 3]] }
+      ]
+    },
+    {
+      "name": "realloc-oob",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "set-mode", "args": [2] },
+        { "op": "invoke", "fn": "list-len", "args": [[1, 2, 3]] }
+      ]
+    },
+    {
+      "name": "realloc-may-leave-and-poison",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "set-mode", "args": [3] },
+        { "op": "invoke", "fn": "list-len", "args": [[1, 2, 3]] },
+        { "op": "invoke", "fn": "char-from", "args": [65] }
+      ]
+    },
+    {
+      "name": "call-ping",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "call-ping", "args": [] }
+      ]
+    },
+    {
+      "name": "host-arg-type-error",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": ["x"] },
+        { "op": "invoke", "fn": "char-from", "args": [65] }
+      ]
+    },
+    {
+      "name": "host-arg-int-range",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "char-from", "args": [4294967361] },
+        { "op": "invoke", "fn": "char-from", "args": [-1] },
+        { "op": "invoke", "fn": "char-from", "args": [65] }
+      ]
+    },
+    {
+      "name": "host-arg-list-range",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-len", "args": [[4294967296]] },
+        { "op": "invoke", "fn": "list-len", "args": [[0, 4294967295]] }
+      ]
+    },
+    {
+      "name": "host-arg-list-type",
+      "host_mock": { "kind": "ping" },
+      "steps": [
+        { "op": "invoke", "fn": "list-len", "args": [[1, "x"]] },
+        { "op": "invoke", "fn": "list-len", "args": [[1]] }
+      ]
+    }
+  ]
+}

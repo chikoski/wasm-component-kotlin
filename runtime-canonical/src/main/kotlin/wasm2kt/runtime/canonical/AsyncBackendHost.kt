@@ -95,8 +95,8 @@ class UnsupportedAsyncIntrinsicException(val kind: String) :
     UnsupportedOperationException("Component intrinsic not supported by this backend: $kind")
 
 /**
- * Backend-neutral host contract required by [AsyncAbi] so `:runtime-chicory` and `:runtime-aot`
- * share one Component Model async ABI implementation (ADR-0023 Phase 3).
+ * Host contract required by [AsyncAbi] for the Component Model async ABI implementation in
+ * `:runtime-aot` (ADR-0023 Phase 3, ADR-0027).
  */
 @InternalWasm2KtApi
 interface AsyncBackendHost {

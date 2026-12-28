@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Test-only helpers (not published): drive backends with JSON-written values, typed by a component's
-// plan.json (ADR-0015). Kept at JVM 17 so runtime-chicory's tests can use it.
+// plan.json (ADR-0015). Kept at JVM 17 so runtime and integration tests can use it.
 plugins {
     id("org.jetbrains.kotlin.jvm")
 }

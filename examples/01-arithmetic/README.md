@@ -36,7 +36,7 @@ package com.example.arithmetic
 import java.nio.file.Path
 
 class Session internal constructor(
-    runtimeSession: WasmtimeSession,
+    runtimeSession: ComponentSession,
 ) : WitSession(runtimeSession)
 
 fun openSession(wasmPath: Path, imports: ImportsFactory = ImportsFactory.EMPTY): Session { /* ... */ }

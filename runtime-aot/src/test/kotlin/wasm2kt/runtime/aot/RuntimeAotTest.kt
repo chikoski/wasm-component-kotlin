@@ -449,6 +449,39 @@ class RuntimeAotTest {
         assertEquals(0, spill.f32.size)
         assertEquals(0, spill.f64.size)
         assertEquals(1, spill.refs.size)
+        assertEquals(0, spill.v128.size)
+
+        val spillWithV128 = AotSpillFrame(0, 0, 0, 0, 0, 3)
+        assertEquals(6, spillWithV128.v128.size)
+
+        val v128Global = V128Global(1L, 2L)
+        AotOps.setV128Global(0x1122_3344_5566_7788L, -1L, v128Global)
+        assertEquals(0x1122_3344_5566_7788L, v128Global.lo)
+        assertEquals(-1L, v128Global.hi)
+        assertEquals("(XX)X", WasmTypeSignatures.canonical(listOf(WasmValKind.V128, WasmValKind.V128), listOf(WasmValKind.V128)))
+
+        // Atomic 16-byte SIMD store traps without partial write when crossing page end
+        val simdMem = LinearMemory(1, 1)
+        val endAddr = LinearMemory.PAGE_SIZE - 8
+        simdMem.storeI64(endAddr, 0xCAFE_BABE_1234_5678uL.toLong())
+        assertThrows<ComponentTrapException> {
+            storeV128(endAddr, 0x1111_1111_1111_1111L, 0x2222_2222_2222_2222L, simdMem)
+        }
+        assertEquals(0xCAFE_BABE_1234_5678uL.toLong(), simdMem.loadI64(endAddr))
+        assertThrows<ComponentTrapException> {
+            storeV128(endAddr, 0x1111L, 0x2222L, simdMem.fixedBackingArray())
+        }
+        assertEquals(0xCAFE_BABE_1234_5678uL.toLong(), simdMem.loadI64(endAddr))
+        storeV128(LinearMemory.PAGE_SIZE - 16, 0x0102_0304_0506_0708L, 0x1112_1314_1516_1718L, simdMem)
+        val ea = checkV128Bounds(LinearMemory.PAGE_SIZE - 16, simdMem)
+        assertEquals(0x0102_0304_0506_0708L, LinearMemory.readI64Verified(simdMem.backingArray(), ea))
+        assertEquals(0x1112_1314_1516_1718L, LinearMemory.readI64Verified(simdMem.backingArray(), ea + 8))
+
+        // Widening load expansion helpers (sign- and zero-extension across negative bytes/shorts)
+        assertEquals(0xFFFF_007F_FF80_0001uL.toLong(), extendI8x4ToI16x4S(0xFF_7F_80_01u.toInt()))
+        assertEquals(0x00FF_007F_0080_0001L, extendI8x4ToI16x4U(0xFF_7F_80_01u.toInt()))
+        assertEquals(0xFFFF_8000_0000_7FFFuL.toLong(), extendI16x2ToI32x2S(0x8000_7FFFu.toInt()))
+        assertEquals(0x0000_8000_0000_7FFFL, extendI16x2ToI32x2U(0x8000_7FFFu.toInt()))
 
         // Bit-exact float abs/neg/copysign/trunc/ceil/floor/sqrt with sNaN and -0.0 preservation
         val snan32 = java.lang.Float.intBitsToFloat(0x7F80_0123)

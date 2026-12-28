@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "counter",
+  "sessions": [
+    {
+      "name": "lifecycle",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "[constructor]counter",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.increment",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.add",
+          "kind": "ok",
+          "poisoned": false,
+          "value": null
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 8
+        },
+        {
+          "op": "invoke",
+          "fn": "[constructor]counter",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 2
+        },
+        {
+          "op": "invoke",
+          "fn": "[static]counter.merge",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 3
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 108
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "host_arg_error",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 8
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 3,
+          "value": null
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 1,
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "duplicate-borrow-own",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "[constructor]counter",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 1
+        },
+        {
+          "op": "invoke",
+          "fn": "[static]counter.merge",
+          "kind": "duplicate_borrow_own",
+          "poisoned": false
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 10
+        },
+        {
+          "op": "invoke",
+          "fn": "[constructor]counter",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 2
+        },
+        {
+          "op": "invoke",
+          "fn": "[method]counter.get-value",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 10
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 1,
+          "value": null
+        },
+        {
+          "op": "drop-resource",
+          "kind": "ok",
+          "poisoned": false,
+          "handle": 2,
+          "value": null
+        }
+      ]
+    }
+  ]
+}

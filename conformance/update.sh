@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the Component Model reference tests (test/ of WebAssembly/component-model) at a commit into
 # conformance/component-model/, with their license. Usage: conformance/update.sh <commit>
-# Run the conformance tests afterwards and update conformance/skip.txt (#30).
+# Run the conformance tests afterwards and update conformance/skip-aot.txt (#30, #188).
 set -euo pipefail
 commit="${1:?usage: conformance/update.sh <commit>}"
 here="$(cd "$(dirname "$0")" && pwd)"

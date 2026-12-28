@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "arithmetic",
+  "sessions": [
+    {
+      "name": "basic",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "add",
+          "kind": "ok",
+          "poisoned": false,
+          "value": -2147483647
+        },
+        {
+          "op": "invoke",
+          "fn": "sub",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 15
+        },
+        {
+          "op": "invoke",
+          "fn": "mul",
+          "kind": "ok",
+          "poisoned": false,
+          "value": -56
+        },
+        {
+          "op": "invoke",
+          "fn": "div",
+          "kind": "ok",
+          "poisoned": false,
+          "value": -25
+        }
+      ]
+    }
+  ]
+}

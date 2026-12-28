@@ -11,7 +11,7 @@ Timings for each path are in [Performance and Size](performance.md).
 | :--- | :--- | :--- |
 | Generated function | `context(session: Session) fun scale(...)`, etc. | Accepts Kotlin values and invokes `session.runtimeSession.invoke(name, args, encode, decode)` (or direct `AOT` instance methods) |
 | `HostResourceBoundSession` | Generated code (`WitSupport.kt`) | Serializes calls with `@Synchronized` and binds the session's `HostResourceTable` to the thread for the duration of the call ([ADR-0008](../../adr/0008-host-defined-resources.md), Japanese; [#75](https://github.com/chikoski/wasm-component-kotlin/issues/75)) |
-| `BackendWasmtimeSession` | Generated code | Bridges to `ComponentBackend` (Chicory / AOT async), caches resolved function indices, and writes arguments to `WitWriter` |
+| `BackendComponentSession` | Generated code | Bridges to `ComponentBackend` (AOT async), caches resolved function indices, and writes arguments to `WitWriter` |
 | `FfmWasmtimeSession` / `JniWasmtimeSession` | Generated code | Same role for the Wasmtime bridge |
 | `WitWriter` / `WitReader` | `runtime-api` | Reads and writes the binary value format ([ADR-0015](../../adr/0015-binary-value-boundary.md), Japanese) |
 | `ChicoryComponent` | `runtime-chicory` | Resolves names, lowers/lifts Canonical ABI values, and calls core functions for `CHICORY` opt-out |
@@ -34,7 +34,7 @@ Timings for each path are in [Performance and Size](performance.md).
 ```mermaid
 sequenceDiagram
     participant G as Generated function
-    participant B as BackendWasmtimeSession
+    participant B as BackendComponentSession
     participant C as ChicoryComponent
     participant W as core wasm (AOT)
     G->>B: invoke(name, args, encode, decode)
@@ -117,6 +117,6 @@ The `AOT` backend ([ADR-0023](../../adr/0023-custom-wasm-compiler-and-static-jvm
 
 For synchronous components, calls bypass `WitWriter`, `WitReader`, `ComponentBackend.invoke`, and `Linker`, calling exported implementations in `<Name>Component.Instance` directly from internal methods on the generated `Session`. Exports and local host imports lower and lift directly against `DirectCanonicalAbi` and `LinearMemory`; only external interfaces shared via `with` connect to `Linker` through `AotMappedImportBridge`.
 
-For asynchronous and WASI 0.3 components, calls go through `BackendWasmtimeSession` and `WitWriter`/`WitReader` to `AotComponentBackend`. `AotComponentBackend` coordinates with the shared `AsyncAbi` in `:runtime-canonical` via `AsyncBackendHost`, and host imports connect to `suspend fun` and WASI 0.3 host implementations via `callHostAsyncAware`.
+For asynchronous and WASI 0.3 components, calls go through `BackendComponentSession` and `WitWriter`/`WitReader` to `AotComponentBackend`. `AotComponentBackend` coordinates with the shared `AsyncAbi` in `:runtime-canonical` via `AsyncBackendHost`, and host imports connect to `suspend fun` and WASI 0.3 host implementations via `callHostAsyncAware`.
 
 Separating synchronous and asynchronous wiring allows R8 to strip `WitWriter`, `Linker`, and `AsyncAbi` classes from purely synchronous release binaries.

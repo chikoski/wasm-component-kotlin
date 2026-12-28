@@ -52,12 +52,31 @@ internal object AndroidWiring {
 
         val androidComponents = project.extensions.getByType(AndroidComponentsExtension::class.java)
         androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-            val variantCap = variant.name.replaceFirstChar(Char::uppercaseChar)
+            val variantName = variant.name
+            val variantCap = variantName.replaceFirstChar(Char::uppercaseChar)
+            val minSdkApi = variant.minSdk.apiLevel
+            val minSdkCode = variant.minSdk.codename
             for (c in components) {
+                val verifyAndroidApi = project.tasks.register(
+                    "wasm2ktVerifyAndroidApi${c.cap}$variantCap",
+                    Wasm2KtVerifyAndroidApiTask::class.java,
+                ) { t ->
+                    t.group = Wasm2KtPlugin.GROUP
+                    t.description = "Verifies Android minSdk compatibility for the '${c.component.name}' component ($variantName)."
+                    t.coreFeatures.set(c.check.flatMap { it.coreFeatures })
+                    t.componentName.set(c.component.name)
+                    t.sourceName.set(c.component.source.map { it.asFile.name })
+                    t.variantName.set(variantName)
+                    t.minSdkApiLevel.set(minSdkApi)
+                    if (minSdkCode != null) {
+                        t.minSdkCodename.set(minSdkCode)
+                    }
+                    t.stamp.set(c.buildBaseDir.map { it.file("android-api-verified-$variantName.stamp") })
+                }
                 val shared = c.generate
                 val perVariant = project.tasks.register("${shared.name}$variantCap", Wasm2KtGenerateTask::class.java) { t ->
                     t.group = Wasm2KtPlugin.GROUP
-                    t.description = "Generates Kotlin bindings for the '${c.component.name}' component (${variant.name})."
+                    t.description = "Generates Kotlin bindings for the '${c.component.name}' component ($variantName)."
                     t.decomposedDir.set(c.decompose.flatMap { it.outputDir })
                     t.componentName.set(c.component.name)
                     t.packageName.set(c.component.packageName)
@@ -65,7 +84,7 @@ internal object AndroidWiring {
                     t.backend.set(shared.flatMap { it.backend })
                     t.world.set(c.component.world)
                     t.interfaceMappings.set(c.component.interfaceMappings)
-                    t.dependsOn(c.check)
+                    t.dependsOn(c.check, verifyAndroidApi)
                     // Libraries that may provide interfaces (ADR-0014): the classes jars of this variant's module
                     // and project dependencies. Not `variant.compileClasspath`, which also holds the app's own
                     // compiled classes and would make generating depend on compiling.

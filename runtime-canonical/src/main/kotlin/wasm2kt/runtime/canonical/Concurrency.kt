@@ -384,7 +384,6 @@ class Task(
     override var numBorrows = 0
     val lenders = ArrayList<ResourceHandle>()
     var implicitThread: GuestThread? = null
-    val threads = ArrayList<GuestThread>()
 
     fun releaseLenders() {
         for (h in lenders) h.numLends--
@@ -420,7 +419,6 @@ class Task(
     }
 
     fun registerThread(thread: GuestThread) {
-        threads += thread
         thread.index = inst.threads.add(thread)
     }
 
@@ -430,13 +428,15 @@ class Task(
         if (ftAsync && needsExclusive() && inst.exclusiveThread === thread) inst.exclusiveThread = null
     }
 
+    /**
+     * Removes [thread] from its instance thread table. Per Component Model PR #767, exiting
+     * even the last thread of an unresolved task does not trap; the task stays unresolved.
+     */
     fun unregisterThread(thread: GuestThread) {
-        threads.remove(thread)
-        if (threads.isEmpty()) {
-            if (state != State.RESOLVED) trap("The task exited without returning a result (task.return)")
+        thread.index?.let {
+            inst.threads.remove(it)
+            thread.index = null
         }
-        thread.index?.let { inst.threads.remove(it) }
-        thread.index = null
     }
 
     fun requestCancellation() {

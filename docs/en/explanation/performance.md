@@ -867,11 +867,49 @@ At 16 B `checksum-bytes`, `wasm-opt` lowered `rust-stack64k` `128.30 ns` → `49
 
 ---
 
-## 17. Re-Running Benchmarks
+## 17. Fixed-Width SIMD128 R8 Size Impact and Host JVM Measurements
+
+Issues `#352` and `#353` implement all 236 Fixed-Width SIMD128 instructions using the 2-`long` (`lo`, `hi`) representation defined in [ADR-0029](../../adr/0029-core-wasm-simd128-and-relaxed-simd-aot-design.md), with complex lane operations factored into stateless top-level static methods in `:runtime-aot` so R8 can tree-shake unused instructions.
+
+### 17.1 Android R8 DEX Size Impact
+
+Building `samples/android :app:assembleRelease` (`compileSdk 35`, `minSdk 26`, AGP `9.5.3`, Kotlin `2.5.0`, `isMinifyEnabled = true`) produced a `69,757 B` APK with `93,932 B` total uncompressed DEX (`classes.dex` `67,320 B`, `classes2.dex` `26,612 B`). None of `WasmSimdMemOps`, `WasmSimdIntOps`, `WasmSimdFloatOps`, `WasmSimdShuffleOps`, `V128Result`, or `V128Global` appeared in the R8 mapping file, confirming `0 B` DEX overhead for components that do not use SIMD128.
+
+To establish the upper bound when every SIMD128 runtime helper is retained, all six classes were compiled directly with `d8 --release --min-api 26`:
+
+| Target | Raw `.class` Total | Uncompressed DEX | DEX Classes | DEX Method IDs |
+| :--- | ---: | ---: | ---: | ---: |
+| Retained in non-SIMD Android app (`samples/android`) | — | 0 B | 0 | 0 |
+| All 6 SIMD runtime classes unshaken (`d8`) | 50,281 B | 30,728 B | 6 | 218 |
+
+Raw `.class` breakdown: `WasmSimdIntOps` `23,040 B`, `WasmSimdMemOps` `12,828 B`, `WasmSimdFloatOps` `9,846 B`, `WasmSimdShuffleOps` `1,477 B`, and `V128Result` + `V128Global` `3,090 B`. Because R8 strips unused static methods individually, the SIMD128 runtime helper overhead for a component falls between `0 B` and at most `30,728 B` depending on which instructions it uses.
+
+### 17.2 Host JVM Scalar vs. SIMD128 Execution Time
+
+Measured on Apple Silicon macOS with OpenJDK `21.0.13.0.2` via `./gradlew -Pwasm2kt.bench :benchmarks:benchSimd` (2 s warmup, median of five 0.7 s rounds, with exact output parity verified before timing):
+
+| Kernel | Variant | Median | Min | Max |
+| :--- | :--- | ---: | ---: | ---: |
+| `xor-32k` (32 KiB byte XOR) | Scalar `i8` | 5.78 µs | 5.75 µs | 5.79 µs |
+| `xor-32k` (32 KiB byte XOR) | Scalar `i64` | 10.59 µs | 10.53 µs | 10.91 µs |
+| `xor-32k` (32 KiB byte XOR) | SIMD128 `v128.xor` | 13.28 µs | 13.22 µs | 13.30 µs |
+| `i8-add-32k` (32 KiB wrapping byte add) | Scalar `i8` | 5.94 µs | 5.92 µs | 5.96 µs |
+| `i8-add-32k` (32 KiB wrapping byte add) | SIMD128 `i8x16.add` | 13.64 µs | 13.57 µs | 13.70 µs |
+| `i16-dot-16k` (16,384-element signed dot product) | Scalar `i16` | 15.95 µs | 15.92 µs | 16.03 µs |
+| `i16-dot-16k` (16,384-element signed dot product) | SIMD128 `i32x4.dot_i16x8_s` | 12.00 µs | 11.97 µs | 12.04 µs |
+| `f32-add-8k` (8,192-element float add) | Scalar `f32` | 12.37 µs | 12.35 µs | 12.48 µs |
+| `f32-add-8k` (8,192-element float add) | SIMD128 `f32x4.add` | 16.14 µs | 16.09 µs | 16.25 µs |
+
+On `i16-dot-16k`, coalescing 8 pairs of `i16` loads and bounds checks into each 16-byte `v128.load` reduced median runtime from `15.95 µs` to `12.00 µs`. On `xor-32k` and `i8-add-32k`, scalar `i8` loops were faster because HotSpot C2 auto-vectorizes simple byte-array loops to ARM64 NEON, whereas `LinearMemory` 64-bit loads and stores assemble bytes with shift operations for Android API 26 compatibility (also visible in `scalar-i64` at `10.59 µs`). On `f32-add-8k`, per-lane bit reinterpretation and 2-`long` packing add overhead (`16.14 µs` vs. `12.37 µs`). The primary goal of this 2-`long` SIMD128 implementation is specification-compliant compatibility for prebuilt `+simd128` components on JVM 17 and Android API 26, rather than hardware SIMD speedup. Android ART device/emulator runtime measurements for SIMD128 kernels were not collected in this step.
+
+---
+
+## 18. Re-Running Benchmarks
 
 ```bash
 ./gradlew -Pwasm2kt.bench :benchmarks:bench          # Steady state (JVM); filter with -Pwasm2kt.bench.filter=<regex>
 ./gradlew -Pwasm2kt.bench :benchmarks:benchOverhead  # Rust overhead variants (JVM)
+./gradlew -Pwasm2kt.bench :benchmarks:benchSimd      # Scalar vs. SIMD128 core kernels (JVM)
 ./gradlew -Pwasm2kt.bench :benchmarks:benchTyped     # Typed bridge (builds via cargo)
 ./gradlew -Pwasm2kt.bench :benchmarks:coldStart      # Initial instantiation (JVM)
 ./gradlew -Pwasm2kt.bench :benchmarks:benchAsync     # Async & WASI 0.3 steady state (JVM)

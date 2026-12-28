@@ -5,15 +5,11 @@
 > [日本語](README.ja.md)
 
 A tool and runtime that generate Kotlin host bindings from WebAssembly components.
-The generated world DSL is shared across backends, letting you choose between the pure-JVM `AOT` and `CHICORY` backends or native execution via `Wasmtime`.
+Following [ADR-0027](docs/adr/0027-aot-only-recorded-oracle-and-self-hosted-decomposer.md), `wasm2kt` targets the pure-JVM `AOT` backend exclusively. Legacy `Wasmtime` and `CHICORY` runtime backends have been removed.
 
 | Backend | Execution Model | Primary Target | Entry Point |
 | :--- | :--- | :--- | :--- |
-| AOT | Default backend. The Gradle plugin compiles core modules directly into static JVM bytecode at build time. | Android minSdk 26+, pure JVM | `withSession(XxxComponent)` |
-| CHICORY | Opt-out backend. The Gradle plugin uses Chicory bytecode compilation. | Fallback for unsupported Core Wasm features or very large functions | `withSession(XxxComponent)` |
-| Wasmtime | Generates bindings with the CLI and runs natively via a Rust bridge. | Desktop JVM and server JVM | `withSession(wasmPath)` |
-
-See [Choosing a Backend](docs/en/guides/choosing-a-backend.md) for guidance.
+| AOT | The Gradle plugin compiles core modules directly into static JVM bytecode at build time. | Android minSdk 26+, pure JVM | `withSession(XxxComponent)` |
 
 ## Usage Policy and Contributions
 
@@ -51,11 +47,6 @@ import com.example.arithmetic.*
 withSession(ArithmeticComponent) {
     val sum = add(20, 7)   // 27
     val diff = sub(50, 8)  // 42
-}
-
-// Wasmtime backend (pass the path to .wasm)
-withSession(Paths.get("arithmetic.wasm")) {
-    val sum = add(20, 7)
 }
 ```
 
@@ -105,13 +96,13 @@ withSession(CounterComponent) {
 
 Requirements depend on the workflow you use. See [Compatibility and Version Requirements](docs/en/reference/compatibility.md) for details.
 
-| Item | AOT & CHICORY Gradle Plugin | Wasmtime + CLI |
-| :--- | :--- | :--- |
-| Build-time JDK | JDK 21+ (Gradle daemon) | JDK 21+ |
-| Runtime | JVM 17+ / Android `minSdk 26`+ | JVM 21+ (FFM requires `--enable-preview --enable-native-access=ALL-UNNAMED`) |
-| Kotlin | Verified with 2.5.0 | Verified with 2.5.0 |
-| Rust / `cargo` | Not required | Required (builds `rust-bridge` or typed bridges) |
-| `wasm-tools` | Not required (decomposer bundled as wasm) | Required (extracts JSON AST from `.wit` / `.wasm`) |
+| Item | AOT Gradle Plugin |
+| :--- | :--- |
+| Build-time JDK | JDK 21+ (Gradle daemon) |
+| Runtime | JVM 17+ / Android `minSdk 26`+ |
+| Kotlin | Verified with 2.5.0 |
+| Rust / `cargo` | Not required for consumers (needed only to rebuild `decomposer/` or `oracle/`) |
+| `wasm-tools` | Not required for the Gradle plugin (decomposer bundled as wasm) |
 
 ---
 
@@ -140,6 +131,6 @@ The full index is in **[docs/en/index.md](docs/en/index.md)**.
 
 Code and documentation original to this repository are licensed under the Apache License 2.0 (Copyright 2026 N. Shimizu). See [LICENSE](LICENSE) for the full text.
 
-Third-party licenses for the bundled `decomposer/dist/wasm2kt-decompose.wasm` are listed in `decomposer/dist/THIRD_PARTY_LICENSES.txt`. Files under `conformance/` are copies of external test suites and remain under their respective upstream licenses in each subdirectory.
+Third-party licenses for the self-hosted `decomposer` bundled into `:tooling` are listed in `decomposer/dist/THIRD_PARTY_LICENSES.txt`. Files under `conformance/` are copies of external test suites and remain under their respective upstream licenses in each subdirectory.
 
 `conformance/component-model/` retains the Apache License 2.0 `LICENSE` and `LICENSE-APACHE`. `conformance/core-wasm/spec/` contains only the test files from upstream `test/` (excluding `document/` and `papers/`) and is licensed under Apache License 2.0 per its `LICENSE` file.

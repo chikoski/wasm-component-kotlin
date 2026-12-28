@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "wasmtime_version": "48.0.12",
+  "fixture": "live_calc",
+  "sessions": [
+    {
+      "name": "record-imports",
+      "steps": [
+        {
+          "op": "invoke",
+          "fn": "add",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 42,
+          "host_events": [
+            "record-calc(15, 27)"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "add",
+          "kind": "ok",
+          "poisoned": false,
+          "value": 13,
+          "host_events": [
+            "record-calc(6, 7)"
+          ]
+        },
+        {
+          "op": "invoke",
+          "fn": "add",
+          "kind": "ok",
+          "poisoned": false,
+          "value": -2147483648,
+          "host_events": [
+            "record-calc(2147483647, 1)"
+          ]
+        }
+      ]
+    }
+  ]
+}
