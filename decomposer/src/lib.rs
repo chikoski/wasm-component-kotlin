@@ -824,14 +824,15 @@ fn validate_component_constraints(component_bytes: &[u8], features: WasmFeatures
 ///   `wasmparser` 0.254 still gates `global.get` of locally defined globals behind `GC`)
 /// - `EXCEPTIONS` (#341 / ADR-0031; WebAssembly 3.0 standard `try_table`, `throw`, `throw_ref`,
 ///   `exnref`/`nullexnref`, and tag section; legacy EH remains disabled)
-/// - `TAIL_CALL` (#340 / ADR-0032; `return_call` and `return_call_indirect`; `return_call_ref`
-///   remains gated behind `FUNCTION_REFERENCES` #343)
+/// - `TAIL_CALL` (#340 / ADR-0032; `return_call`, `return_call_indirect`, and `return_call_ref`)
+/// - `FUNCTION_REFERENCES` (#343 / ADR-0033; generalized reference types `(ref null? ht)`,
+///   `call_ref`, `return_call_ref`, `ref.as_non_null`, `br_on_null`, `br_on_non_null`,
+///   non-default local initialization tracking, and typed table initializers)
 ///
 /// Pending (enable as each issue completes, then update `wasm3_feature_flags_match_implemented_subset`,
 /// run `decomposer/build-wasm.sh` and `decomposer/regenerate-fixtures.sh`, and remove the
 /// corresponding entries from `conformance/core-wasm/skip.txt`):
 /// - `MEMORY64` (#342)
-/// - `FUNCTION_REFERENCES` (#343)
 /// - `GC` (#344)
 fn core_wasm_features() -> WasmFeatures {
     WasmFeatures::WASM2
@@ -840,6 +841,7 @@ fn core_wasm_features() -> WasmFeatures {
         | WasmFeatures::EXTENDED_CONST
         | WasmFeatures::EXCEPTIONS
         | WasmFeatures::TAIL_CALL
+        | WasmFeatures::FUNCTION_REFERENCES
 }
 
 /// Complete `WasmFeatures` passed to `wasmparser::Validator` and `wasmtime_environ::component::Translator`.
@@ -2092,6 +2094,41 @@ mod tests {
     }
 
     #[test]
+    fn decomposes_function_references_component() {
+        // Core module using typed function reference `(ref null 0)`, typed table initializer,
+        // `ref.as_non_null`, `call_ref`, and `return_call_ref` (#343).
+        let core_mod: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            // Type section:
+            //   type 0 = (func (param i32) (result i32))
+            //   type 1 = (func (param (ref null 0) i32) (result i32))
+            0x01, 0x0d, 0x02,
+            0x60, 0x01, 0x7f, 0x01, 0x7f,
+            0x60, 0x02, 0x63, 0x00, 0x7f, 0x01, 0x7f,
+            // Function section: func 0: type 0, func 1: type 1, func 2: type 1
+            0x03, 0x04, 0x03, 0x00, 0x01, 0x01,
+            // Table section: table 0: (ref 0) 1..1 initialized with (ref.func 0)
+            0x04, 0x0b, 0x01,
+            0x40, 0x00, 0x64, 0x00, 0x01, 0x01, 0x01, 0xd2, 0x00, 0x0b,
+            // Code section:
+            //   func 0: local.get 0; end
+            //   func 1: local.get 1; local.get 0; ref.as_non_null; call_ref 0; end
+            //   func 2: local.get 1; local.get 0; return_call_ref 0; end
+            0x0a, 0x19, 0x03,
+            0x04, 0x00, 0x20, 0x00, 0x0b,
+            0x09, 0x00, 0x20, 0x01, 0x20, 0x00, 0xd4, 0x14, 0x00, 0x0b,
+            0x08, 0x00, 0x20, 0x01, 0x20, 0x00, 0x15, 0x00, 0x0b,
+        ];
+        let mut component = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01];
+        component.push(core_mod.len() as u8);
+        component.extend_from_slice(core_mod);
+        let (_plan, modules) = decompose(&component)
+            .expect("Standard Wasm 3.0 function-references component should decompose (#343)");
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "core0.wasm");
+    }
+
+    #[test]
     fn wasm3_feature_flags_match_implemented_subset() {
         let features = decompose_features();
         assert!(features.contains(WasmFeatures::WASM2));
@@ -2100,12 +2137,12 @@ mod tests {
         assert!(features.contains(WasmFeatures::EXTENDED_CONST));
         assert!(features.contains(WasmFeatures::EXCEPTIONS));
         assert!(features.contains(WasmFeatures::TAIL_CALL));
+        assert!(features.contains(WasmFeatures::FUNCTION_REFERENCES));
         assert!(features.contains(WasmFeatures::COMPONENT_MODEL));
         assert!(!features.contains(WasmFeatures::LEGACY_EXCEPTIONS));
 
-        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#342-#344).
+        // Unimplemented Core Wasm 3.0 proposals remain disabled until promoted (#342, #344).
         assert!(!features.contains(WasmFeatures::MEMORY64));
-        assert!(!features.contains(WasmFeatures::FUNCTION_REFERENCES));
         assert!(!features.contains(WasmFeatures::GC));
         // Threads is outside published Core Wasm 3.0 even though wasmparser's draft WASM3 sets it.
         assert!(!features.contains(WasmFeatures::THREADS));
@@ -2148,19 +2185,6 @@ mod tests {
             0x05, 0x03, 0x01, 0x04, 0x01,
         ];
         assert_rejected_until_flag(memory64_core, WasmFeatures::MEMORY64, "memory64 (#342)");
-
-        // Core module declaring a typed function reference `(ref null 0)` — function-references (#343).
-        let typed_funcref_core: &[u8] = &[
-            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-            0x01, 0x09, 0x02,
-            0x60, 0x00, 0x00,
-            0x60, 0x01, 0x63, 0x00, 0x00,
-        ];
-        assert_rejected_until_flag(
-            typed_funcref_core,
-            WasmFeatures::FUNCTION_REFERENCES,
-            "typed function reference (#343)",
-        );
 
         // Core module declaring a GC struct type `(type (struct))` — wasm-gc (#344).
         let gc_struct_core: &[u8] = &[

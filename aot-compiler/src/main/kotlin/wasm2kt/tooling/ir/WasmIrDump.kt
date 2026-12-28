@@ -60,7 +60,8 @@ object WasmIrDump {
 
     private fun StringBuilder.dumpTables(module: IrModule) {
         for (t in module.definedTables) {
-            appendLine("  table[${t.index}] ${formatTableType(t.type)}")
+            val initPart = t.initExpr?.let { " = (${formatConstExpr(it)})" } ?: ""
+            appendLine("  table[${t.index}] ${formatTableType(t.type)}$initPart")
         }
     }
 
@@ -157,11 +158,15 @@ object WasmIrDump {
             val targets = op.targets.joinToString(", ") { formatBranchTarget(it) }
             "br_table [$targets] default=${formatBranchTarget(op.defaultTarget)}"
         }
+        is WasmOp.BrOnNull -> "br_on_null ${formatBranchTarget(op.target)}"
+        is WasmOp.BrOnNonNull -> "br_on_non_null ${formatBranchTarget(op.target)}"
         is WasmOp.Return -> "return ${op.resultTypes.joinToString(",") { it.mnemonic }}"
         is WasmOp.Call -> "call ${op.funcIndex} ${formatSig(op.funcType.params, op.funcType.results)}"
         is WasmOp.CallIndirect -> "call_indirect type=${op.typeIndex} table=${op.tableIndex}"
         is WasmOp.ReturnCall -> "return_call ${op.funcIndex} ${formatSig(op.funcType.params, op.funcType.results)}"
         is WasmOp.ReturnCallIndirect -> "return_call_indirect type=${op.typeIndex} table=${op.tableIndex}"
+        is WasmOp.CallRef -> "call_ref type=${op.typeIndex}"
+        is WasmOp.ReturnCallRef -> "return_call_ref type=${op.typeIndex}"
         is WasmOp.TryTable -> {
             val clauses = op.catches.joinToString(", ") { formatCatchClause(it) }
             "try_table #${op.blockId} ${formatSig(op.params, op.results)} [$clauses]"
@@ -182,6 +187,7 @@ object WasmIrDump {
         is WasmOp.RefNull -> "ref.null ${op.valType.mnemonic}"
         is WasmOp.RefIsNull -> "ref.is_null:${op.refType.mnemonic}"
         is WasmOp.RefFunc -> "ref.func ${op.funcIndex}"
+        is WasmOp.RefAsNonNull -> "ref.as_non_null:${op.operandType.mnemonic}"
         is WasmOp.TableGet -> "table.get ${op.tableIndex}"
         is WasmOp.TableSet -> "table.set ${op.tableIndex}"
         is WasmOp.TableInit -> "table.init elem=${op.elemIndex} table=${op.tableIndex}"

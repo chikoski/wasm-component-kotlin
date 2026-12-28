@@ -626,11 +626,7 @@ class AotCoreCompilerTest {
                             spillField.v128[base] = r.lo
                             spillField.v128[base + 1] = r.hi
                         }
-                        wasm2kt.tooling.ir.IrValType.FUNCREF,
-                        wasm2kt.tooling.ir.IrValType.EXTERNREF,
-                        wasm2kt.tooling.ir.IrValType.EXNREF,
-                        wasm2kt.tooling.ir.IrValType.NULLEXNREF,
-                        -> spillField.refs[refs[0]++] = v
+                        is wasm2kt.tooling.ir.IrValType.Ref -> spillField.refs[refs[0]++] = v
                     }
                 }
             }

@@ -386,6 +386,16 @@ object AotCoreCompiler {
                 }
                 return DispatchCallSite("${pkgPrefix}${baseSimpleName}Dispatch_0", "callIndirect_0", desc)
             }
+            override fun callRefDispatcher(funcType: IrFuncType): DispatchCallSite {
+                val direct = AotNames.countDirectParams(funcType.params)
+                val desc = buildString {
+                    append('(')
+                    for (i in 0 until direct) append(AotNames.paramJvmDesc(funcType.params[i]))
+                    append(AotNames.FUNC_REF_DESC).append('L').append(instanceInternalName).append(';').append(')')
+                    append(AotNames.returnTypeDesc(instanceInternalName, funcType.results))
+                }
+                return DispatchCallSite("${pkgPrefix}${baseSimpleName}Dispatch_0", "callRef_0", desc)
+            }
             override fun isSharedGlobal(globalIndex: Int): Boolean = sharedGlobals.getOrElse(globalIndex) { false }
             override fun isFixedSizeMemory(memoryIndex: Int): Boolean = memoryIndex in fixedSizeMemories
             override fun fixedMemoryPages(memoryIndex: Int): Int? = fixedSizeMemories[memoryIndex]

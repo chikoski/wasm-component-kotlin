@@ -69,6 +69,20 @@ sealed interface WasmOp {
         override val mnemonic: String get() = "br_table"
     }
 
+    data class BrOnNull(
+        val target: IrBranchTarget,
+        val refType: IrStackType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "br_on_null"
+    }
+
+    data class BrOnNonNull(
+        val target: IrBranchTarget,
+        val refType: IrStackType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "br_on_non_null"
+    }
+
     data class Return(val resultTypes: List<IrValType>) : WasmOp {
         override val mnemonic: String get() = "return"
     }
@@ -101,6 +115,20 @@ sealed interface WasmOp {
         val funcType: IrFuncType,
     ) : WasmOp {
         override val mnemonic: String get() = "return_call_indirect"
+    }
+
+    data class CallRef(
+        val typeIndex: Int,
+        val funcType: IrFuncType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "call_ref"
+    }
+
+    data class ReturnCallRef(
+        val typeIndex: Int,
+        val funcType: IrFuncType,
+    ) : WasmOp {
+        override val mnemonic: String get() = "return_call_ref"
     }
 
     data class TryTable(
@@ -167,6 +195,10 @@ sealed interface WasmOp {
 
     data class RefFunc(val funcIndex: Int) : WasmOp {
         override val mnemonic: String get() = "ref.func"
+    }
+
+    data class RefAsNonNull(val operandType: IrStackType) : WasmOp {
+        override val mnemonic: String get() = "ref.as_non_null"
     }
 
     // --- Table instructions ---

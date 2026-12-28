@@ -99,7 +99,7 @@ internal class LocalFrameLayout(
             IrValType.I64 -> 1
             IrValType.F32 -> 2
             IrValType.F64 -> 3
-            IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> 4
+            is IrValType.Ref -> 4
             IrValType.V128 -> 5
         }
 
@@ -303,7 +303,7 @@ internal object IrMethodSplitter {
         if (!node.entryJvmReachable) return false
         return when (node) {
             is IrNode.InsnNode -> when (node.insn.op) {
-                is WasmOp.Throw, is WasmOp.ThrowRef, is WasmOp.Call, is WasmOp.CallIndirect -> true
+                is WasmOp.Throw, is WasmOp.ThrowRef, is WasmOp.Call, is WasmOp.CallIndirect, is WasmOp.CallRef -> true
                 else -> false
             }
             is IrNode.BlockNode -> node.body.any(::nodeMayThrow)
@@ -407,7 +407,7 @@ internal object IrMethodSplitter {
                                     if (op.funcIndex == fn.index) hasRootSelfTailCall = true
                                     else hasRootNonSelfTailCall = true
                                 }
-                                is WasmOp.ReturnCallIndirect -> hasRootNonSelfTailCall = true
+                                is WasmOp.ReturnCallIndirect, is WasmOp.ReturnCallRef -> hasRootNonSelfTailCall = true
                                 else -> {}
                             }
                         }
@@ -454,7 +454,7 @@ internal object IrMethodSplitter {
                 IrValType.I64 -> i64++
                 IrValType.F32 -> f32++
                 IrValType.F64 -> f64++
-                IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> ref++
+                is IrValType.Ref -> ref++
                 IrValType.V128 -> v128++
             }
         }
@@ -1152,7 +1152,7 @@ internal object IrMethodSplitter {
                 when (node) {
                     is IrNode.InsnNode -> {
                         when (val op = node.insn.op) {
-                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect, is WasmOp.Throw, WasmOp.ThrowRef -> {
+                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect, is WasmOp.ReturnCallRef, is WasmOp.Throw, WasmOp.ThrowRef -> {
                                 reachable = false
                             }
                             is WasmOp.Br -> {
@@ -1162,6 +1162,16 @@ internal object IrMethodSplitter {
                                 reachable = false
                             }
                             is WasmOp.BrIf -> {
+                                if (op.target.targetKind != IrBlockKind.LOOP) {
+                                    targetedBlocks.add(op.target.targetBlockId)
+                                }
+                            }
+                            is WasmOp.BrOnNull -> {
+                                if (op.target.targetKind != IrBlockKind.LOOP) {
+                                    targetedBlocks.add(op.target.targetBlockId)
+                                }
+                            }
+                            is WasmOp.BrOnNonNull -> {
                                 if (op.target.targetKind != IrBlockKind.LOOP) {
                                     targetedBlocks.add(op.target.targetBlockId)
                                 }
@@ -1249,11 +1259,11 @@ internal object IrMethodSplitter {
                 curLive = when (node) {
                     is IrNode.InsnNode -> {
                         val before = when (val op = node.insn.op) {
-                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect -> BitSet()
+                            is WasmOp.Unreachable, is WasmOp.Return, is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect, is WasmOp.ReturnCallRef -> BitSet()
                             is WasmOp.Throw, WasmOp.ThrowRef -> BitSet().apply {
                                 for (cid in enclosingCatchTargets) targetLive[cid]?.let { or(it) }
                             }
-                            is WasmOp.Call, is WasmOp.CallIndirect -> BitSet().apply {
+                            is WasmOp.Call, is WasmOp.CallIndirect, is WasmOp.CallRef -> BitSet().apply {
                                 or(curLive)
                                 for (cid in enclosingCatchTargets) targetLive[cid]?.let { or(it) }
                             }
@@ -1265,6 +1275,14 @@ internal object IrMethodSplitter {
                                 targetLive[op.defaultTarget.targetBlockId]?.let { or(it) }
                             }
                             is WasmOp.BrIf -> BitSet().apply {
+                                or(curLive)
+                                targetLive[op.target.targetBlockId]?.let { or(it) }
+                            }
+                            is WasmOp.BrOnNull -> BitSet().apply {
+                                or(curLive)
+                                targetLive[op.target.targetBlockId]?.let { or(it) }
+                            }
+                            is WasmOp.BrOnNonNull -> BitSet().apply {
                                 or(curLive)
                                 targetLive[op.target.targetBlockId]?.let { or(it) }
                             }
@@ -1379,7 +1397,7 @@ internal object IrMethodSplitter {
                     is WasmOp.Return -> {
                         node.externalBranches += BranchRef(0, null, op.resultTypes.size, insn.stackBefore.size)
                     }
-                    is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect -> {
+                    is WasmOp.ReturnCall, is WasmOp.ReturnCallIndirect, is WasmOp.ReturnCallRef -> {
                         node.externalBranches += BranchRef(TAIL_CALL_BLOCK_ID, null, 0, insn.stackBefore.size)
                     }
                     is WasmOp.Br -> {
@@ -1395,6 +1413,22 @@ internal object IrMethodSplitter {
                             op.target.targetBlockId,
                             op.target,
                             1 + op.target.labelTypes.size,
+                            insn.stackBefore.size,
+                        )
+                    }
+                    is WasmOp.BrOnNull -> {
+                        node.externalBranches += BranchRef(
+                            op.target.targetBlockId,
+                            op.target,
+                            1 + op.target.labelTypes.size,
+                            insn.stackBefore.size,
+                        )
+                    }
+                    is WasmOp.BrOnNonNull -> {
+                        node.externalBranches += BranchRef(
+                            op.target.targetBlockId,
+                            op.target,
+                            op.target.labelTypes.size,
                             insn.stackBefore.size,
                         )
                     }
@@ -1689,19 +1723,23 @@ internal object IrMethodSplitter {
         is WasmOp.If -> 1 + op.params.size
         is WasmOp.Br -> op.target.labelTypes.size
         is WasmOp.BrIf -> 1 + op.target.labelTypes.size
+        is WasmOp.BrOnNull -> 1 + op.target.labelTypes.size
+        is WasmOp.BrOnNonNull -> op.target.labelTypes.size
         is WasmOp.BrTable -> 1 + op.defaultTarget.labelTypes.size
         is WasmOp.Return -> op.resultTypes.size
         is WasmOp.Call -> op.funcType.params.size
         is WasmOp.CallIndirect -> op.funcType.params.size + 1
+        is WasmOp.CallRef -> op.funcType.params.size + 1
         is WasmOp.ReturnCall -> op.funcType.params.size
         is WasmOp.ReturnCallIndirect -> op.funcType.params.size + 1
+        is WasmOp.ReturnCallRef -> op.funcType.params.size + 1
         is WasmOp.TryTable -> op.params.size
         is WasmOp.Throw -> op.tagType.params.size
         WasmOp.ThrowRef -> 1
         is WasmOp.Drop -> 1
         is WasmOp.Select -> 3
         is WasmOp.LocalGet, is WasmOp.GlobalGet, is WasmOp.RefNull, is WasmOp.RefFunc -> 0
-        is WasmOp.LocalSet, is WasmOp.LocalTee, is WasmOp.GlobalSet, is WasmOp.RefIsNull -> 1
+        is WasmOp.LocalSet, is WasmOp.LocalTee, is WasmOp.GlobalSet, is WasmOp.RefIsNull, is WasmOp.RefAsNonNull -> 1
         is WasmOp.TableGet -> 1
         is WasmOp.TableSet -> 2
         is WasmOp.TableInit -> 3
@@ -1743,6 +1781,8 @@ internal object IrMethodSplitter {
         is WasmOp.Unreachable -> 4
         is WasmOp.Br -> 6 + (insn.stackBefore.size - op.target.unwindHeight).coerceAtLeast(0) * 3
         is WasmOp.BrIf -> 10 + (insn.stackBefore.size - 1 - op.target.unwindHeight).coerceAtLeast(0) * 3
+        is WasmOp.BrOnNull -> 12 + (insn.stackBefore.size - 1 - op.target.unwindHeight).coerceAtLeast(0) * 3
+        is WasmOp.BrOnNonNull -> 12 + (insn.stackBefore.size - op.target.unwindHeight).coerceAtLeast(0) * 3
         is WasmOp.BrTable -> 24 + op.targets.size * 10
         is WasmOp.Return -> 10 + op.resultTypes.size * 3
         is WasmOp.Call -> {
@@ -1750,8 +1790,10 @@ internal object IrMethodSplitter {
             8 + ft.results.size * 4
         }
         is WasmOp.CallIndirect -> 18 + op.funcType.params.size * 2 + op.funcType.results.size * 4
+        is WasmOp.CallRef -> 16 + op.funcType.params.size * 2 + op.funcType.results.size * 4
         is WasmOp.ReturnCall -> 24 + op.funcType.params.size * 12 + (insn.stackBefore.size - op.funcType.params.size).coerceAtLeast(0) * 2
         is WasmOp.ReturnCallIndirect -> 36 + op.funcType.params.size * 12 + (insn.stackBefore.size - op.funcType.params.size - 1).coerceAtLeast(0) * 2
+        is WasmOp.ReturnCallRef -> 32 + op.funcType.params.size * 12 + (insn.stackBefore.size - op.funcType.params.size - 1).coerceAtLeast(0) * 2
         is WasmOp.Throw -> 20 + op.tagType.params.size * 10
         WasmOp.ThrowRef -> 14
         is WasmOp.Drop -> 3
@@ -1763,6 +1805,7 @@ internal object IrMethodSplitter {
         is WasmOp.GlobalSet -> if (op.valType == IrValType.V128) 20 else 6
         is WasmOp.RefNull, is WasmOp.RefFunc -> 10
         is WasmOp.RefIsNull -> 10
+        is WasmOp.RefAsNonNull -> 14
         is WasmOp.TableGet, is WasmOp.TableSet, is WasmOp.TableGrow, is WasmOp.TableSize -> 8
         is WasmOp.TableInit, is WasmOp.TableCopy, is WasmOp.TableFill, is WasmOp.ElemDrop -> 12
         is WasmOp.Load -> 12

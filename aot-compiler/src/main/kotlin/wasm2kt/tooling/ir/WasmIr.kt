@@ -1,28 +1,253 @@
 package wasm2kt.tooling.ir
 
+import java.security.MessageDigest
+import java.util.Base64
+
 /**
- * Scalar and reference value types supported by the Core Wasm typed IR.
+ * WebAssembly 3.0 heap type for generalized reference types (ADR-0033).
  */
-enum class IrValType(
-    val mnemonic: String,
-    val signatureCode: Char,
-) {
-    I32("i32", 'I'),
-    I64("i64", 'J'),
-    F32("f32", 'F'),
-    F64("f64", 'D'),
-    V128("v128", 'X'),
-    FUNCREF("funcref", 'R'),
-    EXTERNREF("externref", 'E'),
-    EXNREF("exnref", 'N'),
-    NULLEXNREF("nullexnref", 'Z'),
-    ;
+sealed interface IrHeapType {
+    val mnemonic: String
+    val erasedCode: Char
 
-    fun isRef(): Boolean =
-        this == FUNCREF || this == EXTERNREF || this == EXNREF || this == NULLEXNREF
+    data object Func : IrHeapType {
+        override val mnemonic: String get() = "func"
+        override val erasedCode: Char get() = 'R'
+    }
 
+    data object Extern : IrHeapType {
+        override val mnemonic: String get() = "extern"
+        override val erasedCode: Char get() = 'E'
+    }
+
+    data object Exn : IrHeapType {
+        override val mnemonic: String get() = "exn"
+        override val erasedCode: Char get() = 'N'
+    }
+
+    data object NoExn : IrHeapType {
+        override val mnemonic: String get() = "noexn"
+        override val erasedCode: Char get() = 'N'
+    }
+
+    data class TypeIndex(val index: Int) : IrHeapType {
+        override val mnemonic: String get() = index.toString()
+        override val erasedCode: Char get() = 'R'
+    }
+}
+
+/**
+ * Scalar, vector, and generalized reference value types supported by the Core Wasm typed IR (ADR-0033).
+ */
+sealed interface IrValType {
+    val mnemonic: String
+
+    /**
+     * Erased single-character value kind (`I`, `J`, `F`, `D`, `X`, `R`, `E`, `N`) used for JVM
+     * storage layout and multi-value tuple class naming (`$Result_*`).
+     */
+    val erasedCode: Char
+
+    /** Alias of [erasedCode] retained for backward compatibility with scalar-code callers. */
+    val signatureCode: Char get() = erasedCode
+
+    fun isRef(): Boolean = this is Ref
+
+    fun isNullableRef(): Boolean = this is Ref && nullable
+
+    fun isDefaultable(): Boolean = this !is Ref || nullable
+
+    fun isFuncRefHierarchy(): Boolean =
+        this is Ref && (heapType == IrHeapType.Func || heapType is IrHeapType.TypeIndex)
+
+    fun isExternRefHierarchy(): Boolean =
+        this is Ref && heapType == IrHeapType.Extern
+
+    fun isExnRefHierarchy(): Boolean =
+        this is Ref && (heapType == IrHeapType.Exn || heapType == IrHeapType.NoExn)
+
+    /**
+     * Module-local / abstract assignability check. When comparing concrete [IrHeapType.TypeIndex]
+     * values that may have distinct indices across or within modules, use
+     * [IrTypeCanonicalizer.isSubtypeOf] with module digests.
+     */
     fun isAssignableTo(expected: IrValType): Boolean =
-        this == expected || (this == NULLEXNREF && expected == EXNREF)
+        IrTypeCanonicalizer.isSubtypeOf(this, expected, null, null)
+
+    data object I32 : IrValType {
+        override val mnemonic: String get() = "i32"
+        override val erasedCode: Char get() = 'I'
+    }
+
+    data object I64 : IrValType {
+        override val mnemonic: String get() = "i64"
+        override val erasedCode: Char get() = 'J'
+    }
+
+    data object F32 : IrValType {
+        override val mnemonic: String get() = "f32"
+        override val erasedCode: Char get() = 'F'
+    }
+
+    data object F64 : IrValType {
+        override val mnemonic: String get() = "f64"
+        override val erasedCode: Char get() = 'D'
+    }
+
+    data object V128 : IrValType {
+        override val mnemonic: String get() = "v128"
+        override val erasedCode: Char get() = 'X'
+    }
+
+    data class Ref(
+        val nullable: Boolean,
+        val heapType: IrHeapType,
+    ) : IrValType {
+        override val erasedCode: Char get() = heapType.erasedCode
+
+        override val mnemonic: String
+            get() = when {
+                nullable && heapType == IrHeapType.Func -> "funcref"
+                nullable && heapType == IrHeapType.Extern -> "externref"
+                nullable && heapType == IrHeapType.Exn -> "exnref"
+                nullable && heapType == IrHeapType.NoExn -> "nullexnref"
+                nullable -> "(ref null ${heapType.mnemonic})"
+                else -> "(ref ${heapType.mnemonic})"
+            }
+    }
+
+    companion object {
+        val FUNCREF: Ref = Ref(nullable = true, heapType = IrHeapType.Func)
+        val EXTERNREF: Ref = Ref(nullable = true, heapType = IrHeapType.Extern)
+        val EXNREF: Ref = Ref(nullable = true, heapType = IrHeapType.Exn)
+        val NULLEXNREF: Ref = Ref(nullable = true, heapType = IrHeapType.NoExn)
+        val NON_NULL_FUNCREF: Ref = Ref(nullable = false, heapType = IrHeapType.Func)
+        val NON_NULL_EXTERNREF: Ref = Ref(nullable = false, heapType = IrHeapType.Extern)
+        val NON_NULL_EXNREF: Ref = Ref(nullable = false, heapType = IrHeapType.Exn)
+    }
+}
+
+/**
+ * Computes module-independent Merkle structural digests (43-char unpadded Base64URL SHA-256) and
+ * LL(1) canonical structural signatures for WebAssembly 3.0 function-references types (ADR-0033).
+ */
+object IrTypeCanonicalizer {
+    private val BASE64_URL = Base64.getUrlEncoder().withoutPadding()
+
+    fun sha256Base64Url(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return BASE64_URL.encodeToString(digest)
+    }
+
+    /**
+     * Encodes [vt] using the ADR-0033 LL(1) token grammar:
+     * - Scalars and nullable abstract refs: `I`, `J`, `F`, `D`, `X`, `R`, `E`, `N`, `Z`
+     * - Non-null abstract refs: `!R`, `!E`, `!N`, `!Z`
+     * - Concrete function refs: `?#<digest>;` / `!#<digest>;` (self-ref inside `type[idx]`: `?@0;` / `!@0;`)
+     */
+    fun encodeValType(
+        vt: IrValType,
+        digests: List<String>?,
+        selfTypeIndex: Int = -1,
+    ): String = when (vt) {
+        IrValType.I32 -> "I"
+        IrValType.I64 -> "J"
+        IrValType.F32 -> "F"
+        IrValType.F64 -> "D"
+        IrValType.V128 -> "X"
+        is IrValType.Ref -> {
+            val nullable = vt.nullable
+            when (val ht = vt.heapType) {
+                IrHeapType.Func -> if (nullable) "R" else "!R"
+                IrHeapType.Extern -> if (nullable) "E" else "!E"
+                IrHeapType.Exn -> if (nullable) "N" else "!N"
+                IrHeapType.NoExn -> if (nullable) "Z" else "!Z"
+                is IrHeapType.TypeIndex -> {
+                    val prefix = if (nullable) "?" else "!"
+                    when {
+                        ht.index == selfTypeIndex -> "${prefix}@0;"
+                        digests != null -> {
+                            val d = digests.getOrNull(ht.index)
+                                ?: error("Missing canonical digest for type index ${ht.index}")
+                            "${prefix}#${d};"
+                        }
+                        else -> "${prefix}@${ht.index};"
+                    }
+                }
+            }
+        }
+    }
+
+    fun encodeFuncSignature(
+        params: List<IrValType>,
+        results: List<IrValType>,
+        digests: List<String>?,
+        selfTypeIndex: Int = -1,
+    ): String = buildString {
+        append('(')
+        for (p in params) append(encodeValType(p, digests, selfTypeIndex))
+        append(')')
+        if (results.isEmpty()) {
+            append('V')
+        } else {
+            for (r in results) append(encodeValType(r, digests, selfTypeIndex))
+        }
+    }
+
+    /**
+     * Canonicalizes a module's type section in ascending index order, computing each type's
+     * canonical signature and Merkle structural digest in linear time over the type AST.
+     */
+    fun canonicalizeTypes(rawTypes: List<IrFuncType>): Pair<List<IrFuncType>, List<String>> {
+        val canonicalTypes = ArrayList<IrFuncType>(rawTypes.size)
+        val digests = ArrayList<String>(rawTypes.size)
+        for (idx in rawTypes.indices) {
+            val raw = rawTypes[idx]
+            val sig = encodeFuncSignature(raw.params, raw.results, digests, selfTypeIndex = idx)
+            val digest = sha256Base64Url(sig)
+            digests += digest
+            canonicalTypes += IrFuncType(raw.params, raw.results, sig)
+        }
+        return canonicalTypes to digests
+    }
+
+    fun isSubtypeOf(
+        actual: IrValType,
+        expected: IrValType,
+        actualDigests: List<String>?,
+        expectedDigests: List<String>?,
+    ): Boolean {
+        if (actual !is IrValType.Ref || expected !is IrValType.Ref) {
+            return actual == expected
+        }
+        if (actual.nullable && !expected.nullable) {
+            return false
+        }
+        val ah = actual.heapType
+        val eh = expected.heapType
+        return when {
+            ah == eh && ah !is IrHeapType.TypeIndex -> true
+            ah is IrHeapType.TypeIndex && eh is IrHeapType.TypeIndex -> {
+                if (actualDigests != null && expectedDigests != null) {
+                    val ad = actualDigests.getOrNull(ah.index) ?: return false
+                    val ed = expectedDigests.getOrNull(eh.index) ?: return false
+                    ad == ed
+                } else {
+                    ah.index == eh.index
+                }
+            }
+            ah is IrHeapType.TypeIndex && eh == IrHeapType.Func -> true
+            ah == IrHeapType.NoExn && eh == IrHeapType.Exn -> true
+            else -> false
+        }
+    }
+
+    fun areEquivalent(
+        a: IrValType,
+        b: IrValType,
+        aDigests: List<String>?,
+        bDigests: List<String>?,
+    ): Boolean = isSubtypeOf(a, b, aDigests, bDigests) && isSubtypeOf(b, a, bDigests, aDigests)
 }
 
 /**
@@ -40,6 +265,11 @@ sealed interface IrStackType {
     data object Unknown : IrStackType {
         override val mnemonic: String get() = "?"
     }
+
+    /** Polymorphic bottom reference value (`ref bot`) produced by `ref.as_non_null` / `br_on_null` on unreachable stacks. */
+    data object UnknownRef : IrStackType {
+        override val mnemonic: String get() = "?ref"
+    }
 }
 
 /**
@@ -56,21 +286,12 @@ enum class IrMutability(val mnemonic: String) {
 data class IrFuncType(
     val params: List<IrValType>,
     val results: List<IrValType>,
+    val canonicalSignature: String = IrTypeCanonicalizer.encodeFuncSignature(params, results, null),
 ) {
     /**
-     * Compact textual key encoding parameter and result value kinds using [IrValType.signatureCode]
-     * (not a raw JVM method descriptor; used for signature matching and diagnostics).
+     * Compatibility alias of [canonicalSignature] retained for callers and tests.
      */
-    val compactSignature: String = buildString {
-        append('(')
-        for (p in params) append(p.signatureCode)
-        append(')')
-        when (results.size) {
-            0 -> append('V')
-            1 -> append(results[0].signatureCode)
-            else -> for (r in results) append(r.signatureCode)
-        }
-    }
+    val compactSignature: String get() = canonicalSignature
 }
 
 /**
@@ -285,6 +506,7 @@ data class IrGlobal(
 data class IrTable(
     val index: Int,
     val type: IrTableType,
+    val initExpr: IrConstExpr? = null,
     val debugName: String? = null,
 )
 
@@ -439,7 +661,16 @@ data class IrModule(
     val dataSegments: List<IrDataSegment>,
     val dataCount: Int?,
     val definedTags: List<IrTag> = emptyList(),
+    val typeDigests: List<String> = emptyList(),
 ) {
+    val resolvedTypeDigests: List<String> =
+        if (typeDigests.size == types.size) typeDigests else IrTypeCanonicalizer.canonicalizeTypes(types).second
+
+    fun canonicalValType(vt: IrValType): String =
+        IrTypeCanonicalizer.encodeValType(vt, resolvedTypeDigests)
+
+    fun isSubtypeOf(actual: IrValType, expected: IrValType): Boolean =
+        IrTypeCanonicalizer.isSubtypeOf(actual, expected, resolvedTypeDigests, resolvedTypeDigests)
     val importedFunctions: List<IrImport.Func> = imports.filterIsInstance<IrImport.Func>()
     val importedTables: List<IrImport.Table> = imports.filterIsInstance<IrImport.Table>()
     val importedMemories: List<IrImport.Memory> = imports.filterIsInstance<IrImport.Memory>()

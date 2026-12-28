@@ -644,31 +644,22 @@ class AotTailCallTest {
     }
 
     @Test
-    fun `return_call_ref 0x15 is rejected with function-references feature and WasmIrDump formats tail calls`() {
-        val returnCallRefWasm = wasmModule(
-            1 to typeSection(funcType(emptyList(), emptyList())),
-            3 to funcSection(0),
-            10 to codeSection(codeBody(emptyList(), listOf(0x15, 0x00))),
-        )
-        val ex = assertThrows<UnsupportedWasmFeatureException> {
-            CoreWasmParser.parse(returnCallRefWasm, moduleIndex = 0)
-        }
-        assertEquals("function-references", ex.feature)
-        assertEquals("RETURN_CALL_REF", ex.instructionName)
-
+    fun `return_call_ref 0x15 is parsed and WasmIrDump formats all tail calls`() {
         val validTailWasm = wasmModule(
             1 to typeSection(funcType(emptyList(), emptyList())),
-            3 to funcSection(0, 0),
+            3 to funcSection(0, 0, 0),
             4 to tableSection(1),
             10 to codeSection(
                 codeBody(emptyList(), listOf(0x12, 0x01)),
                 codeBody(emptyList(), listOf(0x41, 0x00, 0x13, 0x00, 0x00)),
+                codeBody(emptyList(), listOf(0xD0, 0x00, 0x15, 0x00)),
             ),
         )
         val ir = CoreWasmParser.parse(validTailWasm, moduleIndex = 0)
         val dump = WasmIrDump.dump(ir)
         assertTrue("return_call 1" in dump)
         assertTrue("return_call_indirect type=0 table=0" in dump)
+        assertTrue("return_call_ref type=0" in dump)
     }
 
     @Test

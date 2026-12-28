@@ -39,6 +39,7 @@ import wasm2kt.tooling.ir.IrFuncType
 import wasm2kt.tooling.ir.IrImport
 import wasm2kt.tooling.ir.IrModule
 import wasm2kt.tooling.ir.IrMutability
+import wasm2kt.tooling.ir.IrTypeCanonicalizer
 import wasm2kt.tooling.ir.IrValType
 import wasm2kt.tooling.ir.UnsupportedWasmFeatureException
 import java.io.InputStream
@@ -840,116 +841,18 @@ class CoreWasmConformanceTest {
     }
 
     @TestFactory
-    fun `core wasm 3_0 return_call core conformance tests`(): List<DynamicNode> {
+    fun `core wasm 3_0 tail call boundary tests`(): List<DynamicNode> {
         val customDir = work.resolve("_custom")
         Files.createDirectories(customDir)
-        val wastFile = customDir.resolve("return_call_core.wast")
+        val wastFile = customDir.resolve("tail_call_boundary.wast")
         Files.writeString(
             wastFile,
             """
-            ;; Pure tail-call subset of spec/return_call.wast module 1
-            ;; (excluding typed funcref `(ref null ${'$'}t)` tracked under #343),
-            ;; plus cross-module mutual recursion, re-export forwarding, v128/multi-value,
-            ;; non-param local zero re-initialization, and nullexnref <: exnref subtyping.
+            ;; Extra boundary cases beyond official spec/return_call*.wast:
+            ;; non-param local zero re-initialization, nullexnref <: exnref tail return,
+            ;; v128 multi-value tail call, 3-way mutual recursion, and cross-module
+            ;; shared-table mutual recursion terminating in a non-tail multi-value leaf.
             (module
-              (import "spectest" "print_i32_f32" (func ${'$'}print_i32_f32 (param i32 f32)))
-
-              (func ${'$'}const-i32 (result i32) (i32.const 0x132))
-              (func ${'$'}const-i64 (result i64) (i64.const 0x164))
-              (func ${'$'}const-f32 (result f32) (f32.const 0xf32))
-              (func ${'$'}const-f64 (result f64) (f64.const 0xf64))
-
-              (func ${'$'}id-i32 (param i32) (result i32) (local.get 0))
-              (func ${'$'}id-i64 (param i64) (result i64) (local.get 0))
-              (func ${'$'}id-f32 (param f32) (result f32) (local.get 0))
-              (func ${'$'}id-f64 (param f64) (result f64) (local.get 0))
-
-              (func ${'$'}f32-i32 (param f32 i32) (result i32) (local.get 1))
-              (func ${'$'}i32-i64 (param i32 i64) (result i64) (local.get 1))
-              (func ${'$'}f64-f32 (param f64 f32) (result f32) (local.get 1))
-              (func ${'$'}i64-f64 (param i64 f64) (result f64) (local.get 1))
-
-              (func (export "type-i32") (result i32) (return_call ${'$'}const-i32))
-              (func (export "type-i64") (result i64) (return_call ${'$'}const-i64))
-              (func (export "type-f32") (result f32) (return_call ${'$'}const-f32))
-              (func (export "type-f64") (result f64) (return_call ${'$'}const-f64))
-
-              (func (export "type-first-i32") (result i32) (return_call ${'$'}id-i32 (i32.const 32)))
-              (func (export "type-first-i64") (result i64) (return_call ${'$'}id-i64 (i64.const 64)))
-              (func (export "type-first-f32") (result f32) (return_call ${'$'}id-f32 (f32.const 1.32)))
-              (func (export "type-first-f64") (result f64) (return_call ${'$'}id-f64 (f64.const 1.64)))
-
-              (func (export "type-second-i32") (result i32)
-                (return_call ${'$'}f32-i32 (f32.const 32.1) (i32.const 32))
-              )
-              (func (export "type-second-i64") (result i64)
-                (return_call ${'$'}i32-i64 (i32.const 32) (i64.const 64))
-              )
-              (func (export "type-second-f32") (result f32)
-                (return_call ${'$'}f64-f32 (f64.const 64) (f32.const 32))
-              )
-              (func (export "type-second-f64") (result f64)
-                (return_call ${'$'}i64-f64 (i64.const 64) (f64.const 64.1))
-              )
-
-              (func ${'$'}fac-acc (export "fac-acc") (param i64 i64) (result i64)
-                (if (result i64) (i64.eqz (local.get 0))
-                  (then (local.get 1))
-                  (else
-                    (return_call ${'$'}fac-acc
-                      (i64.sub (local.get 0) (i64.const 1))
-                      (i64.mul (local.get 0) (local.get 1))
-                    )
-                  )
-                )
-              )
-
-              (func ${'$'}count (export "count") (param i64) (result i64)
-                (if (result i64) (i64.eqz (local.get 0))
-                  (then (local.get 0))
-                  (else (return_call ${'$'}count (i64.sub (local.get 0) (i64.const 1))))
-                )
-              )
-
-              (func ${'$'}even (export "even") (param i64) (result i32)
-                (if (result i32) (i64.eqz (local.get 0))
-                  (then (i32.const 44))
-                  (else (return_call ${'$'}odd (i64.sub (local.get 0) (i64.const 1))))
-                )
-              )
-              (func ${'$'}odd (export "odd") (param i64) (result i32)
-                (if (result i32) (i64.eqz (local.get 0))
-                  (then (i32.const 99))
-                  (else (return_call ${'$'}even (i64.sub (local.get 0) (i64.const 1))))
-                )
-              )
-
-              (func ${'$'}tailprint_i32_f32 (export "tailprint_i32_f32") (param i32 f32)
-                (return_call ${'$'}print_i32_f32 (local.get 0) (local.get 1))
-              )
-              (func ${'$'}tailprint_i32_f32-extra (param i32 f32 i64)
-                (return_call ${'$'}print_i32_f32 (local.get 0) (local.get 1))
-              )
-
-              (func (export "call-tailprint_i32_f32") (param i32 f32) (result i32)
-                (call ${'$'}tailprint_i32_f32 (local.get 0) (local.get 1))
-                (i32.const 7)
-              )
-              (func (export "call-tailprint_i32_f32-extra") (param i32 f32) (result i32)
-                (call ${'$'}tailprint_i32_f32-extra (local.get 0) (local.get 1) (i64.const 0))
-                (i32.const 7)
-              )
-
-              (func ${'$'}swizzle (param f64 i64) (result i32 f32)
-                (i32.wrap_i64 (local.get 1))
-                (f32.demote_f64 (local.get 0))
-              )
-
-              (func (export "type-f64-i64-to-i32-f32") (param f64 i64) (result i32 f32)
-                (return_call ${'$'}swizzle (local.get 0) (local.get 1))
-              )
-
-              ;; Extra boundary cases
               (func ${'$'}self-local-reset (export "self-local-reset") (param i32) (result i32)
                 (local ${'$'}tmp i32)
                 (if (result i32) (i32.eqz (local.get 0))
@@ -995,41 +898,6 @@ class CoreWasmConformanceTest {
               )
             )
 
-            (assert_return (invoke "type-i32") (i32.const 0x132))
-            (assert_return (invoke "type-i64") (i64.const 0x164))
-            (assert_return (invoke "type-f32") (f32.const 0xf32))
-            (assert_return (invoke "type-f64") (f64.const 0xf64))
-            (assert_return (invoke "type-first-i32") (i32.const 32))
-            (assert_return (invoke "type-first-i64") (i64.const 64))
-            (assert_return (invoke "type-first-f32") (f32.const 1.32))
-            (assert_return (invoke "type-first-f64") (f64.const 1.64))
-            (assert_return (invoke "type-second-i32") (i32.const 32))
-            (assert_return (invoke "type-second-i64") (i64.const 64))
-            (assert_return (invoke "type-second-f32") (f32.const 32))
-            (assert_return (invoke "type-second-f64") (f64.const 64.1))
-            (assert_return (invoke "fac-acc" (i64.const 0) (i64.const 1)) (i64.const 1))
-            (assert_return (invoke "fac-acc" (i64.const 1) (i64.const 1)) (i64.const 1))
-            (assert_return (invoke "fac-acc" (i64.const 5) (i64.const 1)) (i64.const 120))
-            (assert_return (invoke "fac-acc" (i64.const 25) (i64.const 1)) (i64.const 7034535277573963776))
-            (assert_return (invoke "count" (i64.const 0)) (i64.const 0))
-            (assert_return (invoke "count" (i64.const 1000)) (i64.const 0))
-            (assert_return (invoke "count" (i64.const 1_000_000)) (i64.const 0))
-            (assert_return (invoke "even" (i64.const 0)) (i32.const 44))
-            (assert_return (invoke "even" (i64.const 1)) (i32.const 99))
-            (assert_return (invoke "even" (i64.const 100)) (i32.const 44))
-            (assert_return (invoke "even" (i64.const 77)) (i32.const 99))
-            (assert_return (invoke "even" (i64.const 1_000_000)) (i32.const 44))
-            (assert_return (invoke "even" (i64.const 1_000_001)) (i32.const 99))
-            (assert_return (invoke "odd" (i64.const 0)) (i32.const 99))
-            (assert_return (invoke "odd" (i64.const 1)) (i32.const 44))
-            (assert_return (invoke "odd" (i64.const 200)) (i32.const 99))
-            (assert_return (invoke "odd" (i64.const 77)) (i32.const 44))
-            (assert_return (invoke "odd" (i64.const 1_000_000)) (i32.const 99))
-            (assert_return (invoke "odd" (i64.const 999_999)) (i32.const 44))
-            (assert_return (invoke "tailprint_i32_f32" (i32.const 5) (f32.const 91.0)))
-            (assert_return (invoke "call-tailprint_i32_f32" (i32.const 5) (f32.const 91.0)) (i32.const 7))
-            (assert_return (invoke "call-tailprint_i32_f32-extra" (i32.const 5) (f32.const 91.0)) (i32.const 7))
-            (assert_return (invoke "type-f64-i64-to-i32-f32" (f64.const 4.2) (i64.const 99)) (i32.const 99) (f32.const 4.2))
             (assert_return (invoke "self-local-reset" (i32.const 5)) (i32.const 0))
             (assert_return (invoke "nullexnref-to-exnref") (i32.const 1))
             (assert_return
@@ -1040,207 +908,6 @@ class CoreWasmConformanceTest {
             (assert_return (invoke "cycle3" (i32.const 90_000)) (i32.const 10))
             (assert_return (invoke "cycle3" (i32.const 90_001)) (i32.const 20))
             (assert_return (invoke "cycle3" (i32.const 90_002)) (i32.const 30))
-            """.trimIndent(),
-        )
-        val rel = "_custom/return_call_core.wast"
-        val run = WastRun(wastFile, rel).also { activeRuns.add(it) }
-        return listOf(DynamicContainer.dynamicContainer(rel, run.tests()))
-    }
-
-    @TestFactory
-    fun `core wasm 3_0 return_call_indirect core conformance tests`(): List<DynamicNode> {
-        val customDir = work.resolve("_custom")
-        Files.createDirectories(customDir)
-        val wastFile = customDir.resolve("return_call_indirect_core.wast")
-        Files.writeString(
-            wastFile,
-            """
-            ;; Pure tail-call subset of spec/return_call_indirect.wast module 1
-            ;; (excluding typed funcref `(ref null ${'$'}t)` tracked under #343),
-            ;; plus shared-table cross-module mutual recursion and non-tail module termination.
-            (module
-              (import "spectest" "print_i32_f32" (func ${'$'}print_i32_f32 (param i32 f32)))
-
-              (type ${'$'}proc (func))
-              (type ${'$'}out-i32 (func (result i32)))
-              (type ${'$'}out-i64 (func (result i64)))
-              (type ${'$'}out-f32 (func (result f32)))
-              (type ${'$'}out-f64 (func (result f64)))
-              (type ${'$'}over-i32 (func (param i32) (result i32)))
-              (type ${'$'}over-i64 (func (param i64) (result i64)))
-              (type ${'$'}over-f32 (func (param f32) (result f32)))
-              (type ${'$'}over-f64 (func (param f64) (result f64)))
-              (type ${'$'}f32-i32 (func (param f32 i32) (result i32)))
-              (type ${'$'}i32-i64 (func (param i32 i64) (result i64)))
-              (type ${'$'}f64-f32 (func (param f64 f32) (result f32)))
-              (type ${'$'}i64-f64 (func (param i64 f64) (result f64)))
-              (type ${'$'}over-i32-duplicate (func (param i32) (result i32)))
-              (type ${'$'}over-i64-duplicate (func (param i64) (result i64)))
-              (type ${'$'}over-f32-duplicate (func (param f32) (result f32)))
-              (type ${'$'}over-f64-duplicate (func (param f64) (result f64)))
-
-              (func ${'$'}const-i32 (type ${'$'}out-i32) (i32.const 0x132))
-              (func ${'$'}const-i64 (type ${'$'}out-i64) (i64.const 0x164))
-              (func ${'$'}const-f32 (type ${'$'}out-f32) (f32.const 0xf32))
-              (func ${'$'}const-f64 (type ${'$'}out-f64) (f64.const 0xf64))
-
-              (func ${'$'}id-i32 (type ${'$'}over-i32) (local.get 0))
-              (func ${'$'}id-i64 (type ${'$'}over-i64) (local.get 0))
-              (func ${'$'}id-f32 (type ${'$'}over-f32) (local.get 0))
-              (func ${'$'}id-f64 (type ${'$'}over-f64) (local.get 0))
-
-              (func ${'$'}i32-i64 (type ${'$'}i32-i64) (local.get 1))
-              (func ${'$'}i64-f64 (type ${'$'}i64-f64) (local.get 1))
-              (func ${'$'}f32-i32 (type ${'$'}f32-i32) (local.get 1))
-              (func ${'$'}f64-f32 (type ${'$'}f64-f32) (local.get 1))
-
-              (func ${'$'}over-i32-duplicate (type ${'$'}over-i32-duplicate) (local.get 0))
-              (func ${'$'}over-i64-duplicate (type ${'$'}over-i64-duplicate) (local.get 0))
-              (func ${'$'}over-f32-duplicate (type ${'$'}over-f32-duplicate) (local.get 0))
-              (func ${'$'}over-f64-duplicate (type ${'$'}over-f64-duplicate) (local.get 0))
-
-              (func ${'$'}tailprint_i32_f32 (export "tailprint_i32_f32") (param i32 f32)
-                (return_call ${'$'}print_i32_f32 (local.get 0) (local.get 1))
-              )
-
-              (func ${'$'}swizzle (param f64 i64) (result i32 f32)
-                (i32.wrap_i64 (local.get 1))
-                (f32.demote_f64 (local.get 0))
-              )
-
-              (func ${'$'}type-f64-i64-to-i32-f32 (export "type-f64-i64-to-i32-f32") (param f64 i64) (result i32 f32)
-                (return_call ${'$'}swizzle (local.get 0) (local.get 1))
-              )
-
-              (table funcref
-                (elem
-                  ${'$'}const-i32 ${'$'}const-i64 ${'$'}const-f32 ${'$'}const-f64
-                  ${'$'}id-i32 ${'$'}id-i64 ${'$'}id-f32 ${'$'}id-f64
-                  ${'$'}f32-i32 ${'$'}i32-i64 ${'$'}f64-f32 ${'$'}i64-f64
-                  ${'$'}fac ${'$'}fac-acc ${'$'}even ${'$'}odd
-                  ${'$'}over-i32-duplicate ${'$'}over-i64-duplicate
-                  ${'$'}over-f32-duplicate ${'$'}over-f64-duplicate
-                )
-              )
-
-              (func (export "type-i32") (result i32) (return_call_indirect (type ${'$'}out-i32) (i32.const 0)))
-              (func (export "type-i64") (result i64) (return_call_indirect (type ${'$'}out-i64) (i32.const 1)))
-              (func (export "type-f32") (result f32) (return_call_indirect (type ${'$'}out-f32) (i32.const 2)))
-              (func (export "type-f64") (result f64) (return_call_indirect (type ${'$'}out-f64) (i32.const 3)))
-              (func (export "type-index") (result i64) (return_call_indirect (type ${'$'}over-i64) (i64.const 100) (i32.const 5)))
-              (func (export "type-first-i32") (result i32) (return_call_indirect (type ${'$'}over-i32) (i32.const 32) (i32.const 4)))
-              (func (export "type-first-i64") (result i64) (return_call_indirect (type ${'$'}over-i64) (i64.const 64) (i32.const 5)))
-              (func (export "type-first-f32") (result f32) (return_call_indirect (type ${'$'}over-f32) (f32.const 1.32) (i32.const 6)))
-              (func (export "type-first-f64") (result f64) (return_call_indirect (type ${'$'}over-f64) (f64.const 1.64) (i32.const 7)))
-              (func (export "type-second-i32") (result i32) (return_call_indirect (type ${'$'}f32-i32) (f32.const 32.1) (i32.const 32) (i32.const 8)))
-              (func (export "type-second-i64") (result i64) (return_call_indirect (type ${'$'}i32-i64) (i32.const 32) (i64.const 64) (i32.const 9)))
-              (func (export "type-second-f32") (result f32) (return_call_indirect (type ${'$'}f64-f32) (f64.const 64) (f32.const 32) (i32.const 10)))
-              (func (export "type-second-f64") (result f64) (return_call_indirect (type ${'$'}i64-f64) (i64.const 64) (f64.const 64.1) (i32.const 11)))
-
-              (func (export "dispatch") (param i32 i64) (result i64)
-                (return_call_indirect (type ${'$'}over-i64) (local.get 1) (local.get 0))
-              )
-              (func (export "dispatch-structural") (param i32) (result i64)
-                (return_call_indirect (type ${'$'}over-i64-duplicate) (i64.const 9) (local.get 0))
-              )
-
-              (table ${'$'}tab2 funcref (elem ${'$'}tab-f1))
-              (table ${'$'}tab3 funcref (elem ${'$'}tab-f2))
-              (func ${'$'}tab-f1 (result i32) (i32.const 0x133))
-              (func ${'$'}tab-f2 (result i32) (i32.const 0x134))
-              (func (export "call-tab") (param ${'$'}i i32) (result i32)
-                (if (i32.eq (local.get ${'$'}i) (i32.const 0)) (then (return_call_indirect (type ${'$'}out-i32) (i32.const 0))))
-                (if (i32.eq (local.get ${'$'}i) (i32.const 1)) (then (return_call_indirect 1 (type ${'$'}out-i32) (i32.const 0))))
-                (if (i32.eq (local.get ${'$'}i) (i32.const 2)) (then (return_call_indirect ${'$'}tab3 (type ${'$'}out-i32) (i32.const 0))))
-                (i32.const 0)
-              )
-
-              (func ${'$'}fac (export "fac") (type ${'$'}over-i64)
-                (return_call_indirect (param i64 i64) (result i64) (local.get 0) (i64.const 1) (i32.const 13))
-              )
-              (func ${'$'}fac-acc (param i64 i64) (result i64)
-                (if (result i64) (i64.eqz (local.get 0))
-                  (then (local.get 1))
-                  (else
-                    (return_call_indirect (param i64 i64) (result i64)
-                      (i64.sub (local.get 0) (i64.const 1))
-                      (i64.mul (local.get 0) (local.get 1))
-                      (i32.const 13)
-                    )
-                  )
-                )
-              )
-
-              (func ${'$'}even (export "even") (param i32) (result i32)
-                (if (result i32) (i32.eqz (local.get 0))
-                  (then (i32.const 44))
-                  (else (return_call_indirect (type ${'$'}over-i32) (i32.sub (local.get 0) (i32.const 1)) (i32.const 15)))
-                )
-              )
-              (func ${'$'}odd (export "odd") (param i32) (result i32)
-                (if (result i32) (i32.eqz (local.get 0))
-                  (then (i32.const 99))
-                  (else (return_call_indirect (type ${'$'}over-i32) (i32.sub (local.get 0) (i32.const 1)) (i32.const 14)))
-                )
-              )
-
-              (table ${'$'}tab4 funcref (elem ${'$'}tailprint_i32_f32 ${'$'}type-f64-i64-to-i32-f32))
-              (func (export "call_tailprint") (param i32 f32)
-                (return_call_indirect ${'$'}tab4 (param i32 f32) (local.get 0) (local.get 1) (i32.const 0))
-              )
-              (func (export "call_mpmr") (param f64 i64) (result i32 f32)
-                (return_call_indirect ${'$'}tab4 (param f64 i64) (result i32 f32) (local.get 0) (local.get 1) (i32.const 1))
-              )
-            )
-
-            (assert_return (invoke "type-i32") (i32.const 0x132))
-            (assert_return (invoke "type-i64") (i64.const 0x164))
-            (assert_return (invoke "type-f32") (f32.const 0xf32))
-            (assert_return (invoke "type-f64") (f64.const 0xf64))
-            (assert_return (invoke "type-index") (i64.const 100))
-            (assert_return (invoke "type-first-i32") (i32.const 32))
-            (assert_return (invoke "type-first-i64") (i64.const 64))
-            (assert_return (invoke "type-first-f32") (f32.const 1.32))
-            (assert_return (invoke "type-first-f64") (f64.const 1.64))
-            (assert_return (invoke "type-second-i32") (i32.const 32))
-            (assert_return (invoke "type-second-i64") (i64.const 64))
-            (assert_return (invoke "type-second-f32") (f32.const 32))
-            (assert_return (invoke "type-second-f64") (f64.const 64.1))
-            (assert_return (invoke "dispatch" (i32.const 5) (i64.const 2)) (i64.const 2))
-            (assert_return (invoke "dispatch" (i32.const 5) (i64.const 5)) (i64.const 5))
-            (assert_return (invoke "dispatch" (i32.const 12) (i64.const 5)) (i64.const 120))
-            (assert_return (invoke "dispatch" (i32.const 17) (i64.const 2)) (i64.const 2))
-            (assert_trap (invoke "dispatch" (i32.const 0) (i64.const 2)) "indirect call type mismatch")
-            (assert_trap (invoke "dispatch" (i32.const 15) (i64.const 2)) "indirect call type mismatch")
-            (assert_trap (invoke "dispatch" (i32.const 22) (i64.const 2)) "undefined element")
-            (assert_trap (invoke "dispatch" (i32.const -1) (i64.const 2)) "undefined element")
-            (assert_trap (invoke "dispatch" (i32.const 1213432423) (i64.const 2)) "undefined element")
-            (assert_return (invoke "dispatch-structural" (i32.const 5)) (i64.const 9))
-            (assert_return (invoke "dispatch-structural" (i32.const 12)) (i64.const 362880))
-            (assert_return (invoke "dispatch-structural" (i32.const 17)) (i64.const 9))
-            (assert_trap (invoke "dispatch-structural" (i32.const 11)) "indirect call type mismatch")
-            (assert_trap (invoke "dispatch-structural" (i32.const 16)) "indirect call type mismatch")
-            (assert_return (invoke "call-tab" (i32.const 0)) (i32.const 0x132))
-            (assert_return (invoke "call-tab" (i32.const 1)) (i32.const 0x133))
-            (assert_return (invoke "call-tab" (i32.const 2)) (i32.const 0x134))
-            (assert_return (invoke "fac" (i64.const 0)) (i64.const 1))
-            (assert_return (invoke "fac" (i64.const 1)) (i64.const 1))
-            (assert_return (invoke "fac" (i64.const 5)) (i64.const 120))
-            (assert_return (invoke "fac" (i64.const 25)) (i64.const 7034535277573963776))
-            (assert_return (invoke "even" (i32.const 0)) (i32.const 44))
-            (assert_return (invoke "even" (i32.const 1)) (i32.const 99))
-            (assert_return (invoke "even" (i32.const 100)) (i32.const 44))
-            (assert_return (invoke "even" (i32.const 77)) (i32.const 99))
-            (assert_return (invoke "even" (i32.const 100_000)) (i32.const 44))
-            (assert_return (invoke "even" (i32.const 111_111)) (i32.const 99))
-            (assert_return (invoke "odd" (i32.const 0)) (i32.const 99))
-            (assert_return (invoke "odd" (i32.const 1)) (i32.const 44))
-            (assert_return (invoke "odd" (i32.const 200)) (i32.const 99))
-            (assert_return (invoke "odd" (i32.const 77)) (i32.const 44))
-            (assert_return (invoke "odd" (i32.const 200_002)) (i32.const 99))
-            (assert_return (invoke "odd" (i32.const 300_003)) (i32.const 44))
-            (assert_return (invoke "call_tailprint" (i32.const 5) (f32.const 91.0)))
-            (assert_return (invoke "call_mpmr" (f64.const 4.2) (i64.const 99)) (i32.const 99) (f32.const 4.2))
 
             ;; Cross-module shared-table mutual recursion + non-tail leaf termination
             (module ${'$'}shared
@@ -1283,7 +950,7 @@ class CoreWasmConformanceTest {
             (assert_return (invoke ${'$'}modA "evenA" (i32.const 100_001)) (i32.const 199) (i64.const 99))
             """.trimIndent(),
         )
-        val rel = "_custom/return_call_indirect_core.wast"
+        val rel = "_custom/tail_call_boundary.wast"
         val run = WastRun(wastFile, rel).also { activeRuns.add(it) }
         return listOf(DynamicContainer.dynamicContainer(rel, run.tests()))
     }
@@ -1307,6 +974,7 @@ class CoreWasmConformanceTest {
             val elementType: IrValType,
             val minSize: Long,
             val maxSize: Long?,
+            val typeDigests: List<String> = emptyList(),
         ) : ExportedItem
 
         data class Memory(
@@ -1320,6 +988,7 @@ class CoreWasmConformanceTest {
             val mutability: IrMutability,
             val reader: () -> Any?,
             val importArgValue: Any?,
+            val typeDigests: List<String> = emptyList(),
         ) : ExportedItem
 
         data class Tag(
@@ -1795,7 +1464,13 @@ class CoreWasmConformanceTest {
             ir.importedTables.map { imp ->
                 val item = lookupImport(imp.module, imp.name) as? ExportedItem.Table
                     ?: throw LinkageException("incompatible import type for table '${imp.module}'.'${imp.name}'")
-                if (item.elementType != imp.tableType.elementType) {
+                if (!IrTypeCanonicalizer.areEquivalent(
+                        item.elementType,
+                        imp.tableType.elementType,
+                        item.typeDigests,
+                        ir.resolvedTypeDigests,
+                    )
+                ) {
                     throw LinkageException("incompatible import type: table elem ${item.elementType} != ${imp.tableType.elementType}")
                 }
                 val currentSize = item.table.size().toLong()
@@ -1818,8 +1493,18 @@ class CoreWasmConformanceTest {
                 val item = lookupImport(imp.module, imp.name) as? ExportedItem.Global
                     ?: throw LinkageException("incompatible import type for global '${imp.module}'.'${imp.name}'")
                 val typeMatches = when (imp.globalType.mutability) {
-                    IrMutability.CONST -> item.valType.isAssignableTo(imp.globalType.valueType)
-                    IrMutability.VAR -> item.valType == imp.globalType.valueType
+                    IrMutability.CONST -> IrTypeCanonicalizer.isSubtypeOf(
+                        actual = item.valType,
+                        expected = imp.globalType.valueType,
+                        actualDigests = item.typeDigests,
+                        expectedDigests = ir.resolvedTypeDigests,
+                    )
+                    IrMutability.VAR -> IrTypeCanonicalizer.areEquivalent(
+                        item.valType,
+                        imp.globalType.valueType,
+                        item.typeDigests,
+                        ir.resolvedTypeDigests,
+                    )
                 }
                 if (!typeMatches || item.mutability != imp.globalType.mutability) {
                     throw LinkageException(
@@ -1832,7 +1517,7 @@ class CoreWasmConformanceTest {
 
         private fun resolveImportedTags(ir: IrModule): List<ExportedItem.Tag> =
             ir.importedTags.map { imp ->
-                val expectedSig = ir.types[imp.typeIndex].compactSignature
+                val expectedSig = ir.types[imp.typeIndex].canonicalSignature
                 val item = lookupImport(imp.module, imp.name) as? ExportedItem.Tag
                     ?: throw LinkageException("incompatible import type for tag '${imp.module}'.'${imp.name}'")
                 if (item.canonicalSig != expectedSig) {
@@ -1846,13 +1531,13 @@ class CoreWasmConformanceTest {
 
         private fun resolveImportedFuncs(ir: IrModule): List<ExportedItem.Func> =
             ir.importedFunctions.map { imp ->
-                val expectedType = ir.types[imp.typeIndex]
+                val expectedSig = ir.types[imp.typeIndex].canonicalSignature
                 val item = lookupImport(imp.module, imp.name) as? ExportedItem.Func
                     ?: throw LinkageException("incompatible import type for func '${imp.module}'.'${imp.name}'")
-                if (item.funcType != expectedType) {
+                if (item.canonicalSig != expectedSig) {
                     throw LinkageException(
                         "incompatible import type for func '${imp.module}'.'${imp.name}': " +
-                            "${item.funcType} vs $expectedType",
+                            "${item.canonicalSig} vs $expectedSig",
                     )
                 }
                 item
@@ -1970,11 +1655,11 @@ class CoreWasmConformanceTest {
                         val funcRef: FuncRef = if (exp.index < resolvedFuncs.size) {
                             resolvedFuncs[exp.index].funcRef
                         } else {
-                            FuncRef.core(instance as CoreModuleInstance, exp.index, target.funcType.compactSignature)
+                            FuncRef.core(instance as CoreModuleInstance, exp.index, target.funcType.canonicalSignature)
                         }
                         map[exp.name] = ExportedItem.Func(
                             funcType = target.funcType,
-                            canonicalSig = target.funcType.compactSignature,
+                            canonicalSig = target.funcType.canonicalSignature,
                             invoker = invoker,
                             funcRef = funcRef,
                         )
@@ -1997,6 +1682,7 @@ class CoreWasmConformanceTest {
                             elementType = tType.elementType,
                             minSize = tType.limits.min,
                             maxSize = tType.limits.max,
+                            typeDigests = ir.resolvedTypeDigests,
                         )
                     }
                     is CompiledExport.Global -> {
@@ -2009,6 +1695,7 @@ class CoreWasmConformanceTest {
                                     mutability = exp.globalType.mutability,
                                     reader = { V128Result(cell.lo, cell.hi) },
                                     importArgValue = cell,
+                                    typeDigests = ir.resolvedTypeDigests,
                                 )
                             } else {
                                 val loField = instance.javaClass.getField("${exp.fieldName}_lo")
@@ -2019,6 +1706,7 @@ class CoreWasmConformanceTest {
                                     mutability = exp.globalType.mutability,
                                     reader = { V128Result(loField.getLong(instance), hiField.getLong(instance)) },
                                     importArgValue = initVal,
+                                    typeDigests = ir.resolvedTypeDigests,
                                 )
                             }
                         } else {
@@ -2032,6 +1720,7 @@ class CoreWasmConformanceTest {
                                     mutability = exp.globalType.mutability,
                                     reader = { valueField.get(cell) },
                                     importArgValue = cell,
+                                    typeDigests = ir.resolvedTypeDigests,
                                 )
                             } else {
                                 ExportedItem.Global(
@@ -2039,6 +1728,7 @@ class CoreWasmConformanceTest {
                                     mutability = exp.globalType.mutability,
                                     reader = { field.get(instance) },
                                     importArgValue = rawVal,
+                                    typeDigests = ir.resolvedTypeDigests,
                                 )
                             }
                         }
@@ -2047,7 +1737,7 @@ class CoreWasmConformanceTest {
                         val existing = tagByIndex[exp.index]
                         map[exp.name] = existing ?: ExportedItem.Tag(
                             tag = instance.javaClass.getField(exp.fieldName).get(instance) as WasmTag,
-                            canonicalSig = exp.tagType.compactSignature,
+                            canonicalSig = exp.tagType.canonicalSignature,
                         )
                     }
                 }
@@ -2080,11 +1770,7 @@ class CoreWasmConformanceTest {
                         spill.v128[base] = r.lo
                         spill.v128[base + 1] = r.hi
                     }
-                    IrValType.FUNCREF,
-                    IrValType.EXTERNREF,
-                    IrValType.EXNREF,
-                    IrValType.NULLEXNREF,
-                    -> spill.refs[ref++] = v
+                    is IrValType.Ref -> spill.refs[ref++] = v
                 }
             }
         }
@@ -2113,11 +1799,7 @@ class CoreWasmConformanceTest {
                         val base = v128++ * 2
                         V128Result(spill.v128[base], spill.v128[base + 1])
                     }
-                    IrValType.FUNCREF,
-                    IrValType.EXTERNREF,
-                    IrValType.EXNREF,
-                    IrValType.NULLEXNREF,
-                    -> spill.refs[ref++]
+                    is IrValType.Ref -> spill.refs[ref++]
                 }
             }
             return out
@@ -2310,7 +1992,7 @@ class CoreWasmConformanceTest {
         private fun buildSpectestExports(): Map<String, ExportedItem> {
             fun hostFunc(params: List<IrValType>, name: String): ExportedItem.Func {
                 val ft = IrFuncType(params, emptyList())
-                val sig = ft.compactSignature
+                val sig = ft.canonicalSignature
                 val fRef = FuncRef.host(sig, HostTrampoline { null })
                 return ExportedItem.Func(
                     funcType = ft,

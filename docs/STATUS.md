@@ -1,6 +1,6 @@
 # プロジェクトの現状とアクションアイテム
 
-> 最終更新: 2026-12-27。対象ブランチは `feat/issue-340-tail-call`。主な変更点は、[#340](https://github.com/chikoski/wasm-component-kotlin/issues/340) および [ADR-0032](adr/0032-core-wasm-tail-call-aot-design.md) に基づく Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` の実装、`decomposer` での `WasmFeatures::TAIL_CALL` 有効化、および公式適合テスト `exceptions/try_table.wast` 全面通過と末尾呼び出しテスト群の追加です。
+> 最終更新: 2026-12-28。対象ブランチは `feat/343-core-wasm-function-references`。主な変更点は、[#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) および [ADR-0033](adr/0033-core-wasm-function-references-aot-design.md) に基づく Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` の実装、`decomposer` での `WasmFeatures::FUNCTION_REFERENCES` 有効化、および `conformance/core-wasm/skip.txt` の `#343` 対象 73 件すべての解除と公式適合テスト通過です。
 >
 > このファイルは「今どうなっていて、次に何をやるか」を書く場所です。変わるたびに更新してください。
 > 使い方の説明は [README](../README.ja.md) と [docs/](.)、設計判断の理由は [docs/adr/](adr/) に置き、ここでは重複させずにリンクします。
@@ -126,6 +126,7 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 
 ### 完了
 
+* Issue #343 と ADR-0033 の Core Wasm 3.0 型付き関数参照と一般化参照型 `function-references` 実装、`decomposer` の `WasmFeatures::FUNCTION_REFERENCES` 有効化、および公式適合テスト `#343` 対象 73 件の全面解除
 * Issue #340 と ADR-0032 の Core Wasm 3.0 末尾呼び出し命令 `return_call` と `return_call_indirect` 実装、`decomposer` の `WasmFeatures::TAIL_CALL` 有効化、および公式適合テストと E2E 検証の追加
 * Issue #341 と ADR-0031 の Core Wasm 3.0 例外処理 `try_table`・`throw`・`throw_ref`・`exnref`・`nullexnref`・タグセクション実装、`decomposer` の `WasmFeatures::EXCEPTIONS` 有効化、および公式 `exceptions/`・`imports.wast`・`linking.wast` 適合テスト有効化
 * Issue #346 の Core Wasm 公式適合テストスイート WebAssembly 3.0 移行、`multi-memory/` 41 ファイル即時有効化、および `decomposer` の段階的 Wasm 3.0 検証フラグ整備
@@ -171,6 +172,8 @@ component.wasm ── Gradle プラグイン ──▶ 分解: セルフホス�
 * ART における文字列と境界呼び出しの最適化と再計測
 * 大規模メソッド分割後の制約と回避策の文書化
 * プルリクエストテンプレートの整備
+
+[#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) と [ADR-0033](adr/0033-core-wasm-function-references-aot-design.md) に基づき、Core Wasm 3.0 の型付き関数参照と一般化参照型 `function-references` を実装しました。参照型を null 許容性とヒープ型の組へ拡張し、基本部分型関係、非既定ローカル変数の初期化追跡、型付きテーブル初期化式、`call_ref`、`return_call_ref`、`ref.as_non_null`、`br_on_null`、および `br_on_non_null` に対応しています。具象関数型の構造的同値性は 43 文字 Base64URL SHA-256 のマークルダイジェストと LL1 正準シグネチャ文法で表現し、DAG 型グラフでの署名長爆発とプレフィックス衝突を防ぎます。JVM 表現は既存の `FuncRef`、`Object`、および `WasmException` へ消去し、公開 Kotlin DSL API、`:runtime-api`、`:runtime-canonical`、および `PLAN_VERSION = 6` は維持しました。`decomposer` では `WasmFeatures::FUNCTION_REFERENCES` を有効化し、`decomposer/dist/core0.wasm` を再生成しています。公式適合テストでは `conformance/core-wasm/skip.txt` の `#343` 単独 73 件をすべて解除し、`return_call.wast`、`return_call_indirect.wast`、`return_call_ref.wast`、`call_ref.wast`、`br_on_null.wast`、`br_on_non_null.wast`、`ref_as_non_null.wast`、`ref.wast`、`local_init.wast`、`instance.wast`、`linking.wast`、`elem.wast`、`table.wast`、`unreached-valid.wast`、および `unreached-invalid.wast` を含む全 55,971 件を通過しました。GC 抽象ヒープ型、`rec`、`sub`、`struct`、`array`、および `ref.eq` は後続の [#344](https://github.com/chikoski/wasm-component-kotlin/issues/344) の対象として未対応のまま維持しています。
 
 [#340](https://github.com/chikoski/wasm-component-kotlin/issues/340) と [ADR-0032](adr/0032-core-wasm-tail-call-aot-design.md) に基づき、Core Wasm 3.0 の末尾呼び出し命令である `return_call` と `return_call_indirect` を実装しました。純粋な自己末尾再帰は JVM バイトコード内の `goto` ループへ直接低下させます。相互末尾再帰、間接末尾呼び出し、モジュール跨ぎ呼び出し、および `IrMethodSplitter` の分割ヘルパー内末尾呼び出しは、呼び出しごとにローカル変数で割り当てる `TailCallFrame` と例外を使わない `TailCallTrampoline` で定数スタック空間のまま実行します。`return_call_ref` は型付き関数参照を扱う [#343](https://github.com/chikoski/wasm-component-kotlin/issues/343) の対象として `UnsupportedWasmFeatureException` による明示的拒否を維持しています。検証では公式 `exceptions/try_table.wast` の全 47 アサーション、および `return_call.wast` と `return_call_indirect.wast` の型付き関数参照を除く全ケースを通過しました。あわせて 256 KiB スタック上での 100 万回深部再帰、同期 Phase 2・同期 Phase 1・非同期 `StackSwitching` 並行実行の E2E テスト、および `animalsnifferMain` による API 26 互換検証を通過しています。`samples/android` と `samples/android-wasi-fs` の R8 リリースビルドでは、非末尾呼び出しモジュールから `TailCall*` 関連クラスと `importedFuncRefOrNull` がすべて除去されることを確認しました。Host JVM 上の 100 万回反復計測では、自己末尾再帰は通常の `loop` と同じ `0.24 ns/step`、直接相互末尾呼び出しは `2.93 ns/step`、間接相互末尾呼び出しは `4.47 ns/step` です。
 

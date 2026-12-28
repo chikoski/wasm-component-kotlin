@@ -11,6 +11,7 @@ import wasm2kt.runtime.canonical.InternalWasm2KtApi
 import wasm2kt.tooling.ir.IrExportKind
 import wasm2kt.tooling.ir.IrFuncType
 import wasm2kt.tooling.ir.IrGlobalType
+import wasm2kt.tooling.ir.IrHeapType
 import wasm2kt.tooling.ir.IrMemoryType
 import wasm2kt.tooling.ir.IrMutability
 import wasm2kt.tooling.ir.IrTableType
@@ -187,13 +188,15 @@ object AotNames {
         IrValType.F32 -> WasmValKind.F32
         IrValType.F64 -> WasmValKind.F64
         IrValType.V128 -> WasmValKind.V128
-        IrValType.FUNCREF -> WasmValKind.FUNCREF
-        IrValType.EXTERNREF -> WasmValKind.EXTERNREF
-        IrValType.EXNREF -> WasmValKind.EXNREF
-        IrValType.NULLEXNREF -> WasmValKind.NULLEXNREF
+        is IrValType.Ref -> when (t.heapType) {
+            IrHeapType.Func, is IrHeapType.TypeIndex -> WasmValKind.FUNCREF
+            IrHeapType.Extern -> WasmValKind.EXTERNREF
+            IrHeapType.Exn -> WasmValKind.EXNREF
+            IrHeapType.NoExn -> WasmValKind.NULLEXNREF
+        }
     }
 
-    fun canonicalSignature(type: IrFuncType): String = type.compactSignature
+    fun canonicalSignature(type: IrFuncType): String = type.canonicalSignature
 
     fun jvmType(t: IrValType): Type = when (t) {
         IrValType.I32 -> Type.INT_TYPE
@@ -201,9 +204,11 @@ object AotNames {
         IrValType.F32 -> Type.FLOAT_TYPE
         IrValType.F64 -> Type.DOUBLE_TYPE
         IrValType.V128 -> Type.getObjectType(V128_RESULT_INTERNAL)
-        IrValType.FUNCREF -> Type.getObjectType(FUNC_REF_INTERNAL)
-        IrValType.EXTERNREF -> Type.getType(Any::class.java)
-        IrValType.EXNREF, IrValType.NULLEXNREF -> Type.getObjectType(WASM_EXCEPTION_INTERNAL)
+        is IrValType.Ref -> when (t.heapType) {
+            IrHeapType.Func, is IrHeapType.TypeIndex -> Type.getObjectType(FUNC_REF_INTERNAL)
+            IrHeapType.Extern -> Type.getType(Any::class.java)
+            IrHeapType.Exn, IrHeapType.NoExn -> Type.getObjectType(WASM_EXCEPTION_INTERNAL)
+        }
     }
 
     /** Single-field / scalar JVM descriptor (disallowed for [IrValType.V128], which splits into two `J` fields). */
@@ -213,9 +218,11 @@ object AotNames {
         IrValType.F32 -> "F"
         IrValType.F64 -> "D"
         IrValType.V128 -> error("V128 has no single scalar JVM descriptor; use paramJvmDesc/singleReturnJvmDesc or lo/hi fields")
-        IrValType.FUNCREF -> FUNC_REF_DESC
-        IrValType.EXTERNREF -> "Ljava/lang/Object;"
-        IrValType.EXNREF, IrValType.NULLEXNREF -> WASM_EXCEPTION_DESC
+        is IrValType.Ref -> when (t.heapType) {
+            IrHeapType.Func, is IrHeapType.TypeIndex -> FUNC_REF_DESC
+            IrHeapType.Extern -> "Ljava/lang/Object;"
+            IrHeapType.Exn, IrHeapType.NoExn -> WASM_EXCEPTION_DESC
+        }
     }
 
     /** JVM parameter descriptor fragment (`v128` passes two `long`s: `lo`, `hi`). */
@@ -244,9 +251,11 @@ object AotNames {
         IrValType.F32 -> "$RUNTIME_PACKAGE/F32Global"
         IrValType.F64 -> "$RUNTIME_PACKAGE/F64Global"
         IrValType.V128 -> "$RUNTIME_PACKAGE/V128Global"
-        IrValType.FUNCREF -> "$RUNTIME_PACKAGE/FuncRefGlobal"
-        IrValType.EXTERNREF -> "$RUNTIME_PACKAGE/ExternRefGlobal"
-        IrValType.EXNREF, IrValType.NULLEXNREF -> "$RUNTIME_PACKAGE/ExnRefGlobal"
+        is IrValType.Ref -> when (t.heapType) {
+            IrHeapType.Func, is IrHeapType.TypeIndex -> "$RUNTIME_PACKAGE/FuncRefGlobal"
+            IrHeapType.Extern -> "$RUNTIME_PACKAGE/ExternRefGlobal"
+            IrHeapType.Exn, IrHeapType.NoExn -> "$RUNTIME_PACKAGE/ExnRefGlobal"
+        }
     }
 
     fun boxedGlobalDesc(t: IrValType): String = "L${boxedGlobalInternalName(t)};"
@@ -257,9 +266,11 @@ object AotNames {
         IrValType.F32 -> "setF32Global"
         IrValType.F64 -> "setF64Global"
         IrValType.V128 -> "setV128Global"
-        IrValType.FUNCREF -> "setFuncRefGlobal"
-        IrValType.EXTERNREF -> "setExternRefGlobal"
-        IrValType.EXNREF, IrValType.NULLEXNREF -> "setExnRefGlobal"
+        is IrValType.Ref -> when (t.heapType) {
+            IrHeapType.Func, is IrHeapType.TypeIndex -> "setFuncRefGlobal"
+            IrHeapType.Extern -> "setExternRefGlobal"
+            IrHeapType.Exn, IrHeapType.NoExn -> "setExnRefGlobal"
+        }
     }
 
     fun loadOpcode(t: IrValType): Int = when (t) {
@@ -268,7 +279,7 @@ object AotNames {
         IrValType.F32 -> Opcodes.FLOAD
         IrValType.F64 -> Opcodes.DLOAD
         IrValType.V128 -> error("V128 requires emitLoadLocal (two LLOADs)")
-        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ALOAD
+        is IrValType.Ref -> Opcodes.ALOAD
     }
 
     fun storeOpcode(t: IrValType): Int = when (t) {
@@ -277,7 +288,7 @@ object AotNames {
         IrValType.F32 -> Opcodes.FSTORE
         IrValType.F64 -> Opcodes.DSTORE
         IrValType.V128 -> error("V128 requires emitStoreLocal (two LSTOREs)")
-        IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ASTORE
+        is IrValType.Ref -> Opcodes.ASTORE
     }
 
     fun emitLoadLocal(insns: InsnList, t: IrValType, slot: Int) {
@@ -303,12 +314,12 @@ object AotNames {
         IrValType.I64 -> Opcodes.LRETURN
         IrValType.F32 -> Opcodes.FRETURN
         IrValType.F64 -> Opcodes.DRETURN
-        IrValType.V128, IrValType.FUNCREF, IrValType.EXTERNREF, IrValType.EXNREF, IrValType.NULLEXNREF -> Opcodes.ARETURN
+        IrValType.V128, is IrValType.Ref -> Opcodes.ARETURN
     }
 
     fun multiValueKey(results: List<IrValType>): String =
         buildString(results.size) {
-            for (r in results) append(r.signatureCode)
+            for (r in results) append(r.erasedCode)
         }
 
     fun multiValueInternalName(instanceInternalName: String, results: List<IrValType>): String =
